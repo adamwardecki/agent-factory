@@ -85,6 +85,9 @@ npm run typecheck && npm run lint && npm test
 Node runs the TypeScript directly; there is no build step and no runtime dependency. `router/decide.ts` is the state
 machine and is pure. `router/publish.ts` is the only code that writes a stage's output to GitHub.
 
+The landing page is `site/index.html`, one static file; `npm run site` serves it with Vite's dev server. `.github/workflows/pages.yml` deploys `site/` to GitHub
+Pages on every push to `main` that changes it.
+
 ## Limitations
 
 See "Limitations" in `docs/design.md`. The ones to know before a first trial:

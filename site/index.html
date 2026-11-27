@@ -1,0 +1,1915 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agent Factory — GitHub issues to reviewed pull requests</title>
+  <meta name="description" content="Turns GitHub issues labelled agent:queued into reviewed pull requests, with Claude Code agents running in GitHub Actions. No GitHub App; agents hold a read-only token." />
+  <meta property="og:title" content="Agent Factory" />
+  <meta property="og:description" content="GitHub issues to reviewed pull requests, with Claude Code agents in GitHub Actions." />
+  <meta name="theme-color" content="#090514" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' shape-rendering='crispEdges'%3E%3Crect x='2' y='4' width='12' height='9' fill='%23f8fafc'/%3E%3Crect x='4' y='7' width='8' height='4' fill='%230f172a'/%3E%3Crect x='5' y='8' width='2' height='2' fill='%2338bdf8'/%3E%3Crect x='9' y='8' width='2' height='2' fill='%2338bdf8'/%3E%3C/svg%3E" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-dark: #090514;
+      --panel-bg: rgba(16, 10, 34, 0.90);
+      --border-pixel: #6b21a8;
+      --accent-magenta: #ff2a85;
+      --accent-amber: #fbbf24;
+      --accent-cyan: #00f0ff;
+      --accent-emerald: #10b981;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    canvas, button {
+      user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: var(--bg-dark);
+      font-family: 'JetBrains Mono', monospace;
+      color: #f8fafc;
+    }
+
+    .font-pixel {
+      font-family: 'Press Start 2P', monospace;
+    }
+
+    .font-vt {
+      font-family: 'VT323', monospace;
+    }
+
+    /* Pixel-art crisp canvas */
+    canvas {
+      image-rendering: pixelated;
+      display: block;
+    }
+
+    /* Pixel UI borders & shadows */
+    .pixel-box {
+      background: var(--panel-bg);
+      border: 2px solid #7e22ce;
+      box-shadow:
+        0 4px 0 #05020d,
+        0 0 16px rgba(255, 42, 133, 0.2),
+        inset 0 1px 0 rgba(0, 240, 255, 0.25);
+      backdrop-filter: blur(8px);
+    }
+
+    .pixel-btn {
+      transition: transform 0.08s ease, background-color 0.15s ease, border-color 0.15s ease;
+      box-shadow: 0 3px 0 #090d14;
+    }
+
+    .pixel-btn:hover {
+      transform: translateY(-1px);
+    }
+
+    .pixel-btn:active {
+      transform: translateY(2px);
+      box-shadow: 0 1px 0 #090d14;
+    }
+
+    /* Subtle CRT scanline overlay */
+    .scanlines {
+      background: linear-gradient(
+        rgba(18, 16, 16, 0) 50%,
+        rgba(0, 0, 0, 0.14) 50%
+      );
+      background-size: 100% 4px;
+      pointer-events: none;
+    }
+
+    @keyframes pulseGlow {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+
+    .status-dot {
+      animation: pulseGlow 1.5s infinite;
+    }
+  </style>
+</head>
+<body class="relative w-screen h-screen flex flex-col justify-between overflow-hidden bg-[#121318]">
+
+  <!-- Full-Viewport Pixel Art Canvas -->
+  <div id="canvas-wrapper" class="absolute inset-0 flex items-center justify-center z-0">
+    <canvas id="factoryCanvas" role="img" aria-label="Animated factory floor: an issue moves from the queue through planning, building, CI and review to a ready pull request"></canvas>
+  </div>
+
+  <!-- Subtle CRT Scanline Layer -->
+  <div class="scanlines absolute inset-0 z-10"></div>
+
+  <!-- TOP HEADER OVERLAY -->
+  <header class="relative z-20 w-full px-3 pt-3 sm:px-6 sm:pt-4 flex flex-col lg:flex-row items-center justify-between gap-2 pointer-events-none">
+    <!-- Brand & Tagline -->
+    <div class="pixel-box rounded-lg px-3.5 py-2.5 flex items-center gap-3 pointer-events-auto max-w-full">
+      <!-- Pixel Octocat Emblem SVG -->
+      <div class="w-9 h-9 sm:w-10 sm:h-10 rounded bg-slate-900 border border-slate-700 flex items-center justify-center shrink-0">
+        <svg aria-hidden="true" viewBox="0 0 16 16" class="w-7 h-7" shape-rendering="crispEdges">
+          <rect x="3" y="2" width="2" height="2" fill="#f8fafc"/>
+          <rect x="11" y="2" width="2" height="2" fill="#f8fafc"/>
+          <rect x="3" y="4" width="10" height="2" fill="#f8fafc"/>
+          <rect x="2" y="6" width="12" height="5" fill="#f8fafc"/>
+          <rect x="3" y="11" width="10" height="2" fill="#f8fafc"/>
+          <!-- Visor Face -->
+          <rect x="4" y="7" width="8" height="4" fill="#0f172a"/>
+          <!-- Glowing Eyes -->
+          <rect x="5" y="8" width="2" height="2" fill="#38bdf8"/>
+          <rect x="9" y="8" width="2" height="2" fill="#38bdf8"/>
+          <!-- Ears highlight -->
+          <rect x="4" y="3" width="1" height="1" fill="#ec4899"/>
+          <rect x="11" y="3" width="1" height="1" fill="#ec4899"/>
+        </svg>
+      </div>
+      <div class="min-w-0">
+        <div class="flex items-center gap-2">
+          <h1 class="font-pixel text-xs sm:text-sm md:text-base text-white tracking-wider truncate">
+            AGENT FACTORY
+          </h1>
+          <span class="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-bold rounded bg-fuchsia-500/20 text-fuchsia-300 border border-fuchsia-500/40">
+            PRE-RELEASE
+          </span>
+        </div>
+        <p class="text-[10px] sm:text-xs text-slate-300 truncate mt-0.5 font-semibold tracking-wide">
+          GITHUB ISSUES → REVIEWED PULL REQUESTS
+        </p>
+      </div>
+    </div>
+
+    <!-- Interactive Factory Controls + Live Telemetry Counters -->
+    <div class="flex flex-wrap items-center justify-center gap-2 pointer-events-auto">
+      <!-- Telemetry Counters -->
+      <div class="pixel-box rounded-lg px-2.5 py-1.5 hidden xl:flex items-center gap-3 text-[11px]">
+        <div class="flex items-center gap-1">
+          <span class="text-slate-400">QUEUED:</span>
+          <span id="stat-issues" class="font-bold text-amber-300">3</span>
+        </div>
+        <span class="text-slate-700">|</span>
+        <div class="flex items-center gap-1">
+          <span class="text-slate-400">READY PRs:</span>
+          <span id="stat-merged" class="font-bold text-emerald-400">0</span>
+        </div>
+        <span class="text-slate-700">|</span>
+        <div class="flex items-center gap-1">
+          <span class="text-slate-400">FIX LOOPS:</span>
+          <span id="stat-reverts" class="font-bold text-rose-400">0</span>
+        </div>
+      </div>
+
+      <!-- Live Status Ticker -->
+      <div class="pixel-box rounded-lg px-3 py-2 flex items-center gap-2 text-xs">
+        <span id="status-indicator" class="w-2.5 h-2.5 rounded-full bg-emerald-400 status-dot shrink-0"></span>
+        <span id="pipeline-status" class="font-semibold text-cyan-300 truncate max-w-[190px] sm:max-w-[230px]">
+          #104 QUEUED
+        </span>
+      </div>
+
+      <!-- Spawn Issue Button -->
+      <button type="button" id="btn-spawn" title="Label another issue agent:queued"
+        class="pixel-btn pixel-box rounded-lg px-2.5 py-2 text-xs font-semibold text-amber-300 hover:border-amber-400 flex items-center gap-1.5 cursor-pointer">
+        <span>+ ISSUE</span>
+      </button>
+
+      <!-- Inject Bug / Force Revert Button -->
+      <button type="button" id="btn-bug" title="Make the reviewer request changes on the next PR"
+        class="pixel-btn pixel-box rounded-lg px-2.5 py-2 text-xs font-semibold text-rose-300 hover:border-rose-400 flex items-center gap-1.5 cursor-pointer">
+        <span id="btn-bug-label">INJECT BUG</span>
+      </button>
+
+      <!-- Speed Toggle Button -->
+      <button type="button" id="btn-speed" title="Toggle simulation speed"
+        class="pixel-btn pixel-box rounded-lg px-2.5 py-2 text-xs font-semibold text-cyan-300 hover:border-cyan-400 cursor-pointer">
+        1X
+      </button>
+
+      <!-- Repo Link -->
+      <a href="https://github.com/adamwardecki/agent-factory" title="Source, README and design doc on GitHub"
+        class="pixel-btn pixel-box rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-100 hover:border-slate-300 flex items-center gap-1.5">
+        <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        <span>GITHUB</span>
+      </a>
+    </div>
+  </header>
+
+  <!-- HOVER TOOLTIP FOR WORKFLOW STATIONS & AGENTS -->
+  <div id="hover-tooltip"
+    class="fixed z-30 pointer-events-none hidden pixel-box rounded-lg p-3 max-w-xs border-cyan-400/70 shadow-2xl transition-opacity duration-75">
+    <div class="flex items-center justify-between gap-2 mb-1">
+      <span id="tt-title" class="font-pixel text-[10px] text-amber-300">STATION</span>
+      <span id="tt-badge" class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-600 font-mono">
+        workflow.yml
+      </span>
+    </div>
+    <p id="tt-desc" class="text-xs text-slate-200 leading-relaxed"></p>
+  </div>
+
+  <!-- BOTTOM CENTER CLI INSTALL COMMAND BAR -->
+  <footer class="relative z-20 w-full px-3 pb-3 sm:pb-5 flex flex-col items-center justify-end pointer-events-none">
+    <!-- Subtle Legend Pills -->
+    <div class="hidden sm:flex items-center gap-3 mb-2 px-3 py-1 rounded-full bg-slate-950/80 border border-slate-800 text-[11px] text-slate-400 pointer-events-auto">
+      <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-sm bg-[#f9d8c0] inline-block"></span> Router</span>
+      <span>→</span>
+      <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-sm bg-[#38bdf8] inline-block"></span> Planner</span>
+      <span>→</span>
+      <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-sm bg-[#facc15] inline-block"></span> Builder</span>
+      <span>→</span>
+      <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-sm bg-[#e2e8f0] inline-block"></span> CI + Reviewer</span>
+      <span class="text-slate-600">|</span>
+      <span class="text-slate-400">Hover isometric zones for <code class="text-slate-300">.github/workflows</code></span>
+    </div>
+
+    <!-- Main Install Command Box -->
+    <div class="pixel-box rounded-xl p-1.5 sm:p-2 flex items-center gap-2 sm:gap-3 pointer-events-auto max-w-full border-slate-500/80 shadow-[0_8px_30px_rgba(0,0,0,0.85)]">
+      <!-- Install steps -->
+      <div class="flex items-center bg-slate-950 rounded-lg p-0.5 border border-slate-800 shrink-0">
+        <button type="button" data-cmd="clone" class="cmd-tab px-2 py-1 rounded text-[11px] font-bold bg-fuchsia-600 text-white cursor-pointer">
+          1 clone
+        </button>
+        <button type="button" data-cmd="doctor" class="cmd-tab px-2 py-1 rounded text-[11px] font-bold text-slate-400 hover:text-white cursor-pointer">
+          2 doctor
+        </button>
+        <button type="button" data-cmd="init" class="cmd-tab px-2 py-1 rounded text-[11px] font-bold text-slate-400 hover:text-white cursor-pointer">
+          3 init
+        </button>
+      </div>
+
+      <!-- Command Text -->
+      <div class="flex items-center gap-2 px-1 sm:px-2 overflow-x-auto">
+        <span class="text-emerald-400 font-bold select-none">&gt;</span>
+        <code id="install-cmd" class="text-xs sm:text-sm md:text-base font-bold text-slate-100 whitespace-nowrap tracking-tight">
+          git clone https://github.com/adamwardecki/agent-factory &amp;&amp; cd agent-factory
+        </code>
+      </div>
+
+      <!-- Copy Button -->
+      <button type="button" id="btn-copy"
+        class="pixel-btn shrink-0 px-3 sm:px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-pixel text-[10px] sm:text-xs font-bold flex items-center gap-1.5 cursor-pointer">
+        <svg aria-hidden="true" id="copy-icon" class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+        </svg>
+        <span id="copy-text">COPY</span>
+      </button>
+    </div>
+  </footer>
+
+  <!-- Hidden textarea fallback for clipboard copy -->
+  <textarea id="clipboard-helper" class="sr-only" ></textarea>
+
+  <script>
+    /**
+     * AGENT FACTORY — True 2:1 Isometric Pixel-Art Cutaway Simulation
+     * Renders an architectural 2:1 isometric industrial factory floor on HTML5 Canvas
+     * with cutaway walls, robotic gantries, conveyors, and 4 pixel-art agent mascots.
+     */
+    (() => {
+      const canvas = document.getElementById('factoryCanvas');
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = false;
+
+      // Crisp 16:9 pixel-art canvas resolution
+      const W = 640;
+      const H = 360;
+      canvas.width = W;
+      canvas.height = H;
+
+      // True 2:1 Isometric Projection Constants (16x16 grid of 32x16 tiles)
+      const GRID_W = 16;
+      const GRID_H = 16;
+      const TILE_W = 32;
+      const TILE_H = 16;
+      const ORIGIN_X = 320;
+      const ORIGIN_Y = 76;
+
+      function isoToScreen(gx, gy, gz = 0) {
+        return {
+          x: ORIGIN_X + (gx - gy) * (TILE_W / 2),
+          y: ORIGIN_Y + (gx + gy) * (TILE_H / 2) - gz
+        };
+      }
+
+      function screenToIso(sx, sy) {
+        const dx = sx - ORIGIN_X;
+        const dy = sy - ORIGIN_Y;
+        const gx = (dx / (TILE_W / 2) + dy / (TILE_H / 2)) / 2;
+        const gy = (dy / (TILE_H / 2) - dx / (TILE_W / 2)) / 2;
+        return { gx, gy };
+      }
+
+      // Simulation State
+      let simSpeed = 1;
+      let forceBugNext = false;
+      let nextIssueNumber = 107;
+      let mergedCount = 0;
+      let revertCount = 0;
+      let tick = 0;
+      let hoveredZone = null;
+
+      // UI Elements
+      const statusEl = document.getElementById('pipeline-status');
+      const statusDot = document.getElementById('status-indicator');
+      const statIssuesEl = document.getElementById('stat-issues');
+      const statMergedEl = document.getElementById('stat-merged');
+      const statRevertsEl = document.getElementById('stat-reverts');
+      const btnSpawn = document.getElementById('btn-spawn');
+      const btnBug = document.getElementById('btn-bug');
+      const btnBugLabel = document.getElementById('btn-bug-label');
+      const btnSpeed = document.getElementById('btn-speed');
+      const tooltipEl = document.getElementById('hover-tooltip');
+      const ttTitle = document.getElementById('tt-title');
+      const ttBadge = document.getElementById('tt-badge');
+      const ttDesc = document.getElementById('tt-desc');
+
+      // CLI Copy Elements
+      const cmdTabs = Array.from(document.querySelectorAll('.cmd-tab'));
+      const installCmdEl = document.getElementById('install-cmd');
+      const btnCopy = document.getElementById('btn-copy');
+      const copyTextEl = document.getElementById('copy-text');
+      const clipboardHelper = document.getElementById('clipboard-helper');
+
+      const COMMANDS = {
+        clone: 'git clone https://github.com/adamwardecki/agent-factory && cd agent-factory',
+        doctor: 'node --no-warnings cli/factory.ts doctor --repo <owner/name>',
+        init: "node --no-warnings cli/factory.ts init --repo <owner/name> --queue <your-login> --test 'npm test'"
+      };
+      let activeCmdMode = 'clone';
+
+      // Factory shell colors
+      const PAL = {
+        bgVoid: '#090514',
+        slabTop: '#261447',
+        slabLeft: '#180c30',
+        slabRight: '#100722',
+        wallBackLeft: '#1e103c',
+        wallBackRight: '#170b30'
+      };
+
+      // Isometric Floor Zones (in grid coordinates gx: 0..16, gy: 0..16)
+      const ZONES = [
+        {
+          id: 'intake',
+          gx1: 1, gy1: 1, gx2: 5, gy2: 6,
+          highlight: '#38bdf8',
+          title: 'ZONE 01: THE QUEUE',
+          badge: 'factory-router.yml',
+          desc: 'A maintainer labels an issue agent:queued. The router checks who queued it and starts the next stage, one issue at a time. /stop and /retry are comments on the issue.'
+        },
+        {
+          id: 'planner',
+          gx1: 1, gy1: 6, gx2: 5, gy2: 11,
+          highlight: '#67e8f9',
+          title: 'ZONE 02: PLANNING',
+          badge: 'factory-stage.yml · planning',
+          desc: 'A Claude Code agent reads the repo with a read-only token and writes a brief. A plan that touches risky paths (workflows, agent instructions, manifests) waits for /approve.'
+        },
+        {
+          id: 'furnace',
+          gx1: 6, gy1: 11, gx2: 10, gy2: 15,
+          highlight: '#f97316',
+          title: 'THE AGENT JOB',
+          badge: 'prepare → agent → publish',
+          desc: 'Every stage is three jobs. The agent holds the Claude credential and a read-only token, and writes its output to files. A separate publish job checks those files and makes every write with GITHUB_TOKEN.'
+        },
+        {
+          id: 'builder',
+          gx1: 6, gy1: 5, gx2: 11, gy2: 11,
+          highlight: '#facc15',
+          title: 'ZONE 03: BUILDING',
+          badge: 'factory-stage.yml · building',
+          desc: 'The builder agent works from the brief and hands back a git bundle plus PR text. Publish verifies the bundle, pushes the branch and opens the pull request. It runs no code from the target repo.'
+        },
+        {
+          id: 'qa',
+          gx1: 11, gy1: 4, gx2: 15, gy2: 10,
+          highlight: '#c084fc',
+          title: 'ZONE 04: CI & REVIEW',
+          badge: 'verify · in-review',
+          desc: "verify runs the repo's install, typecheck, lint and test commands on the PR head, each in a sandbox with no secrets. Then a reviewer agent reviews the diff; requested changes loop back to fixing."
+        },
+        {
+          id: 'shipping',
+          gx1: 11, gy1: 11, gx2: 15, gy2: 15,
+          highlight: '#10b981',
+          title: 'ZONE 05: READY',
+          badge: 'you merge',
+          desc: 'The PR is marked ready for review. Nothing merges itself: a maintainer reads it and merges.'
+        }
+      ];
+
+      // Backlog Queue of GitHub Issues
+      const backlog = [
+        { id: 104, color: '#38bdf8' },
+        { id: 105, color: '#f472b6' },
+        { id: 106, color: '#facc15' }
+      ];
+
+      // Issue bin (the pink box) and the crane that moves issues from it onto the intake belt
+      const BIN = { x1: 7.3, y1: 1.3, x2: 9.5, y2: 2.9, h: 12, cap: 12 };
+      const CRANE_SHOULDER = { x: 5.45, y: 2.08, z: 18 };
+      const CRANE_REST = { x: 3.6, y: 2.1, z: 34 };
+      const BELT_DROP = { x: 3.0, y: 2.1 };
+      const CLAW_DROP = 9;
+      const CRANE_HOVER_Z = 34;
+      // The crane swings between belt and bin along the open floor in front of its base, never over its own shoulder.
+      const SWING_FRONT = [{ x: 3.7, y: 3.9 }, { x: 5.45, y: 4.55 }, { x: 7.2, y: 3.9 }];
+      const crane = { ...CRANE_REST, carrying: null, stage: 'TO_BIN', leg: 0 };
+
+      // Position of an issue in the bin. Slot 0 is the bottom back-left; the last visible slot is the next issue out.
+      function binSlot(i) {
+        const col = i % 2;
+        const row = Math.floor(i / 2) % 3;
+        const layer = Math.floor(i / 6);
+        return { x: 7.95 + col * 0.94, y: 1.66 + row * 0.44, z: 4 + layer * 3 };
+      }
+
+      function swingCrane(toBin) {
+        const path = toBin ? SWING_FRONT : [...SWING_FRONT].reverse();
+        const stop = path[crane.leg];
+        if (!moveCrane(stop.x, stop.y, CRANE_HOVER_Z)) return false;
+        crane.leg++;
+        if (crane.leg < path.length) return false;
+        crane.leg = 0;
+        return true;
+      }
+
+      function moveCrane(tx, ty, tz) {
+        const dx = tx - crane.x;
+        const dy = ty - crane.y;
+        const dz = tz - crane.z;
+        const dist = Math.hypot(dx, dy);
+        if (dist <= 0.05) { crane.x = tx; crane.y = ty; } else { crane.x += (dx / dist) * 0.05; crane.y += (dy / dist) * 0.05; }
+        crane.z += Math.max(-1, Math.min(1, dz));
+        return Math.hypot(tx - crane.x, ty - crane.y) < 0.001 && Math.abs(tz - crane.z) < 0.001;
+      }
+
+      // Particles & Smoke
+      const particles = [];
+      const smokePuffs = [];
+
+      function spawnIsoParticles(gx, gy, gz, count, colors, speedScale = 1, gravity = 0.08, life = 26) {
+        const pt = isoToScreen(gx, gy, gz);
+        for (let i = 0; i < count; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const spd = (0.4 + Math.random() * 1.5) * speedScale;
+          particles.push({
+            x: pt.x,
+            y: pt.y,
+            vx: Math.cos(angle) * spd,
+            vy: Math.sin(angle) * spd - 0.7,
+            color: colors[Math.floor(Math.random() * colors.length)],
+            size: Math.random() < 0.45 ? 2 : 1,
+            life: life + Math.floor(Math.random() * 10),
+            gravity
+          });
+        }
+      }
+
+      // Pipeline State Machine (in Isometric Grid Coordinates)
+      const pipeline = {
+        state: 'DISPATCH_PICK',
+        timer: 0,
+        currentIssue: null,
+        hasBlueprint: false,
+        buildProgress: 0, // 0..100
+        qaProgress: 0,    // 0..100
+        isRevertCycle: false,
+        qaResult: null,   // 'PASS' | 'FAIL'
+        cratePos: { gx: 3.0, gy: 3.2, gz: 3 },
+        crateVisible: false,
+        featurePos: { gx: 8.6, gy: 8.4, gz: 4 },
+        featureVisible: false
+      };
+
+      // 4 Isometric Pixel-Art Agent Avatars (Matching user's uploaded references)
+      const agents = {
+        // 1. Dispatcher: Peach/Cream Plush Suit Bot supervising Backlog belt feed
+        dispatcher: {
+          gx: 4.3, gy: 3.8,
+          homeGx: 4.3, homeGy: 3.8,
+          carrying: null,
+          facing: 1
+        },
+        // 2. Planner: Blue-Capped Robot with Glowing Clipboard stationed beside the belt at gy=8.4
+        planner: {
+          gx: 1.9, gy: 8.4,
+          homeGx: 1.9, homeGy: 8.4,
+          working: false,
+          facing: 1
+        },
+        // 3. Builder: Yellow Visor Pod Bot with Glowing Magenta Eyes stationed alongside the belt at (gx=8.6, gy=7.1)
+        builder: {
+          gx: 8.6, gy: 7.1,
+          homeGx: 8.6, homeGy: 7.1,
+          tool: 'NONE', // 'HAMMER' | 'WELDER'
+          facing: 1
+        },
+        // 4. Inspector: Pixel Octocat QA Engineer with Hard-Hat & Magnifying Glass
+        inspector: {
+          gx: 12.6, gy: 6.4,
+          homeGx: 12.6, homeGy: 6.4,
+          scanning: false,
+          scanOffset: 0,
+          statusIcon: null // 'PASS' | 'FAIL'
+        }
+      };
+
+      function syncTelemetry() {
+        statIssuesEl.textContent = backlog.length + (pipeline.currentIssue ? 1 : 0);
+        statMergedEl.textContent = mergedCount;
+        statRevertsEl.textContent = revertCount;
+      }
+
+      function updateStatusBanner(text, colorClass) {
+        statusEl.textContent = text;
+        statusDot.className = `w-2.5 h-2.5 rounded-full status-dot shrink-0 ${colorClass}`;
+        syncTelemetry();
+      }
+
+      function moveAgentIso(agent, tgx, tgy, speed) {
+        const dx = tgx - agent.gx;
+        const dy = tgy - agent.gy;
+        const dist = Math.hypot(dx, dy);
+        if (Math.abs(dx) > 0.01) agent.facing = dx > 0 ? 1 : -1;
+        if (dist <= speed) {
+          agent.gx = tgx;
+          agent.gy = tgy;
+          return true;
+        }
+        agent.gx += (dx / dist) * speed;
+        agent.gy += (dy / dist) * speed;
+        return false;
+      }
+
+      function updateSimulation() {
+        tick++;
+
+        // Ambient Center-Bottom Furnace Chimney Smoke (gx=7.3, gy=12.6, gz=35)
+        if (tick % 16 === 0) {
+          const fp = isoToScreen(7.3, 12.6, 35);
+          smokePuffs.push({
+            x: fp.x + (Math.random() * 4 - 2),
+            y: fp.y,
+            vx: 0.1 + Math.random() * 0.1,
+            vy: -0.22 - Math.random() * 0.1,
+            size: 3,
+            alpha: 0.65
+          });
+        }
+
+        for (let i = smokePuffs.length - 1; i >= 0; i--) {
+          const s = smokePuffs[i];
+          s.x += s.vx;
+          s.y += s.vy;
+          s.size += 0.03;
+          s.alpha -= 0.006;
+          if (s.alpha <= 0) smokePuffs.splice(i, 1);
+        }
+
+        // Update particles
+        for (let i = particles.length - 1; i >= 0; i--) {
+          const pt = particles[i];
+          pt.x += pt.vx;
+          pt.y += pt.vy;
+          pt.vy += pt.gravity;
+          pt.life--;
+          if (pt.life <= 0) particles.splice(i, 1);
+        }
+
+        // Keep backlog replenished automatically
+        if (backlog.length === 0 && !pipeline.currentIssue) {
+          const colors = ['#38bdf8', '#f472b6', '#facc15', '#34d399'];
+          const id = nextIssueNumber++;
+          backlog.push({ id, color: colors[id % colors.length] });
+          syncTelemetry();
+        }
+
+        const p = pipeline;
+        const disp = agents.dispatcher;
+        const plan = agents.planner;
+        const build = agents.builder;
+        const insp = agents.inspector;
+
+        switch (p.state) {
+          case 'DISPATCH_PICK': {
+            if (backlog.length === 0 && !crane.carrying) {
+              moveCrane(CRANE_REST.x, CRANE_REST.y, CRANE_REST.z);
+              return;
+            }
+            moveAgentIso(disp, 4.1, 3.5, 0.038);
+            const top = binSlot(Math.min(backlog.length, BIN.cap) - 1);
+            switch (crane.stage) {
+              case 'TO_BIN':
+                if (swingCrane(true)) crane.stage = 'GRAB_HOVER';
+                break;
+              case 'GRAB_HOVER':
+                if (moveCrane(top.x, top.y, CRANE_HOVER_Z)) crane.stage = 'GRAB_LOWER';
+                break;
+              case 'GRAB_LOWER':
+                if (moveCrane(top.x, top.y, top.z + 3 + CLAW_DROP)) {
+                  crane.carrying = backlog.shift();
+                  p.currentIssue = crane.carrying;
+                  crane.stage = 'GRAB_LIFT';
+                  updateStatusBanner(`#${p.currentIssue.id} CRANE LIFTING FROM BACKLOG`, 'bg-amber-400');
+                }
+                break;
+              case 'GRAB_LIFT':
+                if (moveCrane(crane.x, crane.y, CRANE_HOVER_Z)) crane.stage = 'TO_BELT';
+                break;
+              case 'TO_BELT':
+                if (swingCrane(false)) crane.stage = 'DROP_HOVER';
+                break;
+              case 'DROP_HOVER':
+                if (moveCrane(BELT_DROP.x, BELT_DROP.y, CRANE_HOVER_Z)) crane.stage = 'DROP_LOWER';
+                break;
+              case 'DROP_LOWER':
+                if (moveCrane(BELT_DROP.x, BELT_DROP.y, 3 + 3 + CLAW_DROP)) {
+                  crane.carrying = null;
+                  crane.stage = 'TO_BIN';
+                  p.cratePos = { gx: BELT_DROP.x, gy: BELT_DROP.y, gz: 3 };
+                  p.crateVisible = true;
+                  p.hasBlueprint = false;
+                  p.state = 'BELT_TO_PLANNER';
+                  updateStatusBanner(`#${p.currentIssue.id} CONVEYING TO PLANNER`, 'bg-amber-400');
+                  spawnIsoParticles(BELT_DROP.x, BELT_DROP.y, 8, ['#fde047', '#38bdf8'], 0.8, 0.02, 18);
+                }
+                break;
+            }
+            break;
+          }
+
+          case 'BELT_TO_PLANNER': {
+            moveAgentIso(disp, disp.homeGx, disp.homeGy, 0.035);
+            moveCrane(CRANE_REST.x, CRANE_REST.y, CRANE_REST.z);
+            // Crate rides straight down the intake belt along gx=3.0 from gy=3.6 to gy=8.4
+            if (p.cratePos.gy < 8.4) {
+              p.cratePos.gy = Math.min(8.4, p.cratePos.gy + 0.042);
+            } else {
+              plan.working = true;
+              p.timer = 0;
+              p.state = 'PLANNING';
+              updateStatusBanner(`#${p.currentIssue.id} PLANNING`, 'bg-cyan-400');
+            }
+            break;
+          }
+
+          case 'PLANNING': {
+            // Planner steps right beside the belt at (gx=2.1, gy=8.4)
+            moveAgentIso(plan, 2.1, 8.4, 0.038);
+            p.timer++;
+            if (p.timer % 16 === 0) {
+              spawnIsoParticles(3.0, 8.4, 10, ['#38bdf8', '#67e8f9', '#ffffff'], 0.6, -0.02, 20);
+            }
+            if (p.timer >= 115) {
+              plan.working = false;
+              p.hasBlueprint = true;
+              p.state = 'BELT_TO_IMPLEMENTER';
+              updateStatusBanner(`#${p.currentIssue.id} SPEC CONVEYING TO BUILDER`, 'bg-fuchsia-400');
+            }
+            break;
+          }
+
+          case 'BELT_TO_IMPLEMENTER': {
+            moveAgentIso(plan, plan.homeGx, plan.homeGy, 0.035);
+            // Crate + Blueprint rides horizontal belt along gy=8.4 from gx=3.0 into Assembly Bay (gx=8.6)
+            if (p.cratePos.gx < 8.6) {
+              p.cratePos.gx = Math.min(8.6, p.cratePos.gx + 0.045);
+            } else {
+              p.crateVisible = false;
+              p.hasBlueprint = false;
+              p.featureVisible = true;
+              p.featurePos = { gx: 8.6, gy: 8.4, gz: 4 };
+              p.buildProgress = 0;
+              p.isRevertCycle = false;
+              p.state = 'BUILDING';
+              updateStatusBanner(`#${p.currentIssue.id} BUILDING`, 'bg-amber-400');
+            }
+            break;
+          }
+
+          case 'BUILDING':
+          case 'REBUILDING': {
+            // Builder hovers alongside the assembly belt at (gx=8.6, gy=7.2)
+            if (moveAgentIso(build, 8.6, 7.2, 0.038)) {
+              p.buildProgress += p.state === 'REBUILDING' ? 0.68 : 0.48;
+              if (p.buildProgress < 50) {
+                build.tool = 'HAMMER';
+                if (tick % 14 === 0) {
+                  spawnIsoParticles(8.6, 8.4, 12, ['#fde047', '#f97316', '#ffffff'], 1.0, 0.09, 16);
+                }
+              } else {
+                build.tool = 'WELDER';
+                if (tick % 5 === 0) {
+                  spawnIsoParticles(8.6, 8.4, 12, ['#ffffff', '#fef08a', '#38bdf8', '#fb923c'], 1.5, 0.12, 20);
+                }
+              }
+
+              if (p.buildProgress >= 100) {
+                p.buildProgress = 100;
+                build.tool = 'NONE';
+                p.state = 'MOVE_TO_QA';
+                updateStatusBanner(`#${p.currentIssue.id} CONVEYING TO QA RIG`, 'bg-purple-400');
+              }
+            }
+            break;
+          }
+
+          case 'MOVE_TO_QA': {
+            moveAgentIso(build, build.homeGx, build.homeGy, 0.032);
+            // Ride continuous belt from Assembly Bay (8.6, 8.4) -> (11.2, 8.4) -> (11.2, 7.4) -> QA Rig (12.8, 7.4)
+            if (p.featurePos.gx < 11.2) {
+              p.featurePos.gx = Math.min(11.2, p.featurePos.gx + 0.045);
+            } else if (p.featurePos.gy > 7.4) {
+              p.featurePos.gy = Math.max(7.4, p.featurePos.gy - 0.045);
+            } else if (p.featurePos.gx < 12.8) {
+              p.featurePos.gx = Math.min(12.8, p.featurePos.gx + 0.045);
+            } else {
+              p.featurePos.gx = 12.8;
+              p.featurePos.gy = 7.4;
+              p.qaProgress = 0;
+              insp.scanning = true;
+              insp.statusIcon = null;
+              p.state = 'INSPECTING';
+              updateStatusBanner(`#${p.currentIssue.id} CI + REVIEW`, 'bg-purple-400');
+            }
+            break;
+          }
+
+          case 'INSPECTING': {
+            moveAgentIso(insp, 12.5, 6.2, 0.038);
+            p.qaProgress += 0.6;
+            insp.scanOffset = Math.sin(tick * 0.12) * 5;
+            if (tick % 16 === 0) {
+              spawnIsoParticles(12.8, 7.4, 14, ['#c084fc', '#38bdf8'], 0.5, -0.01, 16);
+            }
+
+            if (p.qaProgress >= 100) {
+              insp.scanning = false;
+              const shouldFail = !p.isRevertCycle && (forceBugNext || Math.random() < 0.34);
+              if (shouldFail) {
+                forceBugNext = false;
+                btnBugLabel.textContent = 'INJECT BUG';
+                btnBug.classList.remove('border-rose-500', 'bg-rose-950/80');
+                p.qaResult = 'FAIL';
+                insp.statusIcon = 'FAIL';
+                p.timer = 0;
+                revertCount++;
+                p.state = 'QA_FAIL_HOLD';
+                updateStatusBanner(`#${p.currentIssue.id} CHANGES REQUESTED`, 'bg-rose-500');
+                spawnIsoParticles(12.8, 7.4, 16, ['#f43f5e', '#fb7185', '#fde047'], 1.4, 0.08, 26);
+              } else {
+                p.qaResult = 'PASS';
+                insp.statusIcon = 'PASS';
+                p.timer = 0;
+                p.state = 'QA_PASS_HOLD';
+                updateStatusBanner(`#${p.currentIssue.id} REVIEW PASSED`, 'bg-emerald-400');
+                spawnIsoParticles(12.8, 7.4, 16, ['#10b981', '#34d399', '#fef08a'], 1.3, 0.05, 26);
+              }
+            }
+            break;
+          }
+
+          case 'QA_FAIL_HOLD': {
+            p.timer++;
+            if (p.timer >= 54) {
+              p.state = 'REVERTING_TO_BUILDER';
+            }
+            break;
+          }
+
+          case 'REVERTING_TO_BUILDER': {
+            // Red Revert Loop path: (12.8, 7.4) -> (12.8, 4.6) -> (8.6, 4.6) -> (8.6, 8.4)
+            let tx = 8.6, ty = 8.4;
+            if (p.featurePos.gx > 12.6 && p.featurePos.gy > 4.7) {
+              tx = 12.8; ty = 4.6;
+            } else if (p.featurePos.gx > 8.7 && p.featurePos.gy <= 4.7) {
+              tx = 8.6; ty = 4.6;
+            } else {
+              tx = 8.6; ty = 8.4;
+            }
+
+            const dx = tx - p.featurePos.gx;
+            const dy = ty - p.featurePos.gy;
+            const dist = Math.hypot(dx, dy);
+            if (dist <= 0.08) {
+              p.featurePos.gx = tx;
+              p.featurePos.gy = ty;
+              if (tx === 8.6 && ty === 8.4) {
+                insp.statusIcon = null;
+                p.isRevertCycle = true;
+                p.buildProgress = 45;
+                p.state = 'REBUILDING';
+                updateStatusBanner(`#${p.currentIssue.id} FIXING`, 'bg-amber-400');
+              }
+            } else {
+              p.featurePos.gx += (dx / dist) * 0.055;
+              p.featurePos.gy += (dy / dist) * 0.055;
+            }
+            break;
+          }
+
+          case 'QA_PASS_HOLD': {
+            p.timer++;
+            if (p.timer >= 45) {
+              p.state = 'SHIPPING_OUT';
+            }
+            break;
+          }
+
+          case 'SHIPPING_OUT': {
+            // Ride green conveyor from QA Rig (12.8, 7.4) off the factory edge (12.8, 16)
+            p.featurePos.gy += 0.055;
+            if (p.featurePos.gy >= GRID_H - 0.2) {
+              mergedCount++;
+              spawnIsoParticles(12.8, GRID_H - 0.8, 16, ['#10b981', '#38bdf8', '#facc15'], 1.4, 0.04, 26);
+              p.featureVisible = false;
+              p.currentIssue = null;
+              insp.statusIcon = null;
+              p.state = 'DISPATCH_PICK';
+              updateStatusBanner(`PR READY FOR YOU (${mergedCount} SO FAR)`, 'bg-emerald-400');
+            }
+            break;
+          }
+        }
+      }
+
+      // =========================================================================
+      // ISOMETRIC PRIMITIVE DRAWING HELPERS (Crisp Pixel Polygons & Blocks)
+      // =========================================================================
+
+      function fillPoly(pts, color, strokeColor = null) {
+        ctx.beginPath();
+        ctx.moveTo(Math.round(pts[0].x), Math.round(pts[0].y));
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(Math.round(pts[i].x), Math.round(pts[i].y));
+        }
+        ctx.closePath();
+        ctx.fillStyle = color;
+        ctx.fill();
+        if (strokeColor) {
+          ctx.strokeStyle = strokeColor;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      }
+
+      function drawIsoTile(gx, gy, topColor, borderColor = null) {
+        drawFlatPanel((x, y) => isoToScreen(x, y), gx, gy, gx + 1, gy + 1, topColor, borderColor);
+      }
+
+      // Lay out details in the local coordinates of a floor, lid, or wall face.
+      function drawFlatPanel(project, u1, v1, u2, v2, color, outline = null) {
+        fillPoly([project(u1, v1), project(u2, v1), project(u2, v2), project(u1, v2)], color, outline);
+      }
+
+      function drawLine(points, color, width = 1) {
+        ctx.beginPath();
+        ctx.moveTo(points[0].x, points[0].y);
+        for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.stroke();
+      }
+
+      function drawStud({ x, y }, color = '#e2a5ff') {
+        ctx.fillStyle = color;
+        ctx.fillRect(Math.round(x), Math.round(y), 1, 1);
+      }
+
+      function drawFloorGrate(gx, gy) {
+        const floor = (x, y) => isoToScreen(gx + x, gy + y);
+        drawFlatPanel(floor, 0.08, 0.12, 0.92, 0.88, '#54316f', '#130921');
+        drawFlatPanel(floor, 0.18, 0.22, 0.82, 0.78, '#11091f');
+        for (let x = 0.26; x < 0.8; x += 0.13) {
+          drawLine([floor(x, 0.24), floor(x, 0.76)], '#8351a8');
+        }
+        drawLine([floor(0.19, 0.5), floor(0.81, 0.5)], '#3f2658');
+        drawStud(floor(0.15, 0.18));
+        drawStud(floor(0.85, 0.82));
+      }
+
+      function drawFloorLight(gx, gy, radius, color, opacity) {
+        const center = isoToScreen(gx, gy);
+        ctx.save();
+        ctx.translate(center.x, center.y);
+        ctx.scale(1, 0.55);
+        const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
+        glow.addColorStop(0, `rgba(${color}, ${opacity})`);
+        glow.addColorStop(1, `rgba(${color}, 0)`);
+        ctx.fillStyle = glow;
+        ctx.fillRect(-radius, -radius, radius * 2, radius * 2);
+        ctx.restore();
+      }
+
+      // Draw an extruded 3D isometric box from (gx1, gy1) to (gx2, gy2) with height h
+      function drawIsoBox(gx1, gy1, gx2, gy2, gzBase, h, topCol, leftCol, rightCol, outline = null) {
+        const t0 = isoToScreen(gx1, gy1, gzBase + h);
+        const t1 = isoToScreen(gx2, gy1, gzBase + h);
+        const t2 = isoToScreen(gx2, gy2, gzBase + h);
+        const t3 = isoToScreen(gx1, gy2, gzBase + h);
+
+        const b1 = isoToScreen(gx2, gy1, gzBase);
+        const b2 = isoToScreen(gx2, gy2, gzBase);
+        const b3 = isoToScreen(gx1, gy2, gzBase);
+
+        // Left-facing wall (along gy2)
+        fillPoly([t3, t2, b2, b3], leftCol, outline);
+        // Right-facing wall (along gx2)
+        fillPoly([t1, t2, b2, b1], rightCol, outline);
+        // Top face
+        fillPoly([t0, t1, t2, t3], topCol, outline);
+      }
+
+      function drawPixelText(text, x, y, color = '#e2e8f0', size = 5, align = 'center') {
+        ctx.save();
+        ctx.font = `bold ${size}px "Press Start 2P", monospace`;
+        ctx.textAlign = align;
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#090d14';
+        ctx.fillText(text, Math.round(x) + 1, Math.round(y) + 1);
+        ctx.fillStyle = color;
+        ctx.fillText(text, Math.round(x), Math.round(y));
+        ctx.restore();
+      }
+
+      // =========================================================================
+      // RENDER ENTIRE ISOMETRIC FACTORY FLOOR & CUTAWAY WALLS
+      // =========================================================================
+      function drawIsometricFactory() {
+        ctx.fillStyle = PAL.bgVoid;
+        ctx.fillRect(0, 0, W, H);
+
+        // Synthwave violet horizon perspective grid in background void
+        ctx.fillStyle = '#150a2c';
+        for (let x = 0; x < W; x += 16) ctx.fillRect(x, 0, 1, H);
+        for (let y = 0; y < H; y += 16) ctx.fillRect(0, y, W, 1);
+
+        // 1. Cutaway Back-Left & Back-Right Architectural Walls (height = 46px)
+        const wallH = 46;
+        // Back-Left Wall (along gx = 0, gy = 0..16)
+        const wl0 = isoToScreen(0, 0, wallH);
+        const wl1 = isoToScreen(0, GRID_H, wallH);
+        const wl2 = isoToScreen(0, GRID_H, 0);
+        const wl3 = isoToScreen(0, 0, 0);
+        fillPoly([wl0, wl1, wl2, wl3], PAL.wallBackLeft, '#4c1d95');
+        // Wall top cap with neon trim
+        drawIsoBox(-0.3, 0, 0, GRID_H, wallH, 3, '#ed54d7', '#8c246f', '#5e1b63', '#ff51c3');
+        drawLine([isoToScreen(0, 0, wallH + 1), isoToScreen(0, GRID_H, wallH + 1)], '#ffb9ec');
+
+        // Back-Right Wall (along gy = 0, gx = 0..16)
+        const wr0 = isoToScreen(0, 0, wallH);
+        const wr1 = isoToScreen(GRID_W, 0, wallH);
+        const wr2 = isoToScreen(GRID_W, 0, 0);
+        const wr3 = isoToScreen(0, 0, 0);
+        fillPoly([wr0, wr1, wr2, wr3], PAL.wallBackRight, '#4c1d95');
+        drawIsoBox(0, -0.3, GRID_W, 0, wallH, 3, '#15bcd8', '#086782', '#243976', '#00dfff');
+        drawLine([isoToScreen(0, 0, wallH + 1), isoToScreen(GRID_W, 0, wallH + 1)], '#a1faff');
+
+        // Wall panels, conduit, and status displays
+        drawWallDecorations();
+
+        // 2. Raised Isometric Synthwave Slab Base (depth = 14px)
+        const sFront = isoToScreen(GRID_W, GRID_H, 0);
+        const sLeft = isoToScreen(0, GRID_H, 0);
+        const sRight = isoToScreen(GRID_W, 0, 0);
+        const sFrontB = isoToScreen(GRID_W, GRID_H, -14);
+        const sLeftB = isoToScreen(0, GRID_H, -14);
+        const sRightB = isoToScreen(GRID_W, 0, -14);
+
+        fillPoly([sLeft, sFront, sFrontB, sLeftB], PAL.slabLeft, '#ff2a85');
+        fillPoly([sFront, sRight, sRightB, sFrontB], PAL.slabRight, '#00f0ff');
+        drawLine([isoToScreen(0, GRID_H, -10), isoToScreen(GRID_W, GRID_H, -10)], '#8b2869');
+        drawLine([isoToScreen(GRID_W, 0, -10), isoToScreen(GRID_W, GRID_H, -10)], '#235b87');
+
+        // 3. Glossy Reflective Synthwave Floor Tiles with Neon Reflections & Floor Vents
+        for (let gx = 0; gx < GRID_W; gx++) {
+          for (let gy = 0; gy < GRID_H; gy++) {
+            const checker = (gx + gy) % 2 === 0;
+            let fill = checker ? PAL.slabTop : '#22123e';
+            let stroke = '#3d225d';
+
+            // Zone 02: Planner's Office glowing cyan-lit floor (gy=6..10)
+            if (gx >= 1 && gx < 5 && gy >= 6 && gy < 11) {
+              fill = checker ? '#202650' : '#1b2248';
+              stroke = '#313e68';
+            }
+            // Bottom-Center Furnace Foundry Floor (gx=6..9, gy=11..14)
+            else if (gx >= 6 && gx < 10 && gy >= 11 && gy < 15) {
+              fill = checker ? '#34173e' : '#2c1437';
+              stroke = '#542653';
+            }
+            // Zone 04: QA Inspection Lab ultraviolet floor
+            else if (gx >= 11 && gx < 15 && gy >= 4 && gy < 10) {
+              fill = checker ? '#2b1652' : '#231144';
+              stroke = '#4b2871';
+            }
+            // Zone 05: PR Merge Shipping Bay emerald-cyan dock
+            else if (gx >= 11 && gx < 15 && gy >= 11 && gy < 15) {
+              fill = checker ? '#1d2c48' : '#19243d';
+              stroke = '#30445c';
+            }
+
+            drawIsoTile(gx, gy, fill, stroke);
+
+            // Recessed Metal Floor Grates (like the dark vents in the reference image)
+            if ((gx === 4 && gy === 13) || (gx === 10 && gy === 12) || (gx === 7 && gy === 3) || (gx === 14 && gy === 10)) {
+              drawFloorGrate(gx, gy);
+            }
+
+            // Corner Floor Anchor Studs (golden glow dots at zone corners)
+            if ((gx === 1 && gy === 15) || (gx === 15 && gy === 15) || (gx === 5 && gy === 11)) {
+              drawFlatPanel((x, y) => isoToScreen(gx + x, gy + y), 0.33, 0.33, 0.67, 0.67, '#5b3151', '#a46548');
+              drawStud(isoToScreen(gx + 0.5, gy + 0.5), '#fde047');
+            }
+          }
+        }
+
+        drawFloorLight(1.8, 8.4, 36, '48, 191, 255', 0.22);
+        drawFloorLight(8.6, 2.7, 42, '237, 48, 189', 0.2);
+        drawFloorLight(8.1, 13.2, 45, '255, 49, 141', 0.33 + Math.sin(tick * 0.16) * 0.06);
+        drawFloorLight(12.8, 7.4, 28, '238, 58, 184', pipeline.state === 'INSPECTING' ? 0.34 : 0.15);
+
+        // 4. Hover Zone Highlight Outline
+        if (hoveredZone) {
+          const z = hoveredZone;
+          const p0 = isoToScreen(z.gx1, z.gy1, 0.5);
+          const p1 = isoToScreen(z.gx2, z.gy1, 0.5);
+          const p2 = isoToScreen(z.gx2, z.gy2, 0.5);
+          const p3 = isoToScreen(z.gx1, z.gy2, 0.5);
+          fillPoly([p0, p1, p2, p3], 'rgba(0, 240, 255, 0.16)', z.highlight);
+        }
+
+        // 5. Isometric Conveyor Belts & Thick Neon-Pink Revert Arrow
+        drawIsoConveyors();
+
+        // 6. Interior Wall-Side Server Racks, Pink Reactor & Front Safety Railings
+        drawInteriorWallEquipment();
+
+        // 7. Isometric Industrial Props & Machinery (Back-to-Front Painter's Order)
+        drawIsoMachinery();
+      }
+
+      function drawServerCabinet(gx1, gy1, gx2, gy2, ledFace, seed) {
+        drawFlatPanel(isoToScreen, gx1 + 0.12, gy1 + 0.12, gx2 + 0.23, gy2 + 0.25, '#140b27');
+        drawIsoBox(gx1, gy1, gx2, gy2, 0, 3, '#382350', '#271a3b', '#1b122e', '#160c28');
+        drawIsoBox(gx1, gy1, gx2, gy2, 3, 23, '#644188', '#422867', '#321d50', '#9162bc');
+
+        const lid = (u, v) => isoToScreen(gx1 + u * (gx2 - gx1), gy1 + v * (gy2 - gy1), 26);
+        const left = (u, z) => isoToScreen(gx1 + u * (gx2 - gx1), gy2, z);
+        const right = (u, z) => isoToScreen(gx2, gy1 + u * (gy2 - gy1), z);
+        const door = ledFace === 'right' ? right : left;
+        const side = ledFace === 'right' ? left : right;
+        drawFlatPanel(lid, 0.19, 0.17, 0.81, 0.83, '#28173f', '#a579cf');
+        for (let slit = 0.27; slit < 0.8; slit += 0.12) {
+          const [a, b] = ledFace === 'right' ? [lid(slit, 0.26), lid(slit, 0.74)] : [lid(0.26, slit), lid(0.74, slit)];
+          drawLine([a, b], '#0e081a');
+        }
+        for (const u of [0.1, 0.9]) {
+          for (const v of [0.1, 0.9]) drawStud(lid(u, v));
+          drawStud(door(u, 23));
+          drawStud(door(u, 5));
+        }
+
+        drawFlatPanel(door, 0.15, 6, 0.85, 22, '#120b23', '#70449c');
+        const colors = ['#ff62b6', '#54f1ff', '#ffcf57', '#75eaa7'];
+        for (let row = 0; row < 3; row++) {
+          const z = 8 + row * 4.4;
+          drawFlatPanel(door, 0.21, z, 0.78, z + 3, '#282040');
+          for (let led = 0; led < 5; led++) {
+            const u = 0.25 + led * 0.1;
+            const lit = (tick + seed * 13 + row * 5 + led * 11) % 47 > 8;
+            drawStud(door(u, z + 1.8), lit ? colors[(row + seed + led) % colors.length] : '#594268');
+          }
+        }
+        const handleU = ledFace === 'right' ? 0.86 : 0.13;
+        drawLine([door(handleU, 11), door(handleU, 16)], '#ffcf57', 1.5);
+
+        drawFlatPanel(side, 0.2, 9, 0.8, 21, '#130b24', '#9562bc');
+        const fan = Array.from({ length: 8 }, (_, n) => {
+          const angle = n * Math.PI / 4;
+          return side(0.5 + 0.24 * Math.cos(angle), 15 + 4.6 * Math.sin(angle));
+        });
+        fillPoly(fan, '#241437', '#5e3988');
+        for (const n of [0, 2, 4, 6]) {
+          fillPoly([side(0.5, 15), fan[n], fan[n + 1]], '#a372bf');
+        }
+        drawStud(side(0.5, 15), '#e2a5ff');
+      }
+
+      function drawWallDecorations() {
+        const left = (u, z) => isoToScreen(0.06, u, z);
+        const right = (u, z) => isoToScreen(u, 0.06, z);
+        for (const wall of [left, right]) {
+          for (let u = 0.15; u < 15.5; u += 2.6) {
+            drawFlatPanel(wall, u, 1, u + 2.48, 44, '#ffffff04', '#140b27');
+            drawLine([wall(u + 0.08, 43), wall(u + 2.4, 43)], '#633e80');
+            drawStud(wall(u + 0.19, 41.6), '#7b5399');
+          }
+          for (const u of [0.15, 15.52]) {
+            drawFlatPanel(wall, u, 0, u + 0.32, 46, '#412652', '#190d2d');
+            for (let z = 1; z < 10; z += 4) {
+              fillPoly([wall(u, z), wall(u + 0.32, z + 2), wall(u + 0.32, z + 4), wall(u, z + 2)], '#e99a36');
+            }
+          }
+
+          for (const [z, color, edge] of [[12, '#b437a1', '#ff7bcf'], [8.5, '#178cad', '#65eafa']]) {
+            const conduit = [wall(0.65, z + 5), wall(0.65, z), wall(5.8, z),
+              wall(6.1, z - 2), wall(10.6, z - 2), wall(10.9, z), wall(15.16, z), wall(15.16, z + 5)];
+            drawLine(conduit, '#0c0617', 4);
+            drawLine(conduit, color, 2.4);
+            drawLine(conduit, edge, 0.65);
+          }
+          for (const u of [1.3, 4.8, 7.5, 10.3, 12.3, 14.7]) {
+            const drop = u > 6.1 && u < 10.6 ? 2 : 0;
+            drawFlatPanel(wall, u, 5.5 - drop, u + 0.13, 14.5 - drop, '#e6ab4c', '#754325');
+            drawStud(wall(u + 0.05, 13 - drop), '#fff3a5');
+          }
+          drawFlatPanel(wall, 14.84, 15.3, 15.46, 22, '#604084', '#b884df');
+          drawFlatPanel(wall, 15.03, 17, 15.24, 20.4, '#ffce61');
+        }
+
+        // Amber cartridge workflow sign over the planner station.
+        drawFlatPanel(left, 5.8, 22, 10.4, 37, '#2e1738', '#1a0f2b');
+        drawFlatPanel(left, 5.94, 23.2, 10.26, 35.8, '#47263a', '#eeb958');
+        for (const [u, color] of [[6.58, '#ffcd62'], [9.56, '#6dedff']]) {
+          drawFlatPanel(left, u - 0.38, 26.7, u + 0.38, 32.6, '#19132c', color);
+          drawLine([left(u - 0.29, 28.2), left(u + 0.29, 28.2)], color);
+          drawStud(left(u + 0.18, 30.8), color);
+        }
+        for (const u of [7.45, 8, 8.55]) {
+          drawLine([left(u + 0.1, 31.8), left(u - 0.05, 29.9), left(u + 0.1, 28)], '#ffce5a', 1.5);
+        }
+
+        // Panoramic CI telemetry with a waveform and a PR status indicator.
+        drawFlatPanel(right, 8.6, 19.5, 14.8, 38.8, '#0a0715', '#3bd9f3');
+        for (const z of [24, 28, 32]) drawLine([right(8.77, z), right(14.62, z)], '#312045');
+        const trace = [];
+        const heights = [2, 3, 2, 5, 3, 8, 10, 5, 4, 6, 3, 5, 2, 4, 3, 1, 3, 2, 1];
+        for (let i = 0; i < heights.length; i++) {
+          const u = 8.82 + i * 0.207;
+          const z = 22 + heights[i] + Math.sin(tick * 0.1 - i * 0.65) * 1.1;
+          drawLine([right(u, 21), right(u, z)], '#58204f');
+          trace.push(right(u, z));
+        }
+        drawLine(trace, '#ff64be', 1.3);
+        drawFlatPanel(right, 13, 25, 13.66, 33, '#261736', '#ffcb58');
+        drawLine([right(13.18, 29), right(13.47, 29)], '#ffcb58');
+        drawLine([right(13.87, 28), right(14.04, 25.6), right(14.42, 31)], '#8affac', 1.5);
+        for (const u of [8.78, 14.62]) drawStud(right(u, 37), '#91f6ff');
+
+        for (const [wall, from, to, z, color] of [
+          [left, 2.2, 3.2, 39, '#ff70b0'], [left, 6.15, 10.03, 39.5, '#52e9ff'],
+          [left, 12.1, 13.28, 32, '#ff70b0'], [right, 2.2, 3.45, 39, '#ff70b0'],
+          [right, 8.95, 12.85, 41.5, '#ff55c4'], [right, 15.13, 15.68, 34, '#ff70b0']
+        ]) {
+          const tube = [wall(from, z), wall(to, z)];
+          drawLine(tube, '#21112d', 5.5);
+          drawLine(tube, color, 3);
+          drawLine(tube, '#fff0eb', 0.9);
+        }
+      }
+
+      function drawInteriorWallEquipment() {
+        drawServerCabinet(0.4, 2.0, 1.3, 3.7, 'right', 1);
+        drawServerCabinet(0.4, 3.95, 1.3, 5.65, 'right', 2);
+        drawServerCabinet(0.4, 11.2, 1.3, 12.9, 'right', 3);
+        drawServerCabinet(0.4, 13.15, 1.3, 14.85, 'right', 4);
+
+        // The crane base stands behind the bin; its boom is drawn after the bin, above it.
+        drawCraneBase();
+
+        // Open-top bin holding the backlog of issues. Far walls first, then the issues, then the near walls.
+        drawFlatPanel(isoToScreen, 7.45, 1.45, 9.82, 3.19, '#150a27');
+        drawIsoBox(BIN.x1 - 0.05, BIN.y1 - 0.05, BIN.x2 + 0.05, BIN.y2 + 0.05, 0, 3, '#492654', '#332045', '#211330', '#190d2a');
+        const wall = 0.12;
+        drawIsoBox(BIN.x1, BIN.y1, BIN.x2, BIN.y1 + wall, 3, BIN.h, '#b8349f', '#8a2680', '#5e1b68', '#d879de');
+        drawIsoBox(BIN.x1, BIN.y1, BIN.x1 + wall, BIN.y2, 3, BIN.h, '#b8349f', '#8a2680', '#5e1b68', '#d879de');
+        drawIsoBox(BIN.x1 + wall, BIN.y1 + wall, BIN.x2 - wall, BIN.y2 - wall, 3, 1, '#2a1238', '#1c0d2b', '#160a24');
+        const visible = Math.min(backlog.length, BIN.cap);
+        for (let slot = 0; slot < visible; slot++) {
+          const at = binSlot(slot);
+          drawIssueCartridge(at.x, at.y, at.z, backlog[visible - 1 - slot].color);
+        }
+        drawIsoBox(BIN.x1, BIN.y2 - wall, BIN.x2, BIN.y2, 3, BIN.h, '#ef60d0', '#b8349f', '#661b71', '#d879de');
+        drawIsoBox(BIN.x2 - wall, BIN.y1, BIN.x2, BIN.y2, 3, BIN.h, '#ef60d0', '#b8349f', '#661b71', '#d879de');
+
+        const rimZ = 3 + BIN.h;
+        const front = (x, z) => isoToScreen(x, BIN.y2, z);
+        const side = (y, z) => isoToScreen(BIN.x2, y, z);
+        drawFlatPanel(side, 1.5, 5, 2.65, rimZ - 2, '#260f38', '#e766d9');
+        for (let y = 1.58; y < 2.49; y += 0.19) {
+          drawLine([side(y, 6.5), side(y + 0.15, rimZ - 3.5)], '#d04bbf');
+        }
+        drawLine([front(BIN.x1, rimZ), front(BIN.x2, rimZ), side(BIN.y1, rimZ)], '#80f6ff');
+        drawLine([front(BIN.x2, rimZ), front(BIN.x2, 4)], '#53e4fd');
+        drawLine([front(BIN.x1, 4), front(BIN.x2, 4), side(BIN.y1, 4)], '#398cb1');
+        for (const x of [BIN.x1 + 0.2, BIN.x2 - 0.2]) {
+          drawStud(front(x, rimZ - 2));
+          drawStud(front(x, 6));
+        }
+
+        drawCraneBoom();
+
+        drawServerCabinet(12, 0.65, 13.7, 1.7, 'left', 5);
+        drawServerCabinet(13.95, 0.65, 15.65, 1.7, 'left', 6);
+
+        drawIsoBox(1.8, 15.2, 4.6, 15.42, 0, 6, '#ffda71', '#c5802c', '#8e431b', '#241635');
+        const bumper = (x, z) => isoToScreen(x, 15.42, z);
+        for (let x = 1.93; x < 4.34; x += 0.26) {
+          fillPoly([bumper(x, 1.2), bumper(x + 0.12, 1.2), bumper(x + 0.24, 5), bumper(x + 0.12, 5)], '#4f2b3d');
+        }
+      }
+
+      function drawBeltRun(alongY, start, end, center, railColor, directionColor, arrowCount) {
+        const point = (along, across, z = 3) => alongY
+          ? isoToScreen(center + across, along, z)
+          : isoToScreen(along, center + across, z);
+        const top = (along, across) => point(along, across);
+        const half = 0.5;
+        if (alongY) {
+          drawIsoBox(center - half, start, center + half, end, 0, 3, '#34234f', '#221637', '#1b122b', '#0d0819');
+        } else {
+          drawIsoBox(start, center - half, end, center + half, 0, 3, '#34234f', '#221637', '#1b122b', '#0d0819');
+        }
+        const near = alongY ? half : -half;
+        for (let roller = start + 0.15; roller < end - 0.07; roller += 0.27) {
+          const rollerFace = (u, z) => point(u, near, z);
+          drawFlatPanel(rollerFace, roller - 0.065, 0.45, roller + 0.065, 2.15, '#685583');
+          drawStud(point(roller, near, 1.5), '#ab80c1');
+        }
+        for (let slat = start + 0.14 + (tick * 0.016) % 0.32; slat < end - 0.08; slat += 0.32) {
+          drawLine([top(slat, -0.42), top(slat, 0.42)], '#171022');
+          drawLine([top(slat + 0.065, -0.42), top(slat + 0.065, 0.42)], '#504064');
+        }
+        for (const edge of [-half, half]) {
+          drawLine([top(start, edge), top(end, edge)], railColor);
+        }
+        for (let arrow = 0; arrow < arrowCount; arrow++) {
+          const u = (start + end) / 2 + (arrow - (arrowCount - 1) / 2) * 0.32;
+          drawLine([top(u - 0.15, -0.25), top(u + 0.04, 0), top(u - 0.15, 0.25)], directionColor, 1.7);
+        }
+      }
+
+      function drawIsoConveyors() {
+        // Route for changes requested in review, marked on the floor below the belts.
+        const returnPath = [
+          isoToScreen(12.8, 7.4, 0.6), isoToScreen(12.8, 4.6, 0.6),
+          isoToScreen(8.6, 4.6, 0.6), isoToScreen(8.6, 7.8, 0.6)
+        ];
+        ctx.save();
+        ctx.setLineDash([5, 3]);
+        ctx.lineDashOffset = -tick * 0.25;
+        drawLine(returnPath, '#7b235f', 4.5);
+        drawLine(returnPath, '#f34baf', 2.2);
+        ctx.restore();
+        drawLine([
+          isoToScreen(8.36, 7.36, 0.6), isoToScreen(8.6, 7.8, 0.6), isoToScreen(8.84, 7.36, 0.6)
+        ], '#f34baf', 2);
+
+        drawBeltRun(true, 1.2, 7.9, 3, '#22d3ee', '#8ff6ff', 3);
+        drawBeltRun(false, 3.5, 8, 8.4, '#f14fae', '#ff82c7', 3);
+        drawBeltRun(false, 9.2, 10.7, 8.4, '#f6b64b', '#ffdc77', 1);
+        drawBeltRun(true, 7.9, 8.9, 11.2, '#f6b64b', '#ffdc77', 0);
+        drawBeltRun(false, 10.7, 12.3, 7.4, '#f6b64b', '#ffdc77', 0);
+        drawBeltRun(true, 6.9, GRID_H, 12.8, '#2be0d1', '#ffdc77', 3);
+
+        const turntable = (x, y) => isoToScreen(x, y, 3);
+        drawIsoBox(2.5, 7.9, 3.5, 8.9, 0, 3, '#384567', '#242549', '#1b1b37', '#69eafb');
+        drawFlatPanel(turntable, 2.65, 8.05, 3.35, 8.75, '#263254', '#6583a1');
+        drawStud(turntable(3, 8.4), '#b4fafa');
+      }
+
+      // Bottom-Center Industrial Synthwave Furnace / Token Forge
+      function drawCenterLeftFurnace() {
+        const base = (x, z) => isoToScreen(x, 13.9, z);
+        // Heavy Ultraviolet Hearth Base
+        drawIsoBox(6.3, 11.7, 8.5, 13.9, 0, 5, '#4c1d95', '#2e1065', '#170836', '#090514');
+        for (let x = 6.42; x < 8.23; x += 0.29) {
+          fillPoly([base(x, 0.9), base(x + 0.13, 0.9), base(x + 0.24, 3.7), base(x + 0.11, 3.7)], '#e4a34e');
+        }
+
+        // Main Synthwave Violet & Neon-Trimmed Furnace Body
+        drawIsoBox(6.5, 11.9, 8.3, 13.7, 5, 16, '#87519e', '#65357f', '#402455', '#e65eb9');
+        const door = (x, z) => isoToScreen(x, 13.7, z);
+        drawFlatPanel(door, 6.67, 7, 8.12, 18.5, '#402858', '#a76abf');
+        for (const z of [16.1, 14.1, 12.1, 10.1]) {
+          drawLine([door(6.77, z), door(7.11, z)], '#9163a7');
+        }
+        drawStud(door(7.98, 17));
+        drawStud(door(7.98, 8.5));
+
+        // Stepped Synthwave Hood / Dome
+        drawIsoBox(6.7, 12.1, 8.1, 13.5, 21, 5, '#9333ea', '#6b21a8', '#4c1d95', '#00f0ff');
+
+        // Tall Exhaust Chimney Stack
+        drawIsoBox(7.0, 12.3, 7.6, 12.9, 26, 10, '#a855f7', '#6b21a8', '#3b0764', '#090514');
+        // Chimney Rim Collar
+        drawIsoBox(6.9, 12.2, 7.7, 13.0, 35, 2, '#ff2a85', '#db2777', '#9d174d');
+
+        // Glowing Molten Neon-Pink/Gold Firebox Opening on Front-Right Face
+        const f0 = isoToScreen(8.32, 12.4, 14);
+        const f1 = isoToScreen(8.32, 13.2, 14);
+        const f2 = isoToScreen(8.32, 13.2, 7);
+        const f3 = isoToScreen(8.32, 12.4, 7);
+        const moltenColor = tick % 24 < 14 ? '#f66eab' : '#ffb369';
+        fillPoly([f0, f1, f2, f3], moltenColor, '#dc8aab');
+
+        // Iron Grate Bars across Firebox
+        const gMidTop = isoToScreen(8.33, 12.8, 14);
+        const gMidBot = isoToScreen(8.33, 12.8, 7);
+        ctx.strokeStyle = '#170836';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(Math.round(gMidTop.x), Math.round(gMidTop.y));
+        ctx.lineTo(Math.round(gMidBot.x), Math.round(gMidBot.y));
+        ctx.stroke();
+
+        // Cyan Telemetry Gauge on Front-Left Face
+        const gaugePt = isoToScreen(7.4, 13.72, 15);
+        ctx.fillStyle = '#090514';
+        ctx.fillRect(Math.round(gaugePt.x - 2), Math.round(gaugePt.y - 2), 4, 4);
+        ctx.fillStyle = '#00f0ff';
+        ctx.fillRect(Math.round(gaugePt.x - 1), Math.round(gaugePt.y - 1), 2, 2);
+
+        // Neon Ember Hopper Bin next to Furnace
+        drawIsoBox(6.6, 14.0, 7.4, 14.8, 0, 6, '#2e1065', '#4c1d95', '#170836', '#ff2a85');
+        const coalPt = isoToScreen(7.0, 14.4, 6.2);
+        ctx.fillStyle = '#ff2a85';
+        ctx.fillRect(Math.round(coalPt.x - 2), Math.round(coalPt.y - 1), 2, 2);
+        ctx.fillStyle = '#00f0ff';
+        ctx.fillRect(Math.round(coalPt.x + 1), Math.round(coalPt.y), 2, 1);
+      }
+
+      function drawIssueCartridge(gx, gy, gz, color) {
+        drawIsoBox(gx - 0.38, gy - 0.21, gx + 0.38, gy + 0.21, gz, 3, '#bac4e2', '#566089', '#39365e', '#100c22');
+        const lid = (x, y) => isoToScreen(gx + x, gy + y, gz + 3);
+        drawFlatPanel(lid, -0.23, -0.14, 0.26, 0.14, color);
+        drawLine([lid(-0.28, 0.16), lid(0.31, 0.16)], '#ecf9ff');
+        drawStud(lid(0.27, -0.11), '#ffffff');
+      }
+
+      function drawActiveBeltCrate() {
+        if (!pipeline.crateVisible || !pipeline.currentIssue) return;
+        const { gx, gy, gz } = pipeline.cratePos;
+        drawIssueCartridge(gx, gy, gz, pipeline.currentIssue.color);
+
+        if (pipeline.hasBlueprint) {
+          drawIsoBox(gx - 0.24, gy - 0.13, gx + 0.2, gy + 0.13, gz + 3, 1, '#adfaff', '#30c9dc', '#15758a');
+        }
+
+        const lbl = isoToScreen(gx, gy, gz + 9);
+        drawPixelText(pipeline.hasBlueprint ? 'SPEC ✓' : `#${pipeline.currentIssue.id}`, lbl.x, lbl.y, pipeline.hasBlueprint ? '#67e8f9' : '#fde047', 4);
+      }
+
+      // Crane base: stands in the open floor between the intake belt and the bin.
+      function drawCraneBase() {
+        const ox = -1.4;
+        const oy = -8;
+        const iso = (x, y, z = 0) => isoToScreen(x + ox, y + oy, z);
+        drawFlatPanel(iso, 6.28, 9.45, 7.77, 10.97, '#170c28');
+        drawIsoBox(6.1 + ox, 9.4 + oy, 7.55 + ox, 10.85 + oy, 0, 4, '#bf8444', '#98613a', '#80502b', '#21102e');
+        const base = (x, z) => iso(x, 10.85, z);
+        for (let x = 6.17; x < 7.26; x += 0.22) {
+          fillPoly([base(x, 0.7), base(x + 0.11, 0.7), base(x + 0.24, 3.5), base(x + 0.13, 3.5)], '#30203c');
+        }
+
+        drawIsoBox(6.2 + ox, 9.5 + oy, 7.45 + ox, 10.75 + oy, 4, 9, '#be67bc', '#88368a', '#542965', '#d78bda');
+        drawIsoBox(6.46 + ox, 9.68 + oy, 7.18 + ox, 10.4 + oy, 13, 4, '#66447e', '#503360', '#302047', '#ef88d2');
+        drawFlatPanel(base, 6.55, 6, 7.12, 10.8, '#1a1533', '#73e8ff');
+        drawLine([base(6.68, 8.5), base(7, 8.5)], '#419dac');
+      }
+
+      // Crane boom and claw. crane.x/y/z is the wrist, in grid units and pixels of height.
+      function drawCraneBoom() {
+        const shoulder = isoToScreen(CRANE_SHOULDER.x, CRANE_SHOULDER.y, CRANE_SHOULDER.z);
+        const wrist = isoToScreen(crane.x, crane.y, crane.z);
+        // Two equal links: the elbow sits above the shoulder-to-wrist line, in the vertical plane through both.
+        const GRID_PX = 16;
+        const LINK = 40;
+        const hx = crane.x - CRANE_SHOULDER.x;
+        const hy = crane.y - CRANE_SHOULDER.y;
+        const flat = Math.hypot(hx, hy) * GRID_PX;
+        const rise = crane.z - CRANE_SHOULDER.z;
+        const reach = Math.hypot(flat, rise);
+        const bend = reach >= 2 * LINK ? 0 : Math.sqrt(LINK * LINK - (reach / 2) ** 2);
+        const along = reach > 0 ? flat / 2 - (rise / reach) * bend : 0;
+        const elbowZ = CRANE_SHOULDER.z + rise / 2 + (reach > 0 ? (flat / reach) * bend : bend);
+        const unit = flat > 0 ? { x: hx / flat * GRID_PX, y: hy / flat * GRID_PX } : { x: 1, y: 0 };
+        const elbow = isoToScreen(
+          CRANE_SHOULDER.x + unit.x * along / GRID_PX,
+          CRANE_SHOULDER.y + unit.y * along / GRID_PX,
+          elbowZ
+        );
+        const boom = [shoulder, elbow, wrist];
+        drawLine(boom, '#170b23', 12);
+        drawLine(boom, '#efab43', 9);
+        drawLine(boom, '#a12b81', 6);
+        drawLine(boom.map(({ x, y }) => ({ x, y: y - 1.5 })), '#ee76b7', 1.3);
+
+        for (const [joint, radius] of [[shoulder, 4.5], [elbow, 5.2], [wrist, 3.4]]) {
+          ctx.beginPath();
+          ctx.arc(joint.x, joint.y, radius, 0, Math.PI * 2);
+          ctx.fillStyle = '#271436';
+          ctx.fill();
+          ctx.strokeStyle = '#ffd36a';
+          ctx.lineWidth = 1.3;
+          ctx.stroke();
+          drawStud(joint, '#ff9fdf');
+        }
+
+        if (crane.carrying) drawIssueCartridge(crane.x, crane.y, crane.z - CLAW_DROP - 3, crane.carrying.color);
+
+        drawLine([
+          { x: wrist.x - 3.5, y: wrist.y + 9 }, { x: wrist.x - 3.5, y: wrist.y + 6 },
+          { x: wrist.x, y: wrist.y + 4 }, { x: wrist.x + 3.5, y: wrist.y + 6 },
+          { x: wrist.x + 3.5, y: wrist.y + 9 }
+        ], '#ffc760', 2.1);
+      }
+
+      function drawInspectionScanner() {
+        drawIsoBox(13.34, 7.46, 13.94, 8.25, 0, 3, '#72468f', '#523263', '#35213f', '#ae71bf');
+        drawIsoBox(13.48, 7.58, 13.83, 8.11, 3, 20, '#8651ac', '#653582', '#402256', '#9758b5');
+        drawIsoBox(12.25, 7.44, 13.92, 8.13, 22, 7, '#ed67c9', '#b43e98', '#68286f', '#df7dc8');
+        drawIsoBox(12.37, 7.51, 13.75, 8.06, 29, 1.25, '#fa8edb', '#ca5cb3', '#923b8d');
+        const face = (x, z) => isoToScreen(x, 8.13, z);
+        drawFlatPanel(face, 12.44, 23, 13.52, 27.9, '#211231', '#f18fd6');
+        for (let x = 12.57; x < 13.5; x += 0.14) {
+          drawLine([face(x, 24), face(x, 27)], x < 13.02 ? '#77f0ff' : '#b97acb');
+        }
+
+        const scanPulse = 0.20 + Math.sin(tick * 0.23) * 0.07;
+        const strength = pipeline.state === 'INSPECTING' ? scanPulse + 0.18 : scanPulse;
+        fillPoly([
+          isoToScreen(12.58, 7.82, 22), isoToScreen(13.25, 7.82, 22),
+          isoToScreen(13.29, 7.35, 3.1), isoToScreen(12.35, 7.35, 3.1)
+        ], `rgba(255, 70, 177, ${strength})`);
+        drawLine([isoToScreen(12.35, 7.35, 3.1), isoToScreen(13.29, 7.35, 3.1)], '#ff78ca');
+      }
+
+      function drawShippingDock() {
+        drawIsoBox(11.9, 14.32, 12.29, 15.03, 0, 20, '#9660c3', '#663484', '#432353', '#21112f');
+        drawIsoBox(13.3, 14.32, 13.69, 15.03, 0, 20, '#9660c3', '#663484', '#432353', '#21112f');
+        drawIsoBox(11.9, 14.32, 13.69, 15.03, 19, 3, '#ffdf77', '#d08a39', '#9f622b', '#452841');
+        for (const x of [11.9, 13.3]) {
+          const post = (u, z) => isoToScreen(x + u, 15.03, z);
+          for (let z = 1; z < 13; z += 4) {
+            fillPoly([post(0.05, z), post(0.34, z + 2), post(0.34, z + 4), post(0.05, z + 2)], '#f2ad49');
+          }
+        }
+        drawLine([isoToScreen(12.26, 15.03, 17), isoToScreen(13.34, 15.03, 17)], '#328fb4', 3.5);
+        drawLine([isoToScreen(12.28, 15.03, 17), isoToScreen(13.32, 15.03, 17)], '#91f8ff', 1.5);
+
+        // Open shipping bin holding finished cartridges.
+        drawIsoBox(13.89, 13.25, 14.86, 14.82, 0, 2, '#8b653a', '#64432c', '#41304a', '#231633');
+        drawIsoBox(13.98, 13.35, 14.77, 14.72, 2, 7, '#382849', '#57356f', '#432750', '#aa78bf');
+        for (let y = 13.61; y < 14.6; y += 0.43) {
+          drawIssueCartridge(14.38, y, 7, '#70ddea');
+        }
+        drawIsoBox(14.72, 13.35, 14.82, 14.78, 7, 2.5, '#9364a5', '#654378', '#573967');
+        drawIsoBox(13.98, 14.68, 14.82, 14.8, 7, 2.5, '#b485c3', '#6e4a83', '#573967');
+        const checkPt = isoToScreen(14.81, 14.04, 5);
+        drawPixelText('✓', checkPt.x, checkPt.y, '#fde047', 5);
+        drawStud(isoToScreen(14.85, 14.65, 7.6), '#ffc968');
+        drawStud(isoToScreen(14.85, 13.49, 7.6), '#ffc968');
+      }
+
+      function drawIsoMachinery() {
+        // Cyan blueprint workbench with separate illuminated work surfaces.
+        drawIsoBox(0.94, 7.2, 1.64, 9.8, 0, 2, '#41355f', '#2c223f', '#211a39', '#181229');
+        drawIsoBox(1, 7.23, 1.63, 9.77, 2, 6, '#4c4a87', '#37315c', '#29234c', '#76d8ef');
+        for (let gy = 7.59; gy <= 9.5; gy += 0.64) {
+          drawIssueCartridge(1.31, gy, 8, '#67e8f9');
+        }
+        const deskFace = (y, z) => isoToScreen(1.63, y, z);
+        drawLine([deskFace(7.31, 2.5), deskFace(9.68, 2.5)], '#3087ac');
+        for (const y of [7.47, 8.37, 9.52]) drawStud(deskFace(y, 4.6), '#8af4ff');
+
+        drawIsoBox(8, 7.8, 9.2, 9.0, 0, 4, '#745184', '#563866', '#3d2652', '#f4b953');
+        const pad = (x, y) => isoToScreen(x, y, 4);
+        drawFlatPanel(pad, 8.13, 7.93, 9.07, 8.87, '#332440', '#ae80a8');
+
+        drawCenterLeftFurnace();
+        drawInspectionScanner();
+        drawShippingDock();
+      }
+
+      // =========================================================================
+      // PIXEL-ART SYNTHWAVE BLOB AGENT AVATARS (Inspired by Synthwave Blob Factory)
+      // =========================================================================
+
+      // 1. Dispatcher Bot: Plump Peach/Cream Blob Mascot with Pencil & Rosy Cheeks
+      function drawDispatcherIso(gx, gy) {
+        const pt = isoToScreen(gx, gy, 0);
+        const squash = Math.round(Math.sin(tick * 0.12) * 1);
+        const ax = Math.round(pt.x - 8);
+        const ay = Math.round(pt.y - 15 + squash);
+
+        // Neon magenta ground shadow
+        ctx.fillStyle = 'rgba(9, 5, 20, 0.55)';
+        ctx.fillRect(ax + 1, Math.round(pt.y - 1), 14, 3);
+
+        // Plump Dome Blob Silhouette (Cream/Peach with warm shading)
+        ctx.fillStyle = '#090514'; // Crisp pixel outline
+        ctx.fillRect(ax + 4, ay - 1, 8, 1);
+        ctx.fillRect(ax + 2, ay, 12, 2);
+        ctx.fillRect(ax + 1, ay + 2, 14, 11);
+        ctx.fillRect(ax, ay + 8, 16, 6);
+
+        ctx.fillStyle = '#ffedd5'; // Top highlight
+        ctx.fillRect(ax + 4, ay, 8, 2);
+        ctx.fillStyle = '#fed7aa'; // Main cream-peach blob body
+        ctx.fillRect(ax + 2, ay + 2, 12, 10);
+        ctx.fillRect(ax + 1, ay + 8, 14, 5);
+        ctx.fillStyle = '#fb923c'; // Bottom synthwave rim shadow
+        ctx.fillRect(ax + 1, ay + 12, 14, 2);
+
+        // Cute Eyes, Smile & Rosy Cheeks
+        ctx.fillStyle = '#090514';
+        ctx.fillRect(ax + 4, ay + 5, 2, 2);
+        ctx.fillRect(ax + 10, ay + 5, 2, 2);
+        ctx.fillRect(ax + 7, ay + 7, 2, 1);
+        ctx.fillStyle = '#ff2a85'; // Rosy cheeks
+        ctx.fillRect(ax + 2, ay + 7, 2, 1);
+        ctx.fillRect(ax + 12, ay + 7, 2, 1);
+
+        // Tiny Yellow Pencil in Hand
+        ctx.fillStyle = '#fde047';
+        ctx.fillRect(ax - 1, ay + 8, 2, 4);
+        ctx.fillStyle = '#ff2a85';
+        ctx.fillRect(ax - 1, ay + 7, 2, 1);
+      }
+
+      // 2. Planner Bot: White Blob Mascot with Cyan Cap, Dark Visor & Glowing Clipboard
+      function drawPlannerIso(gx, gy) {
+        const pt = isoToScreen(gx, gy, 0);
+        const squash = Math.round(Math.sin(tick * 0.11 + 1) * 1);
+        const ax = Math.round(pt.x - 8);
+        const ay = Math.round(pt.y - 15 + squash);
+
+        ctx.fillStyle = 'rgba(9, 5, 20, 0.55)';
+        ctx.fillRect(ax + 1, Math.round(pt.y - 1), 14, 3);
+
+        // Plump White Blob Body with Purple Underside Shadow
+        ctx.fillStyle = '#090514';
+        ctx.fillRect(ax + 1, ay + 2, 14, 12);
+        ctx.fillRect(ax, ay + 8, 16, 6);
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(ax + 2, ay + 2, 12, 10);
+        ctx.fillRect(ax + 1, ay + 8, 14, 4);
+        ctx.fillStyle = '#c084fc'; // Synthwave lavender rim shading
+        ctx.fillRect(ax + 1, ay + 12, 14, 2);
+
+        // Cyan Baseball Cap
+        ctx.fillStyle = '#0284c7';
+        ctx.fillRect(ax + 3, ay - 1, 10, 3);
+        ctx.fillStyle = '#00f0ff';
+        ctx.fillRect(ax + 2, ay + 1, 13, 2);
+
+        // Dark Visor & Glowing Cyan Eyes
+        ctx.fillStyle = '#090514';
+        ctx.fillRect(ax + 3, ay + 4, 10, 5);
+        ctx.fillStyle = '#00f0ff';
+        ctx.fillRect(ax + 5, ay + 6, 2, 2);
+        ctx.fillRect(ax + 9, ay + 6, 2, 2);
+
+        // Glowing Cyan Clipboard
+        ctx.fillStyle = '#00f0ff';
+        ctx.fillRect(ax + 4, ay + 10, 8, 5);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(ax + 5, ay + 11, 6, 3);
+
+        if (pipeline.state === 'PLANNING') {
+          drawPixelText('SPEC', ax + 8, ay - 6, '#00f0ff', 4);
+        }
+      }
+
+      // 3. Builder Bot: Golden-Yellow Blob Mascot with Dark Visor, Magenta Eyes, Hammer & Sparkler Welder
+      function drawBuilderIso(gx, gy) {
+        const pt = isoToScreen(gx, gy, 0);
+        const squash = Math.round(Math.sin(tick * 0.14 + 2) * 1);
+        const ax = Math.round(pt.x - 8);
+        const ay = Math.round(pt.y - 15 + squash);
+
+        ctx.fillStyle = 'rgba(9, 5, 20, 0.55)';
+        ctx.fillRect(ax + 1, Math.round(pt.y - 1), 14, 3);
+
+        // Plump Golden-Yellow Blob Body
+        ctx.fillStyle = '#090514';
+        ctx.fillRect(ax + 4, ay - 1, 8, 1);
+        ctx.fillRect(ax + 2, ay, 12, 2);
+        ctx.fillRect(ax + 1, ay + 2, 14, 11);
+        ctx.fillRect(ax, ay + 8, 16, 6);
+
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(ax + 4, ay, 8, 2);
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(ax + 2, ay + 2, 12, 10);
+        ctx.fillRect(ax + 1, ay + 8, 14, 4);
+        ctx.fillStyle = '#ea580c'; // Warm orange synthwave rim
+        ctx.fillRect(ax + 1, ay + 12, 14, 2);
+
+        // Dark Visor with Glowing Vertical Pink/Magenta Eyes
+        ctx.fillStyle = '#090514';
+        ctx.fillRect(ax + 4, ay + 4, 9, 5);
+        ctx.fillStyle = '#ff4ecd';
+        ctx.fillRect(ax + 5, ay + 5, 2, 3);
+        ctx.fillRect(ax + 9, ay + 5, 2, 3);
+
+        // Hammer on Left & Welding Wand on Right (matching reference center yellow blob)
+        const tool = agents.builder.tool;
+        const swing = (tool === 'HAMMER') ? Math.round(Math.sin(tick * 0.28) * 3) : 0;
+        // Left Hammer
+        ctx.fillStyle = '#b45309';
+        ctx.fillRect(ax - 1, ay + 6 + swing, 2, 6);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillRect(ax - 3, ay + 5 + swing, 6, 3);
+
+        // Right Sparkler Welding Torch
+        ctx.fillStyle = '#0284c7';
+        ctx.fillRect(ax + 15, ay + 5, 2, 6);
+        if (tool === 'WELDER' || tick % 10 < 5) {
+          ctx.fillStyle = (tick % 2 === 0) ? '#ffffff' : '#fde047';
+          ctx.fillRect(ax + 14, ay + 2, 4, 4);
+          ctx.fillStyle = '#ff2a85';
+          ctx.fillRect(ax + 15, ay + 3, 2, 2);
+        }
+      }
+
+      // 4. Inspector Bot: White Blob QA Mascot with Purple Cap & Magnifying Glass
+      function drawInspectorIso(gx, gy) {
+        const pt = isoToScreen(gx, gy, 0);
+        const squash = Math.round(Math.sin(tick * 0.1 + 3) * 1);
+        const ax = Math.round(pt.x - 8);
+        const ay = Math.round(pt.y - 15 + squash);
+
+        ctx.fillStyle = 'rgba(9, 5, 20, 0.55)';
+        ctx.fillRect(ax + 1, Math.round(pt.y - 1), 14, 3);
+
+        // Plump White Blob Body with Purple Underside Shadow
+        ctx.fillStyle = '#090514';
+        ctx.fillRect(ax + 1, ay + 2, 14, 12);
+        ctx.fillRect(ax, ay + 8, 16, 6);
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(ax + 2, ay + 2, 12, 10);
+        ctx.fillRect(ax + 1, ay + 8, 14, 4);
+        ctx.fillStyle = '#a855f7';
+        ctx.fillRect(ax + 1, ay + 12, 14, 2);
+
+        // Purple QA Cap
+        ctx.fillStyle = '#7e22ce';
+        ctx.fillRect(ax + 3, ay - 1, 10, 3);
+        ctx.fillStyle = '#c084fc';
+        ctx.fillRect(ax + 2, ay + 1, 13, 2);
+
+        // Dark Visor & Glowing Cyan Eyes
+        ctx.fillStyle = '#090514';
+        ctx.fillRect(ax + 3, ay + 4, 10, 5);
+        ctx.fillStyle = '#00f0ff';
+        ctx.fillRect(ax + 5, ay + 6, 2, 2);
+        ctx.fillRect(ax + 9, ay + 6, 2, 2);
+
+        // Oversized Pixel Magnifying Glass
+        const mx = ax + 14 + Math.round(agents.inspector.scanOffset * 0.5);
+        const my = ay + 5;
+        ctx.fillStyle = '#b45309'; // Handle
+        ctx.fillRect(mx - 1, my + 6, 2, 4);
+        ctx.fillStyle = '#cbd5e1'; // Rim
+        ctx.fillRect(mx, my, 8, 8);
+        ctx.fillStyle = agents.inspector.scanning ? 'rgba(0, 240, 255, 0.75)' : '#00f0ff';
+        ctx.fillRect(mx + 2, my + 2, 4, 4);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(mx + 2, my + 2, 1, 1);
+
+        // QA Result Floating Badge
+        if (agents.inspector.statusIcon === 'PASS') {
+          drawPixelText('PASS ✓', ax + 8, ay - 7, '#34d399', 4);
+        } else if (agents.inspector.statusIcon === 'FAIL') {
+          drawPixelText('FIX!', ax + 8, ay - 7, '#ff2a85', 4);
+        }
+      }
+
+      // Isometric UI Feature Screen being assembled, inspected, and shipped
+      function drawIsoFeatureScreen() {
+        if (!pipeline.featureVisible || !pipeline.currentIssue) return;
+        const { gx, gy, gz } = pipeline.featurePos;
+        const prog = pipeline.buildProgress;
+
+        // Monitor Stand Base on Conveyor
+        drawIsoBox(gx - 0.35, gy - 0.35, gx + 0.35, gy + 0.35, gz, 2, '#94a3b8', '#475569', '#1e293b', '#090514');
+
+        // Monitor Casing
+        const frameTop = prog < 50 ? '#64748b' : '#e2e8f0';
+        const frameLeft = prog < 50 ? '#475569' : '#94a3b8';
+        const frameRight = prog < 50 ? '#334155' : '#64748b';
+        drawIsoBox(gx - 0.42, gy - 0.22, gx + 0.42, gy + 0.22, gz + 2, 11, frameTop, frameLeft, frameRight, '#090514');
+
+        // Glowing Display Screen Face
+        const s0 = isoToScreen(gx - 0.32, gy + 0.23, gz + 12);
+        const s1 = isoToScreen(gx + 0.32, gy + 0.23, gz + 12);
+        const s2 = isoToScreen(gx + 0.32, gy + 0.23, gz + 4);
+        const s3 = isoToScreen(gx - 0.32, gy + 0.23, gz + 4);
+
+        let screenColor = '#0f172a';
+        if (pipeline.qaResult === 'FAIL' && (pipeline.state === 'QA_FAIL_HOLD' || pipeline.state === 'REVERTING_TO_BUILDER')) {
+          screenColor = '#ff2a85';
+        } else if (pipeline.qaResult === 'PASS' || pipeline.state === 'SHIPPING_OUT') {
+          screenColor = '#10b981';
+        } else if (prog >= 100) {
+          screenColor = '#00f0ff';
+        } else if (prog >= 50) {
+          screenColor = '#0284c7';
+        }
+        fillPoly([s0, s1, s2, s3], screenColor, '#ffffff');
+      }
+
+      function drawEffects() {
+        smokePuffs.forEach(s => {
+          ctx.fillStyle = `rgba(203, 213, 225, ${Math.max(0, s.alpha)})`;
+          ctx.fillRect(Math.round(s.x), Math.round(s.y), Math.round(s.size), Math.round(s.size));
+        });
+
+        particles.forEach(pt => {
+          ctx.fillStyle = pt.color;
+          ctx.fillRect(Math.round(pt.x), Math.round(pt.y), pt.size, pt.size);
+        });
+      }
+
+      // Main Render Loop with Isometric Depth Sorting (gx + gy painter's algorithm)
+      function render() {
+        for (let s = 0; s < simSpeed; s++) {
+          updateSimulation();
+        }
+
+        drawIsometricFactory();
+
+        // Depth-sort all agents, active belt crate, and feature screen by (gx + gy)
+        const entities = [
+          { depth: agents.dispatcher.gx + agents.dispatcher.gy, fn: () => drawDispatcherIso(agents.dispatcher.gx, agents.dispatcher.gy) },
+          { depth: agents.planner.gx + agents.planner.gy, fn: () => drawPlannerIso(agents.planner.gx, agents.planner.gy) },
+          { depth: agents.builder.gx + agents.builder.gy, fn: () => drawBuilderIso(agents.builder.gx, agents.builder.gy) },
+          { depth: agents.inspector.gx + agents.inspector.gy, fn: () => drawInspectorIso(agents.inspector.gx, agents.inspector.gy) }
+        ];
+        if (pipeline.crateVisible) {
+          entities.push({
+            depth: pipeline.cratePos.gx + pipeline.cratePos.gy + 0.05,
+            fn: drawActiveBeltCrate
+          });
+        }
+        if (pipeline.featureVisible) {
+          entities.push({
+            depth: pipeline.featurePos.gx + pipeline.featurePos.gy + 0.1,
+            fn: drawIsoFeatureScreen
+          });
+        }
+        entities.sort((a, b) => a.depth - b.depth);
+        for (const e of entities) e.fn();
+
+        drawEffects();
+        requestAnimationFrame(render);
+      }
+
+      // =========================================================================
+      // RESPONSIVE CANVAS SCALING & INTERACTIVE CONTROLS
+      // =========================================================================
+      function resizeCanvas() {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const aspect = W / H;
+
+        let targetW = vw;
+        let targetH = vw / aspect;
+        if (targetH > vh) {
+          targetH = vh;
+          targetW = vh * aspect;
+        }
+        canvas.style.width = `${Math.floor(targetW)}px`;
+        canvas.style.height = `${Math.floor(targetH)}px`;
+      }
+
+      window.addEventListener('resize', resizeCanvas);
+      resizeCanvas();
+
+      // 1. Spawn new GitHub Issue
+      btnSpawn.addEventListener('click', () => {
+        if (backlog.length < 4) {
+          const colors = ['#38bdf8', '#f472b6', '#facc15', '#34d399', '#a78bfa'];
+          const id = nextIssueNumber++;
+          backlog.push({ id, color: colors[id % colors.length] });
+          syncTelemetry();
+          spawnIsoParticles(3.0, 2.2, 10, ['#38bdf8', '#fde047', '#ffffff'], 1.1, 0.05, 22);
+        }
+      });
+
+      // 2. Inject Bug / Force QA Revert
+      btnBug.addEventListener('click', () => {
+        forceBugNext = !forceBugNext;
+        if (forceBugNext) {
+          btnBugLabel.textContent = 'BUG ARMED!';
+          btnBug.classList.add('border-rose-500', 'bg-rose-950/80');
+        } else {
+          btnBugLabel.textContent = 'INJECT BUG';
+          btnBug.classList.remove('border-rose-500', 'bg-rose-950/80');
+        }
+      });
+
+      // 3. Speed Toggle
+      btnSpeed.addEventListener('click', () => {
+        simSpeed = simSpeed === 1 ? 2 : 1;
+        btnSpeed.textContent = `${simSpeed}X`;
+        btnSpeed.classList.toggle('border-cyan-400', simSpeed === 2);
+      });
+
+      // 4. Isometric Zone Hover Detection
+      canvas.addEventListener('mousemove', (e) => {
+        const rectBounds = canvas.getBoundingClientRect();
+        const scaleX = W / rectBounds.width;
+        const scaleY = H / rectBounds.height;
+        const mx = (e.clientX - rectBounds.left) * scaleX;
+        const my = (e.clientY - rectBounds.top) * scaleY;
+
+        const iso = screenToIso(mx, my);
+        hoveredZone = ZONES.find(z => iso.gx >= z.gx1 && iso.gx <= z.gx2 && iso.gy >= z.gy1 && iso.gy <= z.gy2) || null;
+
+        if (hoveredZone) {
+          tooltipEl.classList.remove('hidden');
+          ttTitle.textContent = hoveredZone.title;
+          ttBadge.textContent = hoveredZone.badge;
+          ttDesc.textContent = hoveredZone.desc;
+
+          const tipW = 300;
+          const left = Math.min(window.innerWidth - tipW - 16, Math.max(16, e.clientX + 14));
+          const top = Math.min(window.innerHeight - 140, Math.max(70, e.clientY + 14));
+          tooltipEl.style.left = `${left}px`;
+          tooltipEl.style.top = `${top}px`;
+          canvas.style.cursor = 'help';
+        } else {
+          tooltipEl.classList.add('hidden');
+          canvas.style.cursor = 'default';
+        }
+      });
+
+      canvas.addEventListener('mouseleave', () => {
+        hoveredZone = null;
+        tooltipEl.classList.add('hidden');
+      });
+
+      // 5. CLI Command Tabs & Copy-to-Clipboard
+      const TAB_ON = 'cmd-tab px-2 py-1 rounded text-[11px] font-bold bg-fuchsia-600 text-white cursor-pointer';
+      const TAB_OFF = 'cmd-tab px-2 py-1 rounded text-[11px] font-bold text-slate-400 hover:text-white cursor-pointer';
+      function setCommandMode(mode) {
+        activeCmdMode = mode;
+        installCmdEl.textContent = COMMANDS[mode];
+        for (const tab of cmdTabs) tab.className = tab.dataset.cmd === mode ? TAB_ON : TAB_OFF;
+      }
+
+      for (const tab of cmdTabs) tab.addEventListener('click', () => setCommandMode(tab.dataset.cmd));
+
+      btnCopy.addEventListener('click', () => {
+        const textToCopy = COMMANDS[activeCmdMode];
+        if (navigator.clipboard && window.isSecureContext) {
+          navigator.clipboard.writeText(textToCopy).catch(() => {});
+        } else {
+          clipboardHelper.value = textToCopy;
+          clipboardHelper.select();
+          try {
+            document.execCommand('copy');
+          } catch (_err) {
+            // Nothing else to fall back to
+          }
+        }
+
+        copyTextEl.textContent = 'COPIED! ✓';
+        btnCopy.classList.remove('bg-emerald-500', 'hover:bg-emerald-400');
+        btnCopy.classList.add('bg-cyan-400');
+
+        spawnIsoParticles(8.5, 8.5, 16, ['#10b981', '#38bdf8', '#facc15', '#f472b6'], 1.8, 0.06, 32);
+
+        setTimeout(() => {
+          copyTextEl.textContent = 'COPY';
+          btnCopy.classList.remove('bg-cyan-400');
+          btnCopy.classList.add('bg-emerald-500', 'hover:bg-emerald-400');
+        }, 1800);
+      });
+
+      window.onload = () => {
+        syncTelemetry();
+        render();
+      };
+    })();
+  </script>
+</body>
+</html>
