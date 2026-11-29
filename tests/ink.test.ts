@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { scannerArch } from '../site/ink/components/scanner.js';
-import { ASSEMBLY_PAD, BUILDER_SPOT, beltAt, FIX_LOOP, INSPECTOR_SPOT, PAD, SCANNER, ZONES } from '../site/ink/layout.js';
+import { ASSEMBLY_PAD, BUILDER_SPOT, beltAt, FIX_LOOP, INSPECTOR_SPOT, PAD, QA, SCANNER, ZONES } from '../site/ink/layout.js';
 import * as sim from '../site/ink/sim.js';
 
 // Runs the simulation until the status line matches `stop`, returning each distinct status in order.
@@ -73,6 +73,7 @@ test('beltAt finds the run under a point, or -1', () => {
   assert.equal(beltAt(6, 8.4), 1);
   assert.equal(beltAt(12.8, 12), 5);
   assert.equal(beltAt(6, 6), -1);
+  assert.equal(beltAt(10.72, 8.4), 2); // where runs overlap, the earlier one wins
 });
 
 test('the builder and the inspector work beside their machines, clear of the belts and the fix path', () => {
@@ -103,6 +104,11 @@ test('a PR sent back for changes rides the fix path drawn on the floor, then ont
     if (sim.pipeline.state === 'REVERTING_TO_BUILDER' || sim.pipeline.state === 'REBUILDING') {
       ridden.push({ x: sim.pipeline.featurePos.gx, y: sim.pipeline.featurePos.gy });
     }
+  }
+  const polyline = [toPt([QA.x, QA.y]), ...fixPath, PAD];
+  for (const r of ridden) {
+    const d = Math.min(...polyline.slice(0, -1).map((a, k) => distToSegment(r, a, polyline[k + 1]!)));
+    assert.ok(d < 1e-6, `left the fix path at ${r.x}, ${r.y}`);
   }
   for (const w of [...fixPath, PAD]) {
     assert.ok(ridden.some((r) => Math.hypot(r.x - w.x, r.y - w.y) < 1e-9), `never reached ${w.x}, ${w.y}`);

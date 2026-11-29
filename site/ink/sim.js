@@ -78,6 +78,9 @@ export function spawnIsoParticles(gx, gy, gz, count, { orange = 0, speed = 1, gr
   }
 }
 
+// The fix route: the corners of the fix path, then the pad.
+const FIX_ROUTE = [...FIX_LOOP, [PAD.x, PAD.y]];
+
 const initialPipeline = () => ({
   state: 'DISPATCH_PICK',
   timer: 0,
@@ -89,7 +92,7 @@ const initialPipeline = () => ({
   qaResult: null,
   cratePos: { gx: 3.0, gy: 3.2, gz: 3 },
   crateVisible: false,
-  featurePos: { gx: 8.6, gy: 8.4, gz: 4 },
+  featurePos: { gx: PAD.x, gy: PAD.y, gz: 4 },
   featureVisible: false,
   fixLeg: 0
 });
@@ -249,13 +252,13 @@ export function update() {
 
     case 'BELT_TO_IMPLEMENTER': {
       moveAgentIso(plan, plan.homeGx, plan.homeGy, 0.035);
-      if (p.cratePos.gx < 8.6) {
-        p.cratePos.gx = Math.min(8.6, p.cratePos.gx + 0.045);
+      if (p.cratePos.gx < PAD.x) {
+        p.cratePos.gx = Math.min(PAD.x, p.cratePos.gx + 0.045);
       } else {
         p.crateVisible = false;
         p.hasBlueprint = false;
         p.featureVisible = true;
-        p.featurePos = { gx: 8.6, gy: 8.4, gz: 4 };
+        p.featurePos = { gx: PAD.x, gy: PAD.y, gz: 4 };
         p.buildProgress = 0;
         p.isRevertCycle = false;
         p.state = 'BUILDING';
@@ -286,7 +289,7 @@ export function update() {
 
     case 'MOVE_TO_QA': {
       moveAgentIso(build, build.homeGx, build.homeGy, 0.032);
-      // Ride the belts from the pad (8.6, 8.4) -> (11.2, 8.4) -> (11.2, 7.4) -> (12.8, 7.4) -> under the scanner
+      // Ride the belts from the pad -> (11.2, 8.4) -> (11.2, 7.4) -> (12.8, 7.4) -> under the scanner
       if (p.featurePos.gx < 11.2) {
         p.featurePos.gx = Math.min(11.2, p.featurePos.gx + 0.045);
       } else if (p.featurePos.gx < 12 && p.featurePos.gy > 7.4) {
@@ -345,8 +348,7 @@ export function update() {
 
     case 'REVERTING_TO_BUILDER': {
       // Ride the fix path drawn on the floor, then onto the pad.
-      const route = [...FIX_LOOP, [PAD.x, PAD.y]];
-      const [tx, ty] = route[p.fixLeg];
+      const [tx, ty] = FIX_ROUTE[p.fixLeg];
       const dx = tx - p.featurePos.gx;
       const dy = ty - p.featurePos.gy;
       const dist = Math.hypot(dx, dy);
@@ -358,7 +360,7 @@ export function update() {
       p.featurePos.gx = tx;
       p.featurePos.gy = ty;
       p.fixLeg++;
-      if (p.fixLeg < route.length) break;
+      if (p.fixLeg < FIX_ROUTE.length) break;
       insp.statusIcon = null;
       p.isRevertCycle = true;
       p.buildProgress = 45;
