@@ -158,17 +158,17 @@ function moveAgentIso(agent, tgx, tgy, speed) {
 export function update() {
   world.tick++;
 
-  // Furnace chimney: slow ink puffs
+  // Furnace chimney: slow ink puffs that drift toward the left wall, clear of the corner belt.
   if (world.tick % 22 === 0) {
     const fp = iso(FURNACE.x1 + (FURNACE.x2 - FURNACE.x1) / 2 + CHIMNEY.dx, FURNACE.y1 + (FURNACE.y2 - FURNACE.y1) / 2 + CHIMNEY.dy, CHIMNEY.top + 1);
-    smokePuffs.push({ x: fp.x + (Math.random() * 6 - 3), y: fp.y, vx: 0.18 + Math.random() * 0.15, vy: -0.4 - Math.random() * 0.2, size: 5, alpha: 0.7 });
+    smokePuffs.push({ x: fp.x + (Math.random() * 6 - 3), y: fp.y, vx: -0.42 - Math.random() * 0.12, vy: -0.16 - Math.random() * 0.08, size: 5, alpha: 0.7 });
   }
   for (let i = smokePuffs.length - 1; i >= 0; i--) {
     const s = smokePuffs[i];
     s.x += s.vx;
     s.y += s.vy;
     s.size += 0.09;
-    s.alpha -= 0.0065;
+    s.alpha -= 0.009;
     if (s.alpha <= 0) smokePuffs.splice(i, 1);
   }
 

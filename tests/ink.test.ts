@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import { armPose } from '../site/ink/components/crane.js';
 import { TALKING } from '../site/ink/components/effects.js';
 import { scannerArch } from '../site/ink/components/scanner.js';
-import { ASSEMBLY_PAD, BELTS, BUILDER_SPOT, beltAt, binSlot, CRANE_HOVER_Z, CRANE_REST, CRANE_SHOULDER, FIX_LOOP, INSPECTOR_SPOT, PAD, QA, SCANNER, SWING_FRONT, TRAY, ZONES } from '../site/ink/layout.js';
+import { boxHull } from '../site/ink/iso.js';
+import { ASSEMBLY_PAD, BELTS, BUILDER_SPOT, beltAt, binSlot, CORNER_CONTROLLER, CRANE_HOVER_Z, CRANE_REST, CRANE_SHOULDER, FIX_LOOP, INSPECTOR_SPOT, PAD, QA, SCANNER, SWING_FRONT, TRAY, ZONES } from '../site/ink/layout.js';
 import * as sim from '../site/ink/sim.js';
 
 // Runs the simulation until the status line matches `stop`, returning each distinct status in order.
@@ -222,4 +223,38 @@ test('the crane arm never folds while it points straight at the viewer', () => {
     }
   }
   assert.ok(checked > 0, 'the swing never points at the viewer');
+});
+
+function insidePoly(p: Pt, poly: Pt[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i]!;
+    const b = poly[j]!;
+    if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
+test('furnace smoke never drifts over the corner controller or the belt leaving it', () => {
+  const c = CORNER_CONTROLLER;
+  const b = BELTS[1]!;
+  const hulls: Pt[][] = [boxHull(c.x1, c.y1, c.x2, c.y2, 0, 7), boxHull(b.start, b.center - 0.5, b.end, b.center + 0.5, 0, 7.2)];
+  const random = Math.random;
+  try {
+    for (const r of [0, 0.5, 0.999]) {
+      Math.random = () => r;
+      sim.reset();
+      for (let i = 0; i < 600; i++) {
+        sim.update();
+        for (const s of sim.smokePuffs) {
+          for (const [dx, dy] of [[0, 0], [s.size, 0], [-s.size, 0], [0, s.size], [0, -s.size]] as const) {
+            const p = { x: s.x + dx, y: s.y + dy };
+            assert.ok(!hulls.some((h) => insidePoly(p, h)), `smoke at ${p.x.toFixed(0)}, ${p.y.toFixed(0)} (random ${r})`);
+          }
+        }
+      }
+    }
+  } finally {
+    Math.random = random;
+  }
 });
