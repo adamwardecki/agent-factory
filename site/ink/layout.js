@@ -93,7 +93,7 @@ export const ZONES = [
     gy1: 1,
     gx2: 5,
     gy2: 6,
-    title: 'ZONE 01: THE QUEUE',
+    title: 'Router',
     badge: 'factory-router.yml',
     desc: 'A maintainer labels an issue agent:queued. The router checks who queued it and starts the next stage, one issue at a time. /stop and /retry are comments on the issue.'
   },
@@ -103,7 +103,7 @@ export const ZONES = [
     gy1: 6,
     gx2: 5,
     gy2: 11,
-    title: 'ZONE 02: PLANNING',
+    title: 'Planner',
     badge: 'factory-stage.yml · planning',
     desc: 'A Claude Code agent reads the repo with a read-only token and writes a brief. A plan that touches risky paths (workflows, agent instructions, manifests) waits for /approve.'
   },
@@ -113,7 +113,7 @@ export const ZONES = [
     gy1: 11,
     gx2: 10,
     gy2: 15,
-    title: 'THE AGENT JOB',
+    title: 'The agent job',
     badge: 'prepare → agent → publish',
     desc: 'Every stage is three jobs. The agent holds the Claude credential and a read-only token, and writes its output to files. A separate publish job checks those files and makes every write with GITHUB_TOKEN.'
   },
@@ -123,7 +123,7 @@ export const ZONES = [
     gy1: 5,
     gx2: 11,
     gy2: 11,
-    title: 'ZONE 03: BUILDING',
+    title: 'Builder',
     badge: 'factory-stage.yml · building',
     desc: 'The builder agent works from the brief and hands back a git bundle plus PR text. Publish verifies the bundle, pushes the branch and opens the pull request. It runs no code from the target repo.'
   },
@@ -133,7 +133,7 @@ export const ZONES = [
     gy1: 4,
     gx2: 15,
     gy2: 10,
-    title: 'ZONE 04: CI & REVIEW',
+    title: 'CI + Review',
     badge: 'verify · in-review',
     desc: "verify runs the repo's install, typecheck, lint and test commands on the PR head, each in a sandbox with no secrets. Then a reviewer agent reviews the diff; requested changes loop back to fixing."
   },
@@ -143,7 +143,7 @@ export const ZONES = [
     gy1: 11,
     gx2: 15,
     gy2: 15,
-    title: 'ZONE 05: READY',
+    title: 'Ready',
     badge: 'you merge',
     desc: 'The PR is marked ready for review. Nothing merges itself: a maintainer reads it and merges.'
   }

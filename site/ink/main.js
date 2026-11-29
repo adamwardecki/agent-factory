@@ -154,21 +154,10 @@ const btnBugLabel = $('btn-bug-label');
 const btnSpeed = $('btn-speed');
 let speed = 1;
 
-function dotClass(kind) {
-  if (/rose|red/.test(kind)) return 'dot-bad';
-  if (/emerald|green/.test(kind)) return 'dot-ok';
-  return 'dot-go';
-}
-
 sim.setHooks({
   status: (text, kind) => {
     statusEl.textContent = text;
-    statusDot.className = `status-dot ${dotClass(kind)}`;
-  },
-  telemetry: () => {
-    $('stat-issues').textContent = sim.queued();
-    $('stat-merged').textContent = sim.world.merged;
-    $('stat-reverts').textContent = sim.world.fixLoops;
+    statusDot.className = `status-dot dot-${kind}`;
   },
   bugConsumed: () => {
     btnBugLabel.textContent = 'INJECT BUG';
@@ -357,7 +346,6 @@ if (params.has('at')) {
   cam.y = y;
 }
 renderStatic();
-$('stat-issues').textContent = sim.queued();
 // ?ff=N runs the simulation N steps before the first frame (for checking a later moment); ?perf times frames.
 for (let i = 0; i < Number(params.get('ff') || 0); i++) sim.update();
 if (params.has('perf')) {

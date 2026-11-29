@@ -5,28 +5,28 @@ import { CHIMNEY } from './components/furnace.js';
 import { iso } from './iso.js';
 import { BELT_DROP, BIN, BUILDER_SPOT, binSlot, CLAW_DROP, CRANE_HOVER_Z, CRANE_REST, FURNACE, GRID, INSPECTOR_SPOT, PLANNER_SPOT, QA, SWING_FRONT } from './layout.js';
 
-export const world = { tick: 0, nextIssue: 107, merged: 0, fixLoops: 0, bugArmed: false };
+const initialWorld = () => ({ tick: 0, nextIssue: 107, merged: 0, bugArmed: false });
+export const world = initialWorld();
 
-// The page passes these in: the status line, the counters, and resetting the bug button once a bug is used.
-const hooks = { status: () => {}, telemetry: () => {}, bugConsumed: () => {} };
+// The page passes these in: the status line, and resetting the bug control once a bug is used.
+// A status's kind is 'go' (work moving), 'ok' (review passed) or 'bad' (changes requested).
+const hooks = { status: () => {}, bugConsumed: () => {} };
 export function setHooks(h) {
   Object.assign(hooks, h);
 }
-function status(text, kind) {
-  hooks.status(text, kind);
-  hooks.telemetry();
-}
+const status = (text, kind) => hooks.status(text, kind);
 
-export const backlog = [{ id: 104 }, { id: 105 }, { id: 106 }];
+const initialBacklog = () => [{ id: 104 }, { id: 105 }, { id: 106 }];
+export const backlog = initialBacklog();
 
 export function addIssue() {
   if (backlog.length >= 4) return false;
   backlog.push({ id: world.nextIssue++ });
-  hooks.telemetry();
   return true;
 }
 
-export const crane = { ...CRANE_REST, carrying: null, stage: 'TO_BIN', leg: 0 };
+const initialCrane = () => ({ ...CRANE_REST, carrying: null, stage: 'TO_BIN', leg: 0 });
+export const crane = initialCrane();
 
 function moveCrane(tx, ty, tz) {
   const dx = tx - crane.x;
@@ -77,7 +77,7 @@ export function spawnIsoParticles(gx, gy, gz, count, _colors, speedScale = 1, gr
   }
 }
 
-export const pipeline = {
+const initialPipeline = () => ({
   state: 'DISPATCH_PICK',
   timer: 0,
   currentIssue: null,
@@ -90,9 +90,10 @@ export const pipeline = {
   crateVisible: false,
   featurePos: { gx: 8.6, gy: 8.4, gz: 4 },
   featureVisible: false
-};
+});
+export const pipeline = initialPipeline();
 
-export const agents = {
+const initialAgents = () => ({
   dispatcher: { gx: 4.3, gy: 3.8, homeGx: 4.3, homeGy: 3.8, facing: 1 },
   planner: { gx: PLANNER_SPOT.home.x, gy: PLANNER_SPOT.home.y, homeGx: PLANNER_SPOT.home.x, homeGy: PLANNER_SPOT.home.y, working: false, facing: 1 },
   builder: { gx: BUILDER_SPOT.home.x, gy: BUILDER_SPOT.home.y, homeGx: BUILDER_SPOT.home.x, homeGy: BUILDER_SPOT.home.y, tool: 'NONE', facing: 1 },
@@ -106,9 +107,20 @@ export const agents = {
     statusIcon: null,
     facing: 1
   }
-};
+});
+export const agents = initialAgents();
 
-export const queued = () => backlog.length + (pipeline.currentIssue ? 1 : 0);
+// Back to the first frame. The page never calls this; the tests do, so each starts from the same state.
+export function reset() {
+  Object.assign(world, initialWorld());
+  backlog.splice(0, backlog.length, ...initialBacklog());
+  Object.assign(crane, initialCrane());
+  Object.assign(pipeline, initialPipeline());
+  const fresh = initialAgents();
+  for (const k of Object.keys(agents)) Object.assign(agents[k], fresh[k]);
+  particles.length = 0;
+  smokePuffs.length = 0;
+}
 
 function moveAgentIso(agent, tgx, tgy, speed) {
   const dx = tgx - agent.gx;
@@ -135,11 +147,13 @@ export function update() {
   }
   for (let i = smokePuffs.length - 1; i >= 0; i--) {
     const s = smokePuffs[i];
-    s.x += s.vx; s.y += s.vy; s.size += 0.09; s.alpha -= 0.0065;
+    s.x += s.vx;
+    s.y += s.vy;
+    s.size += 0.09;
+    s.alpha -= 0.0065;
     if (s.alpha <= 0) smokePuffs.splice(i, 1);
   }
 
-  // Update particles
   for (let i = particles.length - 1; i >= 0; i--) {
     const pt = particles[i];
     pt.x += pt.vx;
@@ -149,11 +163,8 @@ export function update() {
     if (pt.life <= 0) particles.splice(i, 1);
   }
 
-  // Keep backlog replenished automatically
-  if (backlog.length === 0 && !pipeline.currentIssue) {
-    backlog.push({ id: world.nextIssue++ });
-    hooks.telemetry();
-  }
+  // Keep the backlog replenished.
+  if (backlog.length === 0 && !pipeline.currentIssue) backlog.push({ id: world.nextIssue++ });
 
   const p = pipeline;
   const disp = agents.dispatcher;
@@ -181,7 +192,7 @@ export function update() {
             crane.carrying = backlog.shift();
             p.currentIssue = crane.carrying;
             crane.stage = 'GRAB_LIFT';
-            status(`#${p.currentIssue.id} CRANE LIFTING FROM BACKLOG`, 'bg-amber-400');
+            status(`#${p.currentIssue.id} QUEUED`, 'go');
           }
           break;
         case 'GRAB_LIFT':
@@ -201,7 +212,7 @@ export function update() {
             p.crateVisible = true;
             p.hasBlueprint = false;
             p.state = 'BELT_TO_PLANNER';
-            status(`#${p.currentIssue.id} CONVEYING TO PLANNER`, 'bg-amber-400');
+            status(`#${p.currentIssue.id} ROUTER → PLANNER`, 'go');
             spawnIsoParticles(BELT_DROP.x, BELT_DROP.y, 8, ['#fde047', '#38bdf8'], 0.8, 0.02, 18);
           }
           break;
@@ -212,20 +223,18 @@ export function update() {
     case 'BELT_TO_PLANNER': {
       moveAgentIso(disp, disp.homeGx, disp.homeGy, 0.035);
       moveCrane(CRANE_REST.x, CRANE_REST.y, CRANE_REST.z);
-      // Crate rides straight down the intake belt along gx=3.0 from gy=3.6 to gy=8.4
       if (p.cratePos.gy < 8.4) {
         p.cratePos.gy = Math.min(8.4, p.cratePos.gy + 0.042);
       } else {
         plan.working = true;
         p.timer = 0;
         p.state = 'PLANNING';
-        status(`#${p.currentIssue.id} PLANNING`, 'bg-cyan-400');
+        status(`#${p.currentIssue.id} PLANNING`, 'go');
       }
       break;
     }
 
     case 'PLANNING': {
-      // Planner steps right beside the belt at (gx=2.1, gy=8.4)
       moveAgentIso(plan, PLANNER_SPOT.work.x, PLANNER_SPOT.work.y, 0.038);
       p.timer++;
       if (p.timer % 16 === 0) {
@@ -235,14 +244,13 @@ export function update() {
         plan.working = false;
         p.hasBlueprint = true;
         p.state = 'BELT_TO_IMPLEMENTER';
-        status(`#${p.currentIssue.id} SPEC CONVEYING TO BUILDER`, 'bg-fuchsia-400');
+        status(`#${p.currentIssue.id} PLANNER → BUILDER`, 'go');
       }
       break;
     }
 
     case 'BELT_TO_IMPLEMENTER': {
       moveAgentIso(plan, plan.homeGx, plan.homeGy, 0.035);
-      // Crate + Blueprint rides horizontal belt along gy=8.4 from gx=3.0 into Assembly Bay (gx=8.6)
       if (p.cratePos.gx < 8.6) {
         p.cratePos.gx = Math.min(8.6, p.cratePos.gx + 0.045);
       } else {
@@ -253,14 +261,13 @@ export function update() {
         p.buildProgress = 0;
         p.isRevertCycle = false;
         p.state = 'BUILDING';
-        status(`#${p.currentIssue.id} BUILDING`, 'bg-amber-400');
+        status(`#${p.currentIssue.id} BUILDING`, 'go');
       }
       break;
     }
 
     case 'BUILDING':
     case 'REBUILDING': {
-      // Builder hovers alongside the assembly belt at (gx=8.6, gy=7.2)
       if (moveAgentIso(build, BUILDER_SPOT.work.x, BUILDER_SPOT.work.y, 0.038)) {
         p.buildProgress += p.state === 'REBUILDING' ? 0.68 : 0.48;
         if (p.buildProgress < 50) {
@@ -279,7 +286,7 @@ export function update() {
           p.buildProgress = 100;
           build.tool = 'NONE';
           p.state = 'MOVE_TO_QA';
-          status(`#${p.currentIssue.id} CONVEYING TO QA RIG`, 'bg-purple-400');
+          status(`#${p.currentIssue.id} BUILDER → CI + REVIEW`, 'go');
         }
       }
       break;
@@ -287,7 +294,7 @@ export function update() {
 
     case 'MOVE_TO_QA': {
       moveAgentIso(build, build.homeGx, build.homeGy, 0.032);
-      // Ride the belt from the assembly bay (8.6, 8.4) -> (11.2, 8.4) -> (11.2, 7.4) -> (12.8, 7.4) -> under the scanner
+      // Ride the belts from the pad (8.6, 8.4) -> (11.2, 8.4) -> (11.2, 7.4) -> (12.8, 7.4) -> under the scanner
       if (p.featurePos.gx < 11.2) {
         p.featurePos.gx = Math.min(11.2, p.featurePos.gx + 0.045);
       } else if (p.featurePos.gx < 12 && p.featurePos.gy > 7.4) {
@@ -303,7 +310,7 @@ export function update() {
         insp.scanning = true;
         insp.statusIcon = null;
         p.state = 'INSPECTING';
-        status(`#${p.currentIssue.id} CI + REVIEW`, 'bg-purple-400');
+        status(`#${p.currentIssue.id} CI + REVIEW`, 'go');
       }
       break;
     }
@@ -325,16 +332,15 @@ export function update() {
           p.qaResult = 'FAIL';
           insp.statusIcon = 'FAIL';
           p.timer = 0;
-          world.fixLoops++;
           p.state = 'QA_FAIL_HOLD';
-          status(`#${p.currentIssue.id} CHANGES REQUESTED`, 'bg-rose-500');
+          status(`#${p.currentIssue.id} CHANGES REQUESTED`, 'bad');
           spawnIsoParticles(QA.x, QA.y, 16, ['#f43f5e', '#fb7185', '#fde047'], 1.4, 0.08, 26);
         } else {
           p.qaResult = 'PASS';
           insp.statusIcon = 'PASS';
           p.timer = 0;
           p.state = 'QA_PASS_HOLD';
-          status(`#${p.currentIssue.id} REVIEW PASSED`, 'bg-emerald-400');
+          status(`#${p.currentIssue.id} READY`, 'ok');
           spawnIsoParticles(QA.x, QA.y, 16, ['#10b981', '#34d399', '#fef08a'], 1.3, 0.05, 26);
         }
       }
@@ -343,23 +349,21 @@ export function update() {
 
     case 'QA_FAIL_HOLD': {
       p.timer++;
-      if (p.timer >= 54) {
-        p.state = 'REVERTING_TO_BUILDER';
-      }
+      if (p.timer >= 54) p.state = 'REVERTING_TO_BUILDER';
       break;
     }
 
     case 'REVERTING_TO_BUILDER': {
       // Red Revert Loop path: (12.8, 7.4) -> (12.8, 4.6) -> (8.6, 4.6) -> (8.6, 8.4)
-      let tx = 8.6, ty = 8.4;
+      let tx = 8.6;
+      let ty = 8.4;
       if (p.featurePos.gx > 12.6 && p.featurePos.gy > 4.7) {
-        tx = 12.8; ty = 4.6;
+        tx = 12.8;
+        ty = 4.6;
       } else if (p.featurePos.gx > 8.7 && p.featurePos.gy <= 4.7) {
-        tx = 8.6; ty = 4.6;
-      } else {
-        tx = 8.6; ty = 8.4;
+        tx = 8.6;
+        ty = 4.6;
       }
-
       const dx = tx - p.featurePos.gx;
       const dy = ty - p.featurePos.gy;
       const dist = Math.hypot(dx, dy);
@@ -371,7 +375,7 @@ export function update() {
           p.isRevertCycle = true;
           p.buildProgress = 45;
           p.state = 'REBUILDING';
-          status(`#${p.currentIssue.id} FIXING`, 'bg-amber-400');
+          status(`#${p.currentIssue.id} FIXING`, 'go');
         }
       } else {
         p.featurePos.gx += (dx / dist) * 0.055;
@@ -382,14 +386,11 @@ export function update() {
 
     case 'QA_PASS_HOLD': {
       p.timer++;
-      if (p.timer >= 45) {
-        p.state = 'SHIPPING_OUT';
-      }
+      if (p.timer >= 45) p.state = 'SHIPPING_OUT';
       break;
     }
 
     case 'SHIPPING_OUT': {
-      // Ride green conveyor from QA Rig (12.8, 7.4) off the factory edge (12.8, 16)
       p.featurePos.gy += 0.055;
       if (p.featurePos.gy >= GRID - 0.2) {
         world.merged++;
@@ -398,10 +399,8 @@ export function update() {
         p.currentIssue = null;
         insp.statusIcon = null;
         p.state = 'DISPATCH_PICK';
-        status(`PR READY FOR YOU (${world.merged} SO FAR)`, 'bg-emerald-400');
       }
       break;
     }
   }
 }
-
