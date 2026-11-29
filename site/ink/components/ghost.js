@@ -52,7 +52,7 @@ export function ghost(kind, a, ctx2) {
   lastSeen[kind] = { gx: a.gx, gy: a.gy };
   const busy =
     (kind === 'planner' && a.working) ||
-    (kind === 'builder' && a.tool !== 'NONE') ||
+    (kind === 'builder' && (a.tool !== 'NONE' || pipeline.state === 'FOLDING')) ||
     (kind === 'inspector' && a.scanning) ||
     (kind === 'dispatcher' && pipeline.state === 'DISPATCH_PICK' && craneBusy);
   // Ghosts at work turn to face the thing they're working on.

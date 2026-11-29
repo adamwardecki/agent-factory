@@ -37,7 +37,7 @@ export function folding(pipeline) {
   block(gx - hx, gy - hy, gx + hx, gy + hy, gz, h, { fill: t < 0.5 ? PAPER : orange(), width: 1, shade: 0.18 });
 }
 
-// The pull request: an orange box. Building fills a bar on its lid; review marks it with a tick or a cross.
+// The pull request: an orange box. Rebuilding fills a bar on its lid; review marks it with a tick or a cross.
 export function feature(pipeline) {
   const { gx, gy, gz } = pipeline.featurePos;
   const h = 5;

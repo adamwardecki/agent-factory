@@ -12,7 +12,7 @@ import { floor, walls } from './components/room.js';
 import { scanBeam, scanner, scannerArch } from './components/scanner.js';
 import { terminal } from './components/terminal.js';
 import { archNear, contactShadow, iso, origin } from './iso.js';
-import { BELT_DROP, BELTS, BIN, binSlot, CLAW_DROP, CRANE_BASE, CRANE_HOVER_Z, CRANE_REST, CRANE_SHOULDER, FURNACE, GRID, QA, SCANNER, SWING_FRONT, TERMINAL, WALL_H } from './layout.js';
+import { BELT_DROP, BELTS, BIN, binSlot, CLAW_DROP, CRANE_BASE, CRANE_HOVER_Z, CRANE_REST, CRANE_SHOULDER, FURNACE, GRID, GRIP, QA, SCANNER, SWING_FRONT, TERMINAL, WALL_H } from './layout.js';
 import { clipInside, clipOutside, PAPER, pen } from './pencil.js';
 
 const canvas = document.getElementById('c');
@@ -33,10 +33,10 @@ const POSES = {
   hover: () => ({ ...binSlot(2), z: CRANE_HOVER_Z }),
   bin: () => {
     const s = binSlot(2);
-    return { x: s.x, y: s.y, z: s.z + 3 + CLAW_DROP };
+    return { x: s.x, y: s.y, z: s.z + GRIP + CLAW_DROP };
   },
   swing: () => ({ ...SWING_FRONT[1], z: CRANE_HOVER_Z }),
-  belt: () => ({ ...BELT_DROP, z: 3 + 3 + CLAW_DROP })
+  belt: () => ({ ...BELT_DROP, z: 3 + GRIP + CLAW_DROP })
 };
 
 // Each element: the point the camera centres on, and what to draw around it.
