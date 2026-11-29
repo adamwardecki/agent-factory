@@ -151,7 +151,13 @@ export function drawFloor() {
   for (const [x, y] of INSET_TILES) insetTile(x, y);
   for (const [x, y] of GRATES) grate(x, y);
   for (const [x, y] of PLATES) plate(x, y);
-  fixLoop(FIX_LOOP);
+}
+
+// Floor markings that come and go, drawn every frame between the floor and the objects standing on it: the fix
+// path, only while a PR is being sent back.
+export function drawLiveFloor(sim) {
+  const s = sim.pipeline.state;
+  if (s === 'QA_FAIL_HOLD' || s === 'REVERTING_TO_BUILDER') fixLoop(FIX_LOOP);
 }
 
 export function drawObjects(opts) {

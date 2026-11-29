@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { TALKING } from '../site/ink/components/effects.js';
 import { scannerArch } from '../site/ink/components/scanner.js';
 import { ASSEMBLY_PAD, BELTS, BUILDER_SPOT, beltAt, FIX_LOOP, INSPECTOR_SPOT, PAD, QA, SCANNER, TRAY, ZONES } from '../site/ink/layout.js';
 import * as sim from '../site/ink/sim.js';
@@ -168,4 +169,8 @@ test('only the belt carrying the work is active, and only while it moves', (t) =
   for (const still of ['PLANNING', 'BUILDING', 'FOLDING', 'INSPECTING', 'QA_PASS_HOLD', 'DROPPING']) {
     assert.deepEqual([...(byState.get(still) ?? [])], [-1], `${still} should run no belt`);
   }
+});
+
+test('the hand-over line shows only while work travels from one ghost to the next', () => {
+  assert.deepEqual(Object.keys(TALKING).sort(), ['BELT_TO_IMPLEMENTER', 'BELT_TO_PLANNER', 'MOVE_TO_QA', 'REVERTING_TO_BUILDER']);
 });

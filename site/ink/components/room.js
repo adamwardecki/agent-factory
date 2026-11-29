@@ -10,7 +10,6 @@ import {
   fill,
   line,
   lines,
-  orange,
   PAPER,
   pen,
   roundRect,
@@ -190,6 +189,6 @@ export function planningBoard(u1, u2, z1, z2) {
     fill(card, PAPER);
     curve(card, 0.8, 0.9, true);
     for (let r = 0; r < 3; r++) line(L(a + 0.15, top - 3 - r * 2), L(b - 0.15 - (r === 2 ? 0.4 : 0), top - 3 - r * 2), 0.5, 0.6, { single: true });
-    dot(L((a + b) / 2, top - 1), 1.1, k === 1 ? orange() : PAPER, 0.5);
+    dot(L((a + b) / 2, top - 1), 1.1, PAPER, 0.5);
   }
 }

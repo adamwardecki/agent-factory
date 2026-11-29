@@ -113,7 +113,7 @@ export function cornerController(c) {
     fill(ring, PAPER);
     curve(ring, 0.8, 0.9, true);
     const cap = roundRect(top, cx + du - 0.06, cy + dv - 0.06, cx + du + 0.06, cy + dv + 0.06, 0.06, 0.06, 4);
-    fill(cap, du < 0 && dv < 0 ? orange() : tone(0.1));
+    fill(cap, tone(du < 0 && dv < 0 ? 0.5 : 0.1));
   }
 }
 
@@ -126,7 +126,7 @@ export function assemblyPad(a) {
   curve(inner, 0.7, 0.75, true);
   dashed(
     [pad(a.x1 + 0.25, a.y1 + 0.25), pad(a.x2 - 0.25, a.y1 + 0.25), pad(a.x2 - 0.25, a.y2 - 0.25), pad(a.x1 + 0.25, a.y2 - 0.25), pad(a.x1 + 0.25, a.y1 + 0.25)],
-    orange(0.9),
+    tone(0.45),
     1.4,
     [5, 4]
   );

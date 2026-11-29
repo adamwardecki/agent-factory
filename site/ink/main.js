@@ -6,7 +6,7 @@ import { paperSheet, sheetFrame } from './components/room.js';
 import { screenToIso } from './iso.js';
 import { ZONES } from './layout.js';
 import { pen } from './pencil.js';
-import { drawFloor, drawLive, drawObjects, OVERLAYS } from './scene.js';
+import { drawFloor, drawLive, drawLiveFloor, drawObjects, OVERLAYS } from './scene.js';
 import * as sim from './sim.js';
 
 const W = 1280;
@@ -135,6 +135,7 @@ function frame() {
   pen.seed = 1_000_000 + settings.seed * 7919;
   pen.anchor = { x: 0, y: 0 };
   applyCamera(ctx, settings.zoom);
+  drawLiveFloor(sim);
   if (hoveredZone) hoverZone(hoveredZone, sim.world.tick);
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);

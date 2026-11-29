@@ -28,16 +28,11 @@ export function sparks(particles) {
   }
 }
 
-const TALKING = {
-  DISPATCH_PICK: ['dispatcher', 'planner'],
+// Who hands the work to whom while it travels between them. The line is drawn only then.
+export const TALKING = {
   BELT_TO_PLANNER: ['dispatcher', 'planner'],
-  PLANNING: ['planner', 'builder'],
   BELT_TO_IMPLEMENTER: ['planner', 'builder'],
-  BUILDING: ['builder', 'inspector'],
-  REBUILDING: ['builder', 'inspector'],
   MOVE_TO_QA: ['builder', 'inspector'],
-  INSPECTING: ['inspector', 'builder'],
-  QA_FAIL_HOLD: ['inspector', 'builder'],
   REVERTING_TO_BUILDER: ['inspector', 'builder']
 };
 

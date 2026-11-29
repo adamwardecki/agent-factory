@@ -3,7 +3,7 @@
 // a box on top with a round chimney, and a junction box on the floor piped into the body.
 
 import { basePlate, contactShadow, cylinder, faceOval, faceRect, faceX, faceY, fu, HZ, iso, roundedBox, screw, tube, v3 } from '../iso.js';
-import { curve, dot, fill, line, orange, PAPER, softShadow, streaks, tone } from '../pencil.js';
+import { curve, dot, fill, line, PAPER, softShadow, streaks, tone } from '../pencil.js';
 
 export const CHIMNEY = { dx: -0.1, dy: -0.2, top: 36 };
 
@@ -54,7 +54,7 @@ export function furnace(f) {
   curve(faceOval(front, gu, 11, 3.2, 3.2, 20), 0.4, 0.5, true);
   const g = front(gu, 11);
   line(g, { x: g.x + 2.4, y: g.y - 2 }, 0.9, 0.95, { single: true });
-  dot(front(gu - fu(2.4), 5.6), 1.3, orange(), 0.6);
+  dot(front(gu - fu(2.4), 5.6), 1.3, PAPER, 0.6);
   dot(front(gu + fu(2.4), 5.6), 1.3, PAPER, 0.6);
 
   // Firebox on the side: a bolted frame round an orange mouth behind a grille.
@@ -64,7 +64,7 @@ export function furnace(f) {
   fill(frame, PAPER);
   curve(frame, 1, 0.95, true);
   const mouth = faceRect(side, d * 0.28, 5, d * 0.72, 11.2, 1);
-  fill(mouth, orange());
+  fill(mouth, tone(0.55));
   softShadow(faceRect(side, d * 0.28, 9.8, d * 0.72, 11.2, 0.6), 0.2, 0.6);
   curve(mouth, 1, 0.95, true);
   for (let k = 1; k < 6; k++) line(side(d * 0.28 + (d * 0.44 * k) / 6, 5.2), side(d * 0.28 + (d * 0.44 * k) / 6, 11), 0.9, 0.9, { single: true });

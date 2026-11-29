@@ -2,7 +2,7 @@
 // with two pipes running from its side along the wall to a floor bracket.
 
 import { add, basePlate, contactShadow, cylinder, faceRect, faceX, faceY, fu, HZ, m2s, mul, prism, roundedBox, screw, tube, v3 } from '../iso.js';
-import { curve, dot, fill, lines, orange, PAPER, roundRect, streaks, tone } from '../pencil.js';
+import { curve, dot, fill, lines, PAPER, roundRect, streaks, tone } from '../pencil.js';
 
 export function terminal(t) {
   const { x1, y1, x2, y2 } = t;
@@ -81,7 +81,7 @@ export function terminal(t) {
     [0.46, 0.05]
   ].map(([u, v]) => face(u, v));
   lines(trace, 1.4, 1, false, { color: [250, 244, 232], single: true });
-  dot(trace[trace.length - 1], 1.4, orange(), 0);
+  dot(trace[trace.length - 1], 1.4, PAPER, 0);
   void fu;
   void PAPER;
 }

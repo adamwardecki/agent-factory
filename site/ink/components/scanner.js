@@ -54,7 +54,7 @@ function machinery(front, u1, u2, z1, z2) {
     ],
     2.4
   );
-  dot(front(u1 + w * 0.6, z1 + (z2 - z1) * 0.3), 1.2, orange(), 0.5);
+  dot(front(u1 + w * 0.6, z1 + (z2 - z1) * 0.3), 1.2, PAPER, 0.5);
 }
 
 export function scanner(s) {
@@ -93,7 +93,7 @@ export function scanner(s) {
     screw(side, u, z, 0.8);
   }
   for (let z = 9; z < 15; z += 1.6) line(side(0.22, z), side(depth - 0.22, z), 0.5, 0.6, { single: true });
-  dot(side(depth / 2, 17.4), 1.2, orange(), 0.5);
+  dot(side(depth / 2, 17.4), 1.2, PAPER, 0.5);
 }
 
 // The scan head under the beam and its light. Drawn every frame: the light pulses while a PR is inspected.
@@ -111,8 +111,9 @@ export function scanBeam(s, inspecting, tick) {
   const lensZ = zi - 9.5;
   const lens = [iso(cx - 0.08, cy, lensZ), iso(cx, cy - 0.08, lensZ), iso(cx + 0.08, cy, lensZ), iso(cx, cy + 0.08, lensZ)];
   fill(lens, tone(0.6));
+  if (!inspecting) return; // the beam shows only while scanning
 
-  const strength = inspecting ? 0.6 + Math.sin(tick * 0.3) * 0.25 : 0.3;
+  const strength = 0.6 + Math.sin(tick * 0.3) * 0.25;
   const apex = iso(cx, cy, lensZ);
   const zb = 5.6;
   const y1 = cy - 0.32;
@@ -126,7 +127,6 @@ export function scanBeam(s, inspecting, tick) {
   }
   for (let n = 0; n <= 4; n++) line(apex, iso(xb, y1 + ((y2 - y1) * n) / 4, zb), 0.45, strength * 0.8, { color: ORANGE, single: true });
   lines([iso(xa, y2, zb), iso(xb, y2, zb), iso(xb, y1, zb)], 0.8, strength, false, { color: ORANGE, single: true });
-  if (!inspecting) return;
   const k = Math.sin(tick * 0.14) * 0.5 + 0.5;
   const z = zb + (lensZ - zb) * k;
   const shrink = k;

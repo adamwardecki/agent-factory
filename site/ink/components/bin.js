@@ -3,7 +3,7 @@
 
 import { block, contactShadow, faceRect, faceX, faceY, fu, iso } from '../iso.js';
 import { binSlot } from '../layout.js';
-import { curve, dot, fill, line, orange, PAPER, tone } from '../pencil.js';
+import { curve, dot, fill, line, PAPER, tone } from '../pencil.js';
 import { issueSheet } from './items.js';
 
 const WALL = 0.12;
@@ -39,5 +39,5 @@ export function binFront(b) {
   curve(plate, 0.8, 0.85, true);
   line(front(0.75, 10.4), front(1.3, 10.4), 0.5, 0.6, { single: true });
   line(front(0.75, 8.8), front(1.2, 8.8), 0.5, 0.6, { single: true });
-  dot(front(1.45 - fu(1.5), 8.8), 1.3, orange(), 0.5);
+  dot(front(1.45 - fu(1.5), 8.8), 1.3, PAPER, 0.5);
 }
