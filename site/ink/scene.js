@@ -249,6 +249,8 @@ export function drawLive(sim, opts) {
     shown.add(f.gy + 0.42 <= SCAN.y1 ? 'scan-full' : 'scan-near');
   }
   for (const name of shown) opts.overlay(name);
+  // The overlays repaint the scanner's housing from the cache, so put its armed light back on top.
+  if (shown.size) armedLight(SCANNER, world.bugArmed);
   scanBeam(SCANNER, pipeline.state === 'INSPECTING', tick);
 
   chatter(pipeline.state, agents, tick);

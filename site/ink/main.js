@@ -302,22 +302,27 @@ function canvasPoint(e) {
 }
 
 let drag = null;
+let dragged = false; // the last press moved the view, so its click is not a press on a control
+let lastPoint = null;
 
 canvas.addEventListener('mousedown', (e) => {
+  dragged = false;
   if (settings.zoom <= 1) return;
-  drag = { start: canvasPoint(e), cam: { ...cam } };
+  drag = { start: canvasPoint(e), cam: { ...cam }, moved: false };
   canvas.style.cursor = 'grabbing';
 });
 window.addEventListener('mouseup', () => {
   if (!drag) return;
+  dragged = drag.moved;
   drag = null;
-  canvas.style.cursor = 'grab';
   invalidate();
+  if (lastPoint) updateHover(lastPoint);
 });
 
 function showTooltip(control) {
   if (!hoveredZone) {
     tooltip.classList.add('hidden');
+    $('tt-action').textContent = '';
     return;
   }
   tooltip.classList.remove('hidden');
@@ -328,6 +333,10 @@ function showTooltip(control) {
 }
 
 canvas.addEventListener('click', (e) => {
+  if (dragged) {
+    dragged = false;
+    return;
+  }
   const p = canvasPoint(e);
   const control = controlAt(toWorld(p.x, p.y));
   if (!control) return;
@@ -337,7 +346,9 @@ canvas.addEventListener('click', (e) => {
 
 canvas.addEventListener('mousemove', (e) => {
   const p = canvasPoint(e);
+  lastPoint = p;
   if (drag) {
+    if (Math.hypot(p.x - drag.start.x, p.y - drag.start.y) > 3) drag.moved = true;
     cam.x = drag.cam.x - (p.x - drag.start.x) / settings.zoom;
     cam.y = drag.cam.y - (p.y - drag.start.y) / settings.zoom;
     invalidate(150);
@@ -345,6 +356,11 @@ canvas.addEventListener('mousemove', (e) => {
     hoveredControl = null;
     return;
   }
+  updateHover(p);
+});
+
+// The zone and control under a point on the canvas: the tooltip, its hint and the cursor.
+function updateHover(p) {
   const w = toWorld(p.x, p.y);
   const control = controlAt(w);
   hoveredControl = control;
@@ -354,11 +370,12 @@ canvas.addEventListener('mousemove', (e) => {
     : ZONES.find((z) => g.gx >= z.gx1 && g.gx <= z.gx2 && g.gy >= z.gy1 && g.gy <= z.gy2) || null;
   showTooltip(control);
   canvas.style.cursor = control ? 'pointer' : settings.zoom > 1 ? 'grab' : hoveredZone ? 'help' : 'default';
-});
+}
 
 canvas.addEventListener('mouseleave', () => {
   hoveredZone = null;
   hoveredControl = null;
+  lastPoint = null;
   tooltip.classList.add('hidden');
 });
 
