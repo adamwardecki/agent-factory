@@ -127,7 +127,8 @@ function frame() {
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
   }
-  // Floor, then the hover highlight, then everything standing on the floor, then what moves.
+  // Floor, then the floor markings that come and go, then the hover highlight, then everything standing on the
+  // floor, then what moves.
   ctx.drawImage(staticCanvas, dx, dy);
   pen.ctx = ctx;
   pen.shadows = settings.shadows;

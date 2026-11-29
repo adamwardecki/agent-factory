@@ -83,7 +83,6 @@ export function terminal(t) {
   lines(trace, 1.4, 1, false, { color: [250, 244, 232], single: true });
   dot(trace[trace.length - 1], 1.4, PAPER, 0);
   void fu;
-  void PAPER;
 }
 
 function line0(front, w) {

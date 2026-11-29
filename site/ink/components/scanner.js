@@ -96,7 +96,7 @@ export function scanner(s) {
   dot(side(depth / 2, 17.4), 1.2, PAPER, 0.5);
 }
 
-// The scan head under the beam and its light. Drawn every frame: the light pulses while a PR is inspected.
+// The scan head under the beam, drawn every frame, and its light, which shows and pulses only while a PR is inspected.
 export function scanBeam(s, inspecting, tick) {
   const cx = s.x;
   const cy = (s.y1 + s.y2) / 2;
@@ -120,7 +120,7 @@ export function scanBeam(s, inspecting, tick) {
   const y2 = cy + 0.32;
   const xa = cx - 0.42;
   const xb = cx + 0.42;
-  fill([apex, iso(xa, y2, zb), iso(xb, y2, zb), iso(xb, y1, zb)], orange(0.06 * (strength / 0.3)));
+  fill([apex, iso(xa, y2, zb), iso(xb, y2, zb), iso(xb, y1, zb)], orange(0.2 * strength));
   for (let n = 0; n <= 10; n++) {
     const t = n / 10;
     line(apex, iso(xa + (xb - xa) * t, y2, zb), 0.45, strength, { color: ORANGE, single: true });

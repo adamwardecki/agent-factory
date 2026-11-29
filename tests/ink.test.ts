@@ -171,6 +171,34 @@ test('only the belt carrying the work is active, and only while it moves', (t) =
   }
 });
 
-test('the hand-over line shows only while work travels from one ghost to the next', () => {
-  assert.deepEqual(Object.keys(TALKING).sort(), ['BELT_TO_IMPLEMENTER', 'BELT_TO_PLANNER', 'MOVE_TO_QA', 'REVERTING_TO_BUILDER']);
+test('the hand-over line shows only while work travels from one ghost to the next', (t) => {
+  t.mock.method(Math, 'random', () => 0.5);
+  sim.reset();
+  sim.world.bugArmed = true;
+  const moved = new Map<string, boolean>();
+  const work = () => {
+    const p = sim.pipeline;
+    const at = p.featureVisible ? p.featurePos : p.cratePos;
+    return `${at.gx.toFixed(3)},${at.gy.toFixed(3)}`;
+  };
+  for (let i = 0; i < 40_000 && sim.world.merged === 0; i++) {
+    const before = work();
+    sim.update();
+    const s = sim.pipeline.state;
+    moved.set(s, (moved.get(s) ?? false) || work() !== before);
+  }
+  assert.deepEqual(TALKING, {
+    BELT_TO_PLANNER: ['dispatcher', 'planner'],
+    BELT_TO_IMPLEMENTER: ['planner', 'builder'],
+    MOVE_TO_QA: ['builder', 'inspector'],
+    REVERTING_TO_BUILDER: ['inspector', 'builder']
+  });
+  for (const state of Object.keys(TALKING)) {
+    assert.ok(moved.has(state), `the simulation never reaches ${state}`);
+    assert.ok(moved.get(state), `the work doesn't move in ${state}`);
+  }
+  for (const still of ['DISPATCH_PICK', 'PLANNING', 'BUILDING', 'FOLDING', 'REBUILDING', 'INSPECTING', 'QA_FAIL_HOLD', 'QA_PASS_HOLD']) {
+    assert.ok(moved.has(still), `the simulation never reaches ${still}`);
+    assert.ok(!(still in TALKING), `${still} should show no hand-over line`);
+  }
 });
