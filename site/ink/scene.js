@@ -20,6 +20,7 @@ import {
   BELT_TOP,
   BELTS,
   BIN,
+  CLAW_DROP,
   CORNER_CONTROLLER,
   CRANE_BASE,
   CRANE_SHOULDER,
@@ -192,9 +193,19 @@ export function drawLive(sim, opts) {
   };
   liveBelt();
 
+  // The bin's near walls go over the arm only while its claw is down inside the bin. Anywhere else the arm is above
+  // the walls or out in front of them, nearer the viewer.
   binContents(BIN, backlog);
-  moving(iso(CRANE_SHOULDER.x, CRANE_SHOULDER.y, 0), 1, () => craneArm(crane, CRANE_SHOULDER));
-  binFront(BIN);
+  const arm = () => moving(iso(CRANE_SHOULDER.x, CRANE_SHOULDER.y, 0), 1, () => craneArm(crane, CRANE_SHOULDER));
+  const clawInBin =
+    crane.x > BIN.x1 && crane.x < BIN.x2 && crane.y > BIN.y1 && crane.y < BIN.y2 && crane.z - CLAW_DROP - 1.6 < 3 + BIN.h;
+  if (clawInBin) {
+    arm();
+    binFront(BIN);
+  } else {
+    binFront(BIN);
+    arm();
+  }
 
   // Agents and the things on the belts, sorted by depth (gx + gy).
   // The planner stands behind the corner belt: put the belt back over its feet straight after drawing it. Anything
