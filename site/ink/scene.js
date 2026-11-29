@@ -5,7 +5,6 @@ import { assemblyPad, beltRun, cornerController, fixLoop } from './components/be
 import { binBack, binContents, binFront } from './components/bin.js';
 import { craneArm, craneBase } from './components/crane.js';
 import { desk } from './components/desk.js';
-import { dockGate, gateArch, shipBinBack, shipBinFront } from './components/dock.js';
 import { chatter, smoke, sparks } from './components/effects.js';
 import { furnace } from './components/furnace.js';
 import { ghost } from './components/ghost.js';
@@ -14,6 +13,7 @@ import { drawRack } from './components/rack.js';
 import { floor, grate, insetTile, pipe, planningBoard, plate, stripLight, walls } from './components/room.js';
 import { scanBeam, scanner, scannerArch } from './components/scanner.js';
 import { terminal } from './components/terminal.js';
+import { trayBack, trayFront, trayPile } from './components/tray.js';
 import { archNear, boxHull, contactShadow, iso } from './iso.js';
 import {
   ASSEMBLY_PAD,
@@ -23,7 +23,6 @@ import {
   CRANE_BASE,
   CRANE_SHOULDER,
   DESK,
-  DOCK,
   FIX_LOOP,
   FURNACE,
   GRATES,
@@ -31,8 +30,8 @@ import {
   PLATES,
   RACKS,
   SCANNER,
-  SHIP_BIN,
   TERMINAL,
+  TRAY,
   WALL_H
 } from './layout.js';
 import { clipInside, clipOutside, moving, pen } from './pencil.js';
@@ -70,14 +69,10 @@ function wallFittings() {
   );
 }
 
-// The two arches over the last belt. Each is drawn in two parts with the belt between them (far leg, belt, near
-// leg and beam), and always from the same pencil seed, so a redraw over a moving PR matches the cached one.
+// The scanner arch over the last belt is drawn in two parts with the belt between them (far leg, belt, near leg
+// and beam), and always from the same pencil seed, so a redraw over a moving PR matches the cached one.
 const SCAN = scannerArch(SCANNER);
-const GATE = { ...gateArch(SCANNER.x, DOCK) };
-const ARCHES = [
-  { g: SCAN, draw: () => withSeed(70001, () => scanner(SCANNER)) },
-  { g: GATE, draw: () => withSeed(70002, () => dockGate(SCANNER.x, DOCK)) }
-];
+const drawScanner = () => withSeed(70001, () => scanner(SCANNER));
 const LAST_BELT = BELTS[5];
 
 function withSeed(seed, fn) {
@@ -106,15 +101,10 @@ const CORNER_BELT_HULLS = [
 
 export const OVERLAYS = {
   'corner-belt': () => clipInside(CORNER_BELT_HULLS, () => withSeed(70010, drawCornerBelt)),
-  'scan-near': () => clipInside(archNear(SCAN), ARCHES[0].draw),
+  'scan-near': () => clipInside(archNear(SCAN), drawScanner),
   'scan-full': () => {
-    clipOutside([...archNear(SCAN), beltBy(SCAN)], ARCHES[0].draw);
-    clipInside(archNear(SCAN), ARCHES[0].draw);
-  },
-  'gate-near': () => clipInside(archNear(GATE), ARCHES[1].draw),
-  'gate-full': () => {
-    clipOutside([...archNear(GATE), beltBy(GATE)], ARCHES[1].draw);
-    clipInside(archNear(GATE), ARCHES[1].draw);
+    clipOutside([...archNear(SCAN), beltBy(SCAN)], drawScanner);
+    clipInside(archNear(SCAN), drawScanner);
   }
 };
 
@@ -145,10 +135,10 @@ export function drawObjects(opts) {
   assemblyPad(ASSEMBLY_PAD);
   for (const b of BELTS.slice(2, 5)) beltRun(b);
   furnace(FURNACE);
-  for (const a of ARCHES) clipOutside(archNear(a.g), a.draw);
+  clipOutside(archNear(SCAN), drawScanner);
   beltRun(LAST_BELT);
-  for (const a of ARCHES) clipInside(archNear(a.g), a.draw);
-  shipBinBack(SHIP_BIN);
+  clipInside(archNear(SCAN), drawScanner);
+  trayBack(TRAY);
 }
 
 export function drawLive(sim, opts) {
@@ -158,7 +148,7 @@ export function drawLive(sim, opts) {
   binContents(BIN, backlog);
   moving(iso(CRANE_SHOULDER.x, CRANE_SHOULDER.y, 0), 1, () => craneArm(crane, CRANE_SHOULDER));
   binFront(BIN);
-  shipBinFront(SHIP_BIN, world.merged);
+  trayPile(TRAY, world.merged);
 
   // Agents and the things on the belts, sorted by depth (gx + gy).
   // The planner stands behind the corner belt: put the belt back over its feet straight after drawing it. Anything
@@ -182,25 +172,17 @@ export function drawLive(sim, opts) {
   }
   entities.sort((a, b) => a.depth - b.depth);
   for (const e of entities) e.draw();
+  trayFront(TRAY);
 
-  // The arches are part of the cached floor, so anything that moves is drawn over them. Put back the parts that
-  // are in front of it from cached overlays (see OVERLAYS): the near leg and beam over a PR under an arch; the far
-  // leg too (except where the belt covers it) over a PR or the inspector behind one.
-  const insp = agents.inspector;
+  // The scanner arch is part of the cached floor, so a PR riding under it is drawn over it. Put back the parts in
+  // front of the PR from cached overlays (see OVERLAYS): the near leg and beam over a PR under the arch; the far
+  // leg too (except where the belt covers it) over a PR behind it.
   const shown = new Set();
-  if (insp.gx + insp.gy < SCAN.x1 + SCAN.y1 + 0.5 && insp.gx > SCAN.x1 - 1.2 && insp.gy > SCAN.y1 - 2.4) shown.add('scan-full');
   const f = pipeline.featureVisible ? pipeline.featurePos : null;
-  for (const [name, g] of [
-    ['scan', SCAN],
-    ['gate', GATE]
-  ]) {
-    if (!f || f.gx + 0.42 < g.x1 || f.gx - 0.42 > g.x2 || f.gy - 0.42 >= g.y2 || f.gy + 0.42 < g.y1 - 1) continue;
-    shown.add(f.gy + 0.42 <= g.y1 ? `${name}-full` : `${name}-near`);
+  if (f && !(f.gx + 0.42 < SCAN.x1 || f.gx - 0.42 > SCAN.x2 || f.gy - 0.42 >= SCAN.y2 || f.gy + 0.42 < SCAN.y1 - 1)) {
+    shown.add(f.gy + 0.42 <= SCAN.y1 ? 'scan-full' : 'scan-near');
   }
-  if (shown.has('scan-full')) shown.delete('scan-near');
   for (const name of shown) opts.overlay(name);
-  // A PR already out in front of the scanner goes back on top of the arch put back for the inspector.
-  if (shown.has('scan-full') && f && f.gy - 0.42 >= SCAN.y2 && f.gy < SCAN.y2 + 1.2) moving(iso(f.gx, f.gy), 21, () => feature(pipeline));
   scanBeam(SCANNER, pipeline.state === 'INSPECTING', tick);
 
   chatter(pipeline.state, agents, tick);

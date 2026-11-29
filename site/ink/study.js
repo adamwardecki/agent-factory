@@ -5,7 +5,6 @@
 import { beltRun } from './components/belt.js';
 import { binBack, binContents, binFront } from './components/bin.js';
 import { craneArm, craneBase } from './components/crane.js';
-import { dockGate, gateArch } from './components/dock.js';
 import { furnace } from './components/furnace.js';
 import { feature } from './components/items.js';
 import { drawRack } from './components/rack.js';
@@ -13,7 +12,7 @@ import { floor, walls } from './components/room.js';
 import { scanBeam, scanner, scannerArch } from './components/scanner.js';
 import { terminal } from './components/terminal.js';
 import { archNear, contactShadow, iso, origin } from './iso.js';
-import { BELT_DROP, BELTS, BIN, binSlot, CLAW_DROP, CRANE_BASE, CRANE_HOVER_Z, CRANE_REST, CRANE_SHOULDER, DOCK, FURNACE, GRID, QA, SCANNER, SWING_FRONT, TERMINAL, WALL_H } from './layout.js';
+import { BELT_DROP, BELTS, BIN, binSlot, CLAW_DROP, CRANE_BASE, CRANE_HOVER_Z, CRANE_REST, CRANE_SHOULDER, FURNACE, GRID, QA, SCANNER, SWING_FRONT, TERMINAL, WALL_H } from './layout.js';
 import { clipInside, clipOutside, PAPER, pen } from './pencil.js';
 
 const canvas = document.getElementById('c');
@@ -82,17 +81,6 @@ const ELEMENTS = {
         clipInside(near, draw);
       }
       scanBeam(SCANNER, state.inspecting, 0);
-    }
-  },
-  gate: {
-    focus: () => [12.8, 14.7, 12],
-    zoom: 0.8,
-    draw: () => {
-      const near = archNear(gateArch(SCANNER.x, DOCK));
-      const draw = () => dockGate(SCANNER.x, DOCK);
-      clipOutside(near, draw);
-      beltRun({ ...BELTS[5], start: 12.6 });
-      clipInside(near, draw);
     }
   },
   furnace: {

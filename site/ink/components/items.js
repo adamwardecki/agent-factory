@@ -36,7 +36,7 @@ export function feature(pipeline) {
   curve(plate, 0.6, 0.7, true);
   const c = iso(gx, gy, gz + h);
   const failed = pipeline.qaResult === 'FAIL' && (pipeline.state === 'QA_FAIL_HOLD' || pipeline.state === 'REVERTING_TO_BUILDER');
-  const passed = pipeline.qaResult === 'PASS' && (pipeline.state === 'QA_PASS_HOLD' || pipeline.state === 'SHIPPING_OUT');
+  const passed = pipeline.qaResult === 'PASS' && (pipeline.state === 'QA_PASS_HOLD' || pipeline.state === 'SHIPPING_OUT' || pipeline.state === 'DROPPING');
   if (failed) {
     line({ x: c.x - 8, y: c.y - 4 }, { x: c.x + 8, y: c.y + 4 }, 2.6, 0.95);
     line({ x: c.x + 8, y: c.y - 4 }, { x: c.x - 8, y: c.y + 4 }, 2.6, 0.95);

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { scannerArch } from '../site/ink/components/scanner.js';
-import { ASSEMBLY_PAD, BUILDER_SPOT, beltAt, FIX_LOOP, INSPECTOR_SPOT, PAD, QA, SCANNER, ZONES } from '../site/ink/layout.js';
+import { ASSEMBLY_PAD, BELTS, BUILDER_SPOT, beltAt, FIX_LOOP, INSPECTOR_SPOT, PAD, QA, SCANNER, TRAY, ZONES } from '../site/ink/layout.js';
 import * as sim from '../site/ink/sim.js';
 
 // Runs the simulation until the status line matches `stop`, returning each distinct status in order.
@@ -113,4 +113,21 @@ test('a PR sent back for changes rides the fix path drawn on the floor, then ont
   for (const w of [...fixPath, PAD]) {
     assert.ok(ridden.some((r) => Math.hypot(r.x - w.x, r.y - w.y) < 1e-9), `never reached ${w.x}, ${w.y}`);
   }
+});
+
+test('a ready PR rides to the end of the last belt and drops into the tray, never off the floor', (t) => {
+  t.mock.method(Math, 'random', () => 0.5);
+  sim.reset();
+  let furthest = 0;
+  for (let i = 0; i < 40_000 && sim.world.merged === 0; i++) {
+    sim.update();
+    if (sim.pipeline.featureVisible) furthest = Math.max(furthest, sim.pipeline.featurePos.gy);
+  }
+  assert.equal(sim.world.merged, 1);
+  const trayMiddle = (TRAY.y1 + TRAY.y2) / 2;
+  assert.ok(furthest <= trayMiddle + 1e-9, `the PR went past the tray, to ${furthest}`);
+  // The landing tick also hides the PR, so read where it landed after the loop.
+  assert.ok(Math.abs(sim.pipeline.featurePos.gy - trayMiddle) < 1e-9, `landed at ${sim.pipeline.featurePos.gy}, not ${trayMiddle}`);
+  const last = BELTS[5]!;
+  assert.ok(last.end > TRAY.y1 - 0.3 && last.end < trayMiddle, 'the last belt ends at the tray');
 });

@@ -44,7 +44,7 @@ export const BELTS = [
   { alongY: false, start: 9.2, end: 10.7, center: 8.4, dir: 1, chevrons: 1 },
   { alongY: true, start: 7.9, end: 8.9, center: 11.2, dir: -1, chevrons: 0 },
   { alongY: false, start: 10.7, end: 12.3, center: 7.4, dir: 1, chevrons: 0 },
-  { alongY: true, start: 6.9, end: GRID, center: 12.8, dir: 1, chevrons: 3 }
+  { alongY: true, start: 6.9, end: 13.9, center: 12.8, dir: 1, chevrons: 3 }
 ];
 // The belt under a point, as an index into BELTS, or -1. Where two runs meet, the earlier one wins.
 export function beltAt(gx, gy) {
@@ -81,8 +81,8 @@ export const QA = { x: 12.8, y: 8.3 };
 export const PLANNER_SPOT = { home: { x: 4.4, y: 7.62 }, work: { x: 3.95, y: 7.62 } };
 export const BUILDER_SPOT = { home: { x: 7.7, y: 7.0 }, work: { x: 8.25, y: 7.4 } };
 export const INSPECTOR_SPOT = { home: { x: 14.7, y: 7.5 }, work: { x: 14.55, y: 8.1 } };
-export const DOCK = { y1: 14.3, y2: 15.05 };
-export const SHIP_BIN = { x1: 13.89, y1: 13.25, x2: 14.86, y2: 14.82 };
+// The tray at the end of the last belt that ready PRs drop into. Up to pileMax show as a pile, each `step` high.
+export const TRAY = { x1: 12.15, y1: 14.0, x2: 13.45, y2: 15.3, pileMax: 5, step: 2.4 };
 // The status terminal against the right wall, and the pipes that run from it along the wall.
 export const TERMINAL = { x1: 7.64, y1: 0.3, x2: 8.36, y2: 1.0, pipesTo: 11.2 };
 

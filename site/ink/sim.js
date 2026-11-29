@@ -3,7 +3,7 @@
 
 import { CHIMNEY } from './components/furnace.js';
 import { iso } from './iso.js';
-import { BELT_DROP, BIN, BUILDER_SPOT, binSlot, CLAW_DROP, CRANE_HOVER_Z, CRANE_REST, FIX_LOOP, FURNACE, GRID, INSPECTOR_SPOT, PAD, PLANNER_SPOT, QA, SWING_FRONT } from './layout.js';
+import { BELT_DROP, BELTS, BIN, BUILDER_SPOT, binSlot, CLAW_DROP, CRANE_HOVER_Z, CRANE_REST, FIX_LOOP, FURNACE, INSPECTOR_SPOT, PAD, PLANNER_SPOT, QA, SWING_FRONT, TRAY } from './layout.js';
 
 const initialWorld = () => ({ tick: 0, nextIssue: 107, merged: 0, bugArmed: false });
 export const world = initialWorld();
@@ -94,7 +94,8 @@ const initialPipeline = () => ({
   crateVisible: false,
   featurePos: { gx: PAD.x, gy: PAD.y, gz: 4 },
   featureVisible: false,
-  fixLeg: 0
+  fixLeg: 0,
+  dropFrom: null
 });
 export const pipeline = initialPipeline();
 
@@ -376,14 +377,31 @@ export function update() {
     }
 
     case 'SHIPPING_OUT': {
-      p.featurePos.gy += 0.055;
-      if (p.featurePos.gy >= GRID - 0.2) {
-        world.merged++;
-        p.featureVisible = false;
-        p.currentIssue = null;
-        insp.statusIcon = null;
-        p.state = 'DISPATCH_PICK';
+      // Ride the last belt to its end, then tip into the tray.
+      const end = BELTS[5].end - 0.1;
+      p.featurePos.gy = Math.min(end, p.featurePos.gy + 0.055);
+      if (p.featurePos.gy >= end) {
+        p.timer = 0;
+        p.dropFrom = { gy: end, gz: p.featurePos.gz };
+        p.state = 'DROPPING';
       }
+      break;
+    }
+
+    case 'DROPPING': {
+      // A short hop over the tray's wall, landing on top of the pile.
+      p.timer++;
+      const t = Math.min(1, p.timer / 28);
+      const land = 1 + Math.min(world.merged, TRAY.pileMax - 1) * TRAY.step;
+      const middle = (TRAY.y1 + TRAY.y2) / 2;
+      p.featurePos.gy = p.dropFrom.gy + (middle - p.dropFrom.gy) * t;
+      p.featurePos.gz = p.dropFrom.gz + (land - p.dropFrom.gz) * t + Math.sin(Math.PI * t) * 4;
+      if (t < 1) break;
+      world.merged++;
+      p.featureVisible = false;
+      p.currentIssue = null;
+      insp.statusIcon = null;
+      p.state = 'DISPATCH_PICK';
       break;
     }
   }
