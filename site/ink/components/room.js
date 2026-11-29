@@ -1,13 +1,56 @@
 // The room: the paper sheet and drafting frame, the floor slab and tiles, the two back walls and what hangs on them.
 
 import { block, faceRect, fu, iso, onFloor } from '../iso.js';
-import { capsule, curve, dot, fill, line, lines, orange, PAPER, pen, roundRect, softShadow, streaks, tone } from '../pencil.js';
+import {
+  capsule,
+  curve,
+  dashed,
+  dot,
+  ellipse,
+  fill,
+  line,
+  lines,
+  orange,
+  PAPER,
+  pen,
+  roundRect,
+  softShadow,
+  streaks,
+  tone
+} from '../pencil.js';
 
 // The sheet under the factory: one flat colour, the page's own background, so the canvas has no visible edge.
 export function paperSheet(W, H, color = PAPER) {
   const ctx = pen.ctx;
   ctx.fillStyle = color;
   ctx.fillRect(0, 0, W, H);
+}
+
+// The drawing sheet's border: a dashed line inset from the edge, with crop marks at the corners and at the middle
+// of each edge. Drawn in screen space.
+export function sheetFrame(W, H, inset = 16) {
+  const flat = (u, v) => ({ x: u, y: v });
+  const x1 = inset;
+  const y1 = inset;
+  const x2 = W - inset;
+  const y2 = H - inset;
+  dashed([flat(x1, y1), flat(x2, y1), flat(x2, y2), flat(x1, y2), flat(x1, y1)], tone(0.35), 0.8, [6, 5]);
+  const mx = (x1 + x2) / 2;
+  const my = (y1 + y2) / 2;
+  for (const [x, y] of [
+    [x1, y1],
+    [mx, y1],
+    [x2, y1],
+    [x2, my],
+    [x2, y2],
+    [mx, y2],
+    [x1, y2],
+    [x1, my]
+  ]) {
+    curve(ellipse(flat, x, y, 6, 6, 20), 0.8, 0.7, true);
+    line(flat(x - 11, y), flat(x + 11, y), 0.7, 0.7, { single: true });
+    line(flat(x, y - 11), flat(x, y + 11), 0.7, 0.7, { single: true });
+  }
 }
 
 // The floor, optionally standing on a slab with visible sides. Tile seams every cell, heavier every fourth.

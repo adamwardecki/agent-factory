@@ -2,7 +2,7 @@
 // and the debug panel.
 
 import { hoverZone } from './components/effects.js';
-import { paperSheet } from './components/room.js';
+import { paperSheet, sheetFrame } from './components/room.js';
 import { screenToIso } from './iso.js';
 import { ZONES } from './layout.js';
 import { pen } from './pencil.js';
@@ -65,7 +65,10 @@ function renderStatic() {
   pen.seed = settings.seed * 7919;
   pen.anchor = { x: 0, y: 0 };
   staticCtx.setTransform(K, 0, 0, K, 0, 0);
+  pen.lineScale = settings.weight; // the frame is in screen space, so it keeps its weight when zoomed
   paperSheet(W, H, pageColor);
+  sheetFrame(W, H);
+  pen.lineScale = lineScaleFor(settings.zoom);
   applyCamera(staticCtx, settings.zoom);
   drawFloor();
   objectsCtx.setTransform(1, 0, 0, 1, 0, 0);
