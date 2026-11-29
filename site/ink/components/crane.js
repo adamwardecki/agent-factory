@@ -151,10 +151,11 @@ function cylinderAt(x, y, r, z0, h) {
   cylinder(x, y, r, z0, h, { shade: 0.2 });
 }
 
-// Two equal links in the vertical plane through shoulder and wrist, so the elbow always bends upward.
-export function craneArm(crane, shoulderAt) {
+// Where the arm's joints are for a wrist position: two equal links in the vertical plane through shoulder and
+// wrist, the elbow bent upward. bend is how far the elbow rises off the straight line (0 when fully stretched).
+export function armPose(wrist, shoulderAt) {
   const S = v3(shoulderAt.x, shoulderAt.y, shoulderAt.z / HZ);
-  const Wr = v3(crane.x, crane.y, crane.z / HZ);
+  const Wr = v3(wrist.x, wrist.y, wrist.z / HZ);
   const flat = Math.hypot(Wr.x - S.x, Wr.y - S.y);
   const h = flat > 1e-6 ? v3((Wr.x - S.x) / flat, (Wr.y - S.y) / flat, 0) : v3(1, 0, 0);
   const rise = Wr.z - S.z;
@@ -164,6 +165,11 @@ export function craneArm(crane, shoulderAt) {
   const up = S.z + rise / 2 + (reach > 0 ? (flat / reach) * bend : bend);
   const E = v3(S.x + h.x * along, S.y + h.y * along, up);
   const axis = v3(-h.y, h.x, 0); // the joints turn about this horizontal axis
+  return { S, E, Wr, axis, bend };
+}
+
+export function craneArm(crane, shoulderAt) {
+  const { S, E, Wr, axis } = armPose(crane, shoulderAt);
 
   // Hose from the turret up into the back of the shoulder.
   const start = v3(S.x - 0.2, S.y + 0.32, 16 / HZ);

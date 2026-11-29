@@ -3,9 +3,10 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { armPose } from '../site/ink/components/crane.js';
 import { TALKING } from '../site/ink/components/effects.js';
 import { scannerArch } from '../site/ink/components/scanner.js';
-import { ASSEMBLY_PAD, BELTS, BUILDER_SPOT, beltAt, FIX_LOOP, INSPECTOR_SPOT, PAD, QA, SCANNER, TRAY, ZONES } from '../site/ink/layout.js';
+import { ASSEMBLY_PAD, BELTS, BUILDER_SPOT, beltAt, binSlot, CRANE_HOVER_Z, CRANE_REST, CRANE_SHOULDER, FIX_LOOP, INSPECTOR_SPOT, PAD, QA, SCANNER, SWING_FRONT, TRAY, ZONES } from '../site/ink/layout.js';
 import * as sim from '../site/ink/sim.js';
 
 // Runs the simulation until the status line matches `stop`, returning each distinct status in order.
@@ -200,5 +201,22 @@ test('the hand-over line shows only while work travels from one ghost to the nex
   for (const still of ['DISPATCH_PICK', 'PLANNING', 'BUILDING', 'FOLDING', 'REBUILDING', 'INSPECTING', 'QA_FAIL_HOLD', 'QA_PASS_HOLD']) {
     assert.ok(moved.has(still), `the simulation never reaches ${still}`);
     assert.ok(!(still in TALKING), `${still} should show no hand-over line`);
+  }
+});
+
+test('the crane arm never folds while it points straight at the viewer', () => {
+  const S = CRANE_SHOULDER;
+  const stops: Pt[] = [CRANE_REST, ...SWING_FRONT, binSlot(0)];
+  for (let i = 0; i + 1 < stops.length; i++) {
+    const a = stops[i]!;
+    const b = stops[i + 1]!;
+    for (let k = 0; k <= 50; k++) {
+      const t = k / 50;
+      const wrist = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: CRANE_HOVER_Z };
+      const deg = (Math.atan2(wrist.y - S.y, wrist.x - S.x) * 180) / Math.PI;
+      if (Math.abs(deg - 45) >= 12) continue;
+      const { bend } = armPose(wrist, S);
+      assert.ok(bend < 0.5, `folded (bend ${bend.toFixed(2)}) at ${deg.toFixed(0)}°, wrist ${wrist.x.toFixed(2)}, ${wrist.y.toFixed(2)}`);
+    }
   }
 });

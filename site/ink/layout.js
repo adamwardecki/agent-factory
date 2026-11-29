@@ -23,11 +23,15 @@ export const BELT_DROP = { x: 3.0, y: 2.1 };
 export const CLAW_DROP = 9;
 export const GRIP = 1.4; // the claw holds a sheet with its base this far above the bottom of the fingers' drop
 export const CRANE_HOVER_Z = 34;
-// The crane swings round the open floor in front of its base, never over its own shoulder.
+// The crane swings round the open floor in front of its base, never over its own shoulder. Pointing straight at
+// the viewer (45° between +x and +y) the arm is seen edge-on, so it crosses that direction stretched out on an arc
+// of radius ~4.95 (links are 2.5 each), where it reads as one straight bar. tests/ink.test.ts checks this.
 export const SWING_FRONT = [
   { x: 3.7, y: 3.9 },
   { x: 5.45, y: 4.55 },
-  { x: 7.2, y: 3.9 }
+  { x: 7.9, y: 6.4 },
+  { x: 8.92, y: 5.62 },
+  { x: 9.71, y: 4.6 }
 ];
 
 // Position of an issue in the bin. Slot 0 is the bottom back-left; the last visible slot is the next issue out.
