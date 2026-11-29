@@ -58,17 +58,18 @@ function swingCrane(toBin) {
 export const particles = [];
 export const smokePuffs = [];
 
-export function spawnIsoParticles(gx, gy, gz, count, _colors, speedScale = 1, gravity = 0.08, life = 26) {
+// A burst of short strokes from a point on the floor. orange: the share of strokes in orange (0 to 1).
+export function spawnIsoParticles(gx, gy, gz, count, { orange = 0, speed = 1, gravity = 0.08, life = 26 } = {}) {
   const pt = iso(gx, gy, gz);
   for (let i = 0; i < count; i++) {
     const angle = Math.random() * Math.PI * 2;
-    const spd = (0.8 + Math.random() * 2.6) * speedScale;
+    const spd = (0.8 + Math.random() * 2.6) * speed;
     particles.push({
       x: pt.x,
       y: pt.y,
       vx: Math.cos(angle) * spd,
       vy: Math.sin(angle) * spd - 1.2,
-      orange: Math.random() < 0.55,
+      orange: Math.random() < orange,
       len: 3 + Math.random() * 4,
       life: life + Math.floor(Math.random() * 10),
       maxLife: life + 10,
@@ -213,7 +214,6 @@ export function update() {
             p.hasBlueprint = false;
             p.state = 'BELT_TO_PLANNER';
             status(`#${p.currentIssue.id} ROUTER → PLANNER`, 'go');
-            spawnIsoParticles(BELT_DROP.x, BELT_DROP.y, 8, ['#fde047', '#38bdf8'], 0.8, 0.02, 18);
           }
           break;
       }
@@ -237,9 +237,6 @@ export function update() {
     case 'PLANNING': {
       moveAgentIso(plan, PLANNER_SPOT.work.x, PLANNER_SPOT.work.y, 0.038);
       p.timer++;
-      if (p.timer % 16 === 0) {
-        spawnIsoParticles(3.0, 8.4, 10, ['#38bdf8', '#67e8f9', '#ffffff'], 0.6, -0.02, 20);
-      }
       if (p.timer >= 115) {
         plan.working = false;
         p.hasBlueprint = true;
@@ -272,14 +269,8 @@ export function update() {
         p.buildProgress += p.state === 'REBUILDING' ? 0.68 : 0.48;
         if (p.buildProgress < 50) {
           build.tool = 'HAMMER';
-          if (world.tick % 14 === 0) {
-            spawnIsoParticles(8.6, 8.4, 12, ['#fde047', '#f97316', '#ffffff'], 1.0, 0.09, 16);
-          }
         } else {
           build.tool = 'WELDER';
-          if (world.tick % 5 === 0) {
-            spawnIsoParticles(8.6, 8.4, 12, ['#ffffff', '#fef08a', '#38bdf8', '#fb923c'], 1.5, 0.12, 20);
-          }
         }
 
         if (p.buildProgress >= 100) {
@@ -319,9 +310,6 @@ export function update() {
       moveAgentIso(insp, INSPECTOR_SPOT.work.x, INSPECTOR_SPOT.work.y, 0.038);
       p.qaProgress += 0.6;
       insp.scanOffset = Math.sin(world.tick * 0.12) * 5;
-      if (world.tick % 16 === 0) {
-        spawnIsoParticles(QA.x, QA.y, 14, ['#c084fc', '#38bdf8'], 0.5, -0.01, 16);
-      }
 
       if (p.qaProgress >= 100) {
         insp.scanning = false;
@@ -334,14 +322,12 @@ export function update() {
           p.timer = 0;
           p.state = 'QA_FAIL_HOLD';
           status(`#${p.currentIssue.id} CHANGES REQUESTED`, 'bad');
-          spawnIsoParticles(QA.x, QA.y, 16, ['#f43f5e', '#fb7185', '#fde047'], 1.4, 0.08, 26);
         } else {
           p.qaResult = 'PASS';
           insp.statusIcon = 'PASS';
           p.timer = 0;
           p.state = 'QA_PASS_HOLD';
           status(`#${p.currentIssue.id} READY`, 'ok');
-          spawnIsoParticles(QA.x, QA.y, 16, ['#10b981', '#34d399', '#fef08a'], 1.3, 0.05, 26);
         }
       }
       break;
@@ -394,7 +380,6 @@ export function update() {
       p.featurePos.gy += 0.055;
       if (p.featurePos.gy >= GRID - 0.2) {
         world.merged++;
-        spawnIsoParticles(12.8, GRID - 0.8, 16, ['#10b981', '#38bdf8', '#facc15'], 1.4, 0.04, 26);
         p.featureVisible = false;
         p.currentIssue = null;
         insp.statusIcon = null;

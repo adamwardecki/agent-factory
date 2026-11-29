@@ -44,3 +44,12 @@ test('the tooltips are titled with the stage names', () => {
     ['Router', 'Planner', 'The agent job', 'Builder', 'CI + Review', 'Ready']
   );
 });
+
+test('ink ticks spawn the number asked for, and are ink unless orange is asked for', () => {
+  sim.reset();
+  sim.spawnIsoParticles(5, 5, 0, 30);
+  assert.equal(sim.particles.length, 30);
+  assert.ok(sim.particles.every((p) => !p.orange));
+  sim.spawnIsoParticles(5, 5, 0, 10, { orange: 1 });
+  assert.equal(sim.particles.filter((p) => p.orange).length, 10);
+});

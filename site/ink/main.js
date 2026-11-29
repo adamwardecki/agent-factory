@@ -61,7 +61,6 @@ let cached = null; // the camera the static layer was drawn for
 function renderStatic() {
   pen.ctx = staticCtx;
   pen.shadows = settings.shadows;
-  pen.lineScale = lineScaleFor(settings.zoom);
   pen.seed = settings.seed * 7919;
   pen.anchor = { x: 0, y: 0 };
   staticCtx.setTransform(K, 0, 0, K, 0, 0);
@@ -156,7 +155,7 @@ const btnQueue = $('btn-queue');
 const btnBug = $('btn-bug');
 
 function queueIssue() {
-  if (sim.addIssue()) sim.spawnIsoParticles(8.4, 2.1, 20, [], 1.1, 0.05, 22);
+  if (sim.addIssue()) sim.spawnIsoParticles(8.4, 2.1, 20, 8, { speed: 1.1, gravity: 0.05, life: 22 });
 }
 
 function toggleBug() {
@@ -209,7 +208,7 @@ $('btn-copy').addEventListener('click', () => {
   }
   $('copy-text').textContent = 'COPIED ✓';
   $('btn-copy').classList.add('done');
-  sim.spawnIsoParticles(8.5, 8.5, 16, [], 1.8, 0.06, 32);
+  sim.spawnIsoParticles(8.5, 8.5, 16, 16, { speed: 1.8, gravity: 0.06, life: 32 });
   setTimeout(() => {
     $('copy-text').textContent = 'COPY';
     $('btn-copy').classList.remove('done');
