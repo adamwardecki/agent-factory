@@ -17,6 +17,7 @@ import { trayBack, trayFront, trayPile } from './components/tray.js';
 import { archNear, boxHull, contactShadow, iso } from './iso.js';
 import {
   ASSEMBLY_PAD,
+  BELT_TOP,
   BELTS,
   BIN,
   CORNER_CONTROLLER,
@@ -86,23 +87,30 @@ function withSeed(seed, fn) {
 }
 
 // The line from the first belt to the tray, back to front. Each part is drawn from its own pencil seed, so a cached
-// overlay can redraw it stroke for stroke. `belt` marks a belt's frame and surface; its rails are the next part.
-const part = (seed, draw, belt = -1) => ({ seed, draw, belt });
-const beltParts = (i) => [part(70100 + 10 * i, () => beltBase(BELTS[i]), i), part(70101 + 10 * i, () => beltRails(BELTS[i]))];
+// overlay can redraw it stroke for stroke (the scanner seeds itself). `hull` is a box around the part, roomy enough
+// to hold everything it draws; `belt` marks a belt's frame and surface, and its rails are the next part.
+const part = (seed, draw, hull, belt = -1) => ({ seed, draw, hull, belt });
+const around = (r, h) => boxHull(r.x1, r.y1, r.x2, r.y2, 0, h);
+const beltHull = ({ alongY, start, end, center }) =>
+  alongY ? boxHull(center - 0.5, start, center + 0.5, end, 0, BELT_TOP + 1.2) : boxHull(start, center - 0.5, end, center + 0.5, 0, BELT_TOP + 1.2);
+const beltParts = (i) => [
+  part(70100 + 10 * i, () => beltBase(BELTS[i]), beltHull(BELTS[i]), i),
+  part(70101 + 10 * i, () => beltRails(BELTS[i]), beltHull(BELTS[i]))
+];
 // The corner controller and the belt leaving it, which stand in front of the planner.
-const CORNER_BELT = [part(70010, () => cornerController(CORNER_CONTROLLER)), ...beltParts(1)];
+const CORNER_BELT = [part(70010, () => cornerController(CORNER_CONTROLLER), around(CORNER_CONTROLLER, 8)), ...beltParts(1)];
 const LINE = [
   ...beltParts(0),
   ...CORNER_BELT,
-  part(70020, () => assemblyPad(ASSEMBLY_PAD)),
+  part(70020, () => assemblyPad(ASSEMBLY_PAD), around(ASSEMBLY_PAD, 8)),
   ...beltParts(2),
   ...beltParts(3),
   ...beltParts(4),
-  part(70030, () => furnace(FURNACE)),
-  part(70040, () => clipOutside(archNear(SCAN), drawScanner)),
+  part(70030, () => furnace(FURNACE), around(FURNACE, 40)),
+  part(0, () => clipOutside(archNear(SCAN), drawScanner), around(SCAN, 30)),
   ...beltParts(5),
-  part(70050, () => clipInside(archNear(SCAN), drawScanner)),
-  part(70060, () => trayBack(TRAY))
+  part(0, () => clipInside(archNear(SCAN), drawScanner), around(SCAN, 30)),
+  part(70060, () => trayBack(TRAY), around(TRAY, 8))
 ];
 const drawPart = (p) => withSeed(p.seed, p.draw);
 
@@ -126,8 +134,13 @@ export const OVERLAYS = {
 };
 // A belt carrying the work is repainted every frame, over everything drawn after its surface: its own rails, the
 // next belt's end, the scanner arch. These put that back, inside the repainted area only.
+const bounds = (pts) => ({ x1: Math.min(...pts.map((p) => p.x)), y1: Math.min(...pts.map((p) => p.y)), x2: Math.max(...pts.map((p) => p.x)), y2: Math.max(...pts.map((p) => p.y)) });
+const overlaps = (a, b) => a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2;
 BELTS.forEach((b, i) => {
-  const after = LINE.slice(LINE.findIndex((p) => p.belt === i) + 1);
+  // Only the later parts that reach the belt's top on screen. The camera only scales and moves, so that holds at
+  // every zoom.
+  const top = bounds(beltClip(b));
+  const after = LINE.slice(LINE.findIndex((p) => p.belt === i) + 1).filter((p) => overlaps(bounds(p.hull), top));
   OVERLAYS[`belt-${i}`] = { hull: () => beltClip(b), draw: () => clipTo(beltClip(b), () => after.forEach(drawPart)) };
 });
 
