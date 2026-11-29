@@ -96,6 +96,13 @@ export function scanner(s) {
   dot(side(depth / 2, 17.4), 1.2, PAPER, 0.5);
 }
 
+// The status light on the housing's side, orange while a bug is armed for the next review. Drawn every frame.
+export function armedLight(s, on) {
+  if (!on) return;
+  const side = faceX(x2Of(s), s.y2);
+  dot(side((s.y2 - s.y1) / 2, 17.4), 1.6, orange(), 0.6);
+}
+
 // The scan head under the beam, drawn every frame, and its light, which shows and pulses only while a PR is inspected.
 export function scanBeam(s, inspecting, tick) {
   const cx = s.x;

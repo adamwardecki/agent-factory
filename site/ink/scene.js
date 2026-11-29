@@ -11,7 +11,7 @@ import { ghost } from './components/ghost.js';
 import { crate, feature, folding } from './components/items.js';
 import { drawRack } from './components/rack.js';
 import { floor, grate, insetTile, pipe, planningBoard, plate, stripLight, walls } from './components/room.js';
-import { scanBeam, scanner, scannerArch } from './components/scanner.js';
+import { armedLight, scanBeam, scanner, scannerArch } from './components/scanner.js';
 import { terminal } from './components/terminal.js';
 import { trayBack, trayFront, trayPile } from './components/tray.js';
 import { archNear, boxHull, contactShadow, iso } from './iso.js';
@@ -205,6 +205,8 @@ export function drawLive(sim, opts) {
     binFront(BIN);
     arm();
   }
+
+  armedLight(SCANNER, world.bugArmed);
 
   // Agents and the things on the belts, sorted by depth (gx + gy).
   // The planner stands behind the corner belt: put the belt back over its feet straight after drawing it. Anything

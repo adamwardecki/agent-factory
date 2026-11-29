@@ -3,8 +3,9 @@
 
 import { hoverZone } from './components/effects.js';
 import { paperSheet, sheetFrame } from './components/room.js';
-import { screenToIso } from './iso.js';
-import { ZONES } from './layout.js';
+import { scannerArch } from './components/scanner.js';
+import { boxHull, screenToIso } from './iso.js';
+import { BIN, SCANNER, ZONES } from './layout.js';
 import { pen } from './pencil.js';
 import { drawFloor, drawLive, drawLiveFloor, drawObjects, OVERLAYS } from './scene.js';
 import * as sim from './sim.js';
@@ -175,6 +176,37 @@ function toggleBug() {
   btnBug.setAttribute('aria-pressed', String(sim.world.bugArmed));
 }
 
+// The bin and the scanner are buttons: their screen outlines, the zone each explains, and what a click does.
+const SCAN_ARCH = scannerArch(SCANNER);
+const CONTROLS = [
+  {
+    hull: boxHull(BIN.x1, BIN.y1, BIN.x2, BIN.y2, 0, BIN.h),
+    zone: 'intake',
+    action: () => 'Click to queue an issue.',
+    run: queueIssue
+  },
+  {
+    hull: boxHull(SCAN_ARCH.x1, SCAN_ARCH.y1, SCAN_ARCH.x2, SCAN_ARCH.y2, 0, SCAN_ARCH.h),
+    zone: 'qa',
+    action: () =>
+      sim.world.bugArmed
+        ? 'Bug armed: the reviewer will request changes on the next PR. Click to disarm.'
+        : 'Click to make the reviewer request changes on the next PR.',
+    run: toggleBug
+  }
+];
+
+function insidePoly(p, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i];
+    const b = poly[j];
+    if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+const controlAt = (w) => CONTROLS.find((c) => insidePoly(w, c.hull)) || null;
+
 btnQueue.addEventListener('click', queueIssue);
 btnBug.addEventListener('click', toggleBug);
 
@@ -279,6 +311,26 @@ window.addEventListener('mouseup', () => {
   invalidate();
 });
 
+function showTooltip(control) {
+  if (!hoveredZone) {
+    tooltip.classList.add('hidden');
+    return;
+  }
+  tooltip.classList.remove('hidden');
+  $('tt-title').textContent = hoveredZone.title;
+  $('tt-badge').textContent = hoveredZone.badge;
+  $('tt-desc').textContent = hoveredZone.desc;
+  $('tt-action').textContent = control ? control.action() : '';
+}
+
+canvas.addEventListener('click', (e) => {
+  const p = canvasPoint(e);
+  const control = controlAt(toWorld(p.x, p.y));
+  if (!control) return;
+  control.run();
+  showTooltip(control);
+});
+
 canvas.addEventListener('mousemove', (e) => {
   const p = canvasPoint(e);
   if (drag) {
@@ -289,18 +341,13 @@ canvas.addEventListener('mousemove', (e) => {
     return;
   }
   const w = toWorld(p.x, p.y);
+  const control = controlAt(w);
   const g = screenToIso(w.x, w.y);
-  hoveredZone = ZONES.find((z) => g.gx >= z.gx1 && g.gx <= z.gx2 && g.gy >= z.gy1 && g.gy <= z.gy2) || null;
-  if (hoveredZone) {
-    tooltip.classList.remove('hidden');
-    $('tt-title').textContent = hoveredZone.title;
-    $('tt-badge').textContent = hoveredZone.badge;
-    $('tt-desc').textContent = hoveredZone.desc;
-    canvas.style.cursor = settings.zoom > 1 ? 'grab' : 'help';
-  } else {
-    tooltip.classList.add('hidden');
-    canvas.style.cursor = settings.zoom > 1 ? 'grab' : 'default';
-  }
+  hoveredZone = control
+    ? ZONES.find((z) => z.id === control.zone)
+    : ZONES.find((z) => g.gx >= z.gx1 && g.gx <= z.gx2 && g.gy >= z.gy1 && g.gy <= z.gy2) || null;
+  showTooltip(control);
+  canvas.style.cursor = control ? 'pointer' : settings.zoom > 1 ? 'grab' : hoveredZone ? 'help' : 'default';
 });
 
 canvas.addEventListener('mouseleave', () => {

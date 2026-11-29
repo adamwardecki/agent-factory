@@ -108,8 +108,8 @@ export const ZONES = [
     id: 'intake',
     gx1: 1,
     gy1: 1,
-    gx2: 5,
-    gy2: 6,
+    gx2: 10,
+    gy2: 5,
     title: 'Router',
     badge: 'factory-router.yml',
     desc: 'A maintainer labels an issue agent:queued. The router checks who queued it and starts the next stage, one issue at a time. /stop and /retry are comments on the issue.'
