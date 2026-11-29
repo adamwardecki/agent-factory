@@ -21,6 +21,7 @@ export const CRANE_SHOULDER = { x: 5.425, y: 2.125, z: 27 };
 export const CRANE_REST = { x: 3.6, y: 2.1, z: 34 };
 export const BELT_DROP = { x: 3.0, y: 2.1 };
 export const CLAW_DROP = 9;
+export const GRIP = 1.4; // the claw holds a sheet with its base this far above the bottom of the fingers' drop
 export const CRANE_HOVER_Z = 34;
 // The crane swings round the open floor in front of its base, never over its own shoulder.
 export const SWING_FRONT = [
@@ -34,7 +35,7 @@ export function binSlot(i) {
   const col = i % 2;
   const row = Math.floor(i / 2) % 3;
   const layer = Math.floor(i / 6);
-  return { x: 7.95 + col * 0.94, y: 1.66 + row * 0.44, z: 4 + layer * 3 };
+  return { x: 7.95 + col * 0.94, y: 1.66 + row * 0.44, z: 3.2 + layer * 0.9 };
 }
 
 // Conveyor runs. alongY: the belt runs along y at x = center (otherwise along x at y = center). dir: travel direction.

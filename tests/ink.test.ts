@@ -131,3 +131,17 @@ test('a ready PR rides to the end of the last belt and drops into the tray, neve
   const last = BELTS[5]!;
   assert.ok(last.end > TRAY.y1 - 0.3 && last.end < trayMiddle, 'the last belt ends at the tray');
 });
+
+test('the issue stays a sheet while it is built, then folds into the PR box', (t) => {
+  t.mock.method(Math, 'random', () => 0.5);
+  sim.reset();
+  const states = new Set<string>();
+  for (let i = 0; i < 40_000 && sim.pipeline.state !== 'MOVE_TO_QA'; i++) {
+    sim.update();
+    const p = sim.pipeline;
+    states.add(p.state);
+    if (p.state === 'BUILDING') assert.ok(p.crateVisible && !p.featureVisible, 'a sheet, not a box, while building');
+  }
+  assert.ok(states.has('FOLDING'), 'never folded');
+  assert.ok(sim.pipeline.featureVisible && !sim.pipeline.crateVisible, 'a box, not a sheet, after folding');
+});

@@ -3,7 +3,7 @@
 
 import { CHIMNEY } from './components/furnace.js';
 import { iso } from './iso.js';
-import { BELT_DROP, BELTS, BIN, BUILDER_SPOT, binSlot, CLAW_DROP, CRANE_HOVER_Z, CRANE_REST, FIX_LOOP, FURNACE, INSPECTOR_SPOT, PAD, PLANNER_SPOT, QA, SWING_FRONT, TRAY } from './layout.js';
+import { BELT_DROP, BELTS, BIN, BUILDER_SPOT, binSlot, CLAW_DROP, CRANE_HOVER_Z, CRANE_REST, FIX_LOOP, FURNACE, GRIP, INSPECTOR_SPOT, PAD, PLANNER_SPOT, QA, SWING_FRONT, TRAY } from './layout.js';
 
 const initialWorld = () => ({ tick: 0, nextIssue: 107, merged: 0, bugArmed: false });
 export const world = initialWorld();
@@ -93,6 +93,7 @@ const initialPipeline = () => ({
   cratePos: { gx: 3.0, gy: 3.2, gz: 3 },
   crateVisible: false,
   featurePos: { gx: PAD.x, gy: PAD.y, gz: 4 },
+  foldT: 0,
   featureVisible: false,
   fixLeg: 0,
   dropFrom: null
@@ -194,7 +195,7 @@ export function update() {
           if (moveCrane(top.x, top.y, CRANE_HOVER_Z)) crane.stage = 'GRAB_LOWER';
           break;
         case 'GRAB_LOWER':
-          if (moveCrane(top.x, top.y, top.z + 3 + CLAW_DROP)) {
+          if (moveCrane(top.x, top.y, top.z + GRIP + CLAW_DROP)) {
             crane.carrying = backlog.shift();
             p.currentIssue = crane.carrying;
             crane.stage = 'GRAB_LIFT';
@@ -211,7 +212,7 @@ export function update() {
           if (moveCrane(BELT_DROP.x, BELT_DROP.y, CRANE_HOVER_Z)) crane.stage = 'DROP_LOWER';
           break;
         case 'DROP_LOWER':
-          if (moveCrane(BELT_DROP.x, BELT_DROP.y, 3 + 3 + CLAW_DROP)) {
+          if (moveCrane(BELT_DROP.x, BELT_DROP.y, 3 + GRIP + CLAW_DROP)) {
             crane.carrying = null;
             crane.stage = 'TO_BIN';
             p.cratePos = { gx: BELT_DROP.x, gy: BELT_DROP.y, gz: 3 };
@@ -256,10 +257,7 @@ export function update() {
       if (p.cratePos.gx < PAD.x) {
         p.cratePos.gx = Math.min(PAD.x, p.cratePos.gx + 0.045);
       } else {
-        p.crateVisible = false;
-        p.hasBlueprint = false;
-        p.featureVisible = true;
-        p.featurePos = { gx: PAD.x, gy: PAD.y, gz: 4 };
+        p.cratePos = { gx: PAD.x, gy: PAD.y, gz: 4 };
         p.buildProgress = 0;
         p.isRevertCycle = false;
         p.state = 'BUILDING';
@@ -281,10 +279,31 @@ export function update() {
         if (p.buildProgress >= 100) {
           p.buildProgress = 100;
           build.tool = 'NONE';
-          p.state = 'MOVE_TO_QA';
-          status(`#${p.currentIssue.id} BUILDER → CI + REVIEW`, 'go');
+          if (p.state === 'REBUILDING') {
+            p.state = 'MOVE_TO_QA';
+            status(`#${p.currentIssue.id} BUILDER → CI + REVIEW`, 'go');
+          } else {
+            p.timer = 0;
+            p.foldT = 0;
+            p.state = 'FOLDING';
+          }
         }
       }
+      break;
+    }
+
+    case 'FOLDING': {
+      // The sheet folds up into the PR box, with a burst of ink ticks when it closes.
+      p.timer++;
+      p.foldT = Math.min(1, p.timer / 24);
+      if (p.foldT < 1) break;
+      p.crateVisible = false;
+      p.hasBlueprint = false;
+      p.featureVisible = true;
+      p.featurePos = { gx: PAD.x, gy: PAD.y, gz: 4 };
+      spawnIsoParticles(PAD.x, PAD.y, 10, 18, { speed: 1.2, gravity: 0.06, life: 22 });
+      p.state = 'MOVE_TO_QA';
+      status(`#${p.currentIssue.id} BUILDER → CI + REVIEW`, 'go');
       break;
     }
 

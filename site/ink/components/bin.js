@@ -4,7 +4,7 @@
 import { block, contactShadow, faceRect, faceX, faceY, fu, iso } from '../iso.js';
 import { binSlot } from '../layout.js';
 import { curve, dot, fill, line, orange, PAPER, tone } from '../pencil.js';
-import { cartridge } from './items.js';
+import { issueSheet } from './items.js';
 
 const WALL = 0.12;
 
@@ -21,7 +21,7 @@ export function binContents(b, backlog) {
   const visible = Math.min(backlog.length, b.cap);
   for (let slot = 0; slot < visible; slot++) {
     const at = binSlot(slot);
-    cartridge(at.x, at.y, at.z);
+    issueSheet(at.x, at.y, at.z);
   }
 }
 

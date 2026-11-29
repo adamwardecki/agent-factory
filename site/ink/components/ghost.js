@@ -55,14 +55,11 @@ export function ghost(kind, a, ctx2) {
     (kind === 'builder' && a.tool !== 'NONE') ||
     (kind === 'inspector' && a.scanning) ||
     (kind === 'dispatcher' && pipeline.state === 'DISPATCH_PICK' && craneBusy);
-  // The builder and the inspector turn to face the pull request they're working on.
+  // Ghosts at work turn to face the thing they're working on.
   let f = a.facing || 1;
-  if ((kind === 'builder' || kind === 'inspector') && busy && pipeline.featureVisible) {
-    const w = iso(pipeline.featurePos.gx, pipeline.featurePos.gy, 0);
-    f = w.x < p.x ? -1 : 1;
-  }
-  if (kind === 'planner' && busy && pipeline.crateVisible) {
-    const w = iso(pipeline.cratePos.gx, pipeline.cratePos.gy, 0);
+  const work = pipeline.featureVisible ? pipeline.featurePos : pipeline.crateVisible ? pipeline.cratePos : null;
+  if (busy && work && kind !== 'dispatcher') {
+    const w = iso(work.gx, work.gy, 0);
     f = w.x < p.x ? -1 : 1;
   }
   // A slow float all the time; a small step only while actually walking.

@@ -8,7 +8,7 @@ import { desk } from './components/desk.js';
 import { chatter, smoke, sparks } from './components/effects.js';
 import { furnace } from './components/furnace.js';
 import { ghost } from './components/ghost.js';
-import { crate, feature } from './components/items.js';
+import { crate, feature, folding } from './components/items.js';
 import { drawRack } from './components/rack.js';
 import { floor, grate, insetTile, pipe, planningBoard, plate, stripLight, walls } from './components/room.js';
 import { scanBeam, scanner, scannerArch } from './components/scanner.js';
@@ -163,7 +163,7 @@ export function drawLive(sim, opts) {
   if (pipeline.crateVisible && pipeline.currentIssue) {
     const c = pipeline.cratePos;
     const onCornerBelt = c.gy > BELTS[1].center - 0.6;
-    entities.push({ depth: c.gx + c.gy + 0.05 + (onCornerBelt ? 2 : 0), draw: () => moving(iso(c.gx, c.gy), 20, () => crate(pipeline)) });
+    entities.push({ depth: c.gx + c.gy + 0.05 + (onCornerBelt ? 2 : 0), draw: () => moving(iso(c.gx, c.gy), 20, () => (pipeline.state === 'FOLDING' ? folding(pipeline) : crate(pipeline))) });
   }
   // The pile sorts with everything else, so a PR waiting at the end of the belt is drawn behind it. A PR hopping in
   // is always drawn over it.

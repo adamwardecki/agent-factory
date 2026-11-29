@@ -27,9 +27,9 @@ import {
   tube,
   v3
 } from '../iso.js';
-import { CLAW_DROP } from '../layout.js';
+import { CLAW_DROP, GRIP } from '../layout.js';
 import { curve, fill, line, PAPER, softShadow, tone } from '../pencil.js';
-import { cartridge } from './items.js';
+import { issueSheet } from './items.js';
 
 const LINK = 2.5; // each link's length, in grid units
 
@@ -128,8 +128,7 @@ function linkBar(a, b, width, axis, thick) {
 // part is attached to the one above it. The fingers close on an issue or open when empty.
 function gripper(wrist, carrying) {
   const z = wrist.z;
-  const open = carrying ? 0 : 0.08;
-  const spread = 0.44 + open; // finger centre from the wrist, along x; an issue is 0.76 long
+  const spread = carrying ? 0.38 : 0.46; // finger centre from the wrist; a sheet is 0.68 long, so closed tips reach under it
   const barTop = z - 4.2;
   const barBottom = barTop - 1.6;
   const bottom = z - CLAW_DROP - 1.6;
@@ -144,7 +143,7 @@ function gripper(wrist, carrying) {
     disc(v3(fx, wrist.y + 0.09, (barBottom + 0.8) / HZ), v3(0, 1, 0), 0.045, 0.03, { rings: [] });
   };
   finger(wrist.x - spread);
-  if (carrying) cartridge(wrist.x, wrist.y, z - CLAW_DROP - 3, { accent: true });
+  if (carrying) issueSheet(wrist.x, wrist.y, z - CLAW_DROP - GRIP);
   finger(wrist.x + spread);
 }
 
