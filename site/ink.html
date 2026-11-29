@@ -129,7 +129,7 @@
     }
     .btn:hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--ink); }
     .btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ink); }
-    .btn.armed { background: var(--orange); color: #fff; }
+    .btn[aria-pressed="true"] { background: var(--orange); color: #fff; }
     .btn.primary { background: var(--orange); color: #fff; }
     .btn.primary.done { background: var(--ink); }
 
@@ -174,7 +174,7 @@
     #tt-desc { margin: 0; font-size: 12px; line-height: 1.5; }
 
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-    .sr-only:focus { position: fixed; z-index: 40; left: 16px; bottom: 16px; width: auto; height: auto; overflow: visible; clip: auto; }
+    button.sr-only:focus { position: fixed; z-index: 40; left: 16px; bottom: 16px; width: auto; height: auto; overflow: visible; clip: auto; }
 
     #debug-panel {
       position: fixed; left: 16px; bottom: 54px; z-index: 40; width: 250px; padding: 12px 14px;
@@ -254,7 +254,7 @@
     </div>
   </footer>
 
-  <textarea id="clipboard-helper" class="sr-only"></textarea>
+  <textarea id="clipboard-helper" class="sr-only" tabindex="-1" aria-hidden="true"></textarea>
 
   <button type="button" id="btn-queue" class="sr-only btn">Queue an issue</button>
   <button type="button" id="btn-bug" class="sr-only btn" aria-pressed="false">Arm a bug for the next review</button>

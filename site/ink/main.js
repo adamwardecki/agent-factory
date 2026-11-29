@@ -236,9 +236,14 @@ function resize() {
   }
   canvas.style.width = `${Math.floor(w)}px`;
   canvas.style.height = `${Math.floor(h)}px`;
-  tooltip.style.top = `${document.querySelector('.brand').getBoundingClientRect().bottom + 12}px`;
+  const brandBottom = document.querySelector('.brand').getBoundingClientRect().bottom;
+  const controlsBottom = document.querySelector('.controls').getBoundingClientRect().bottom;
+  tooltip.style.top = `${Math.max(brandBottom, controlsBottom) + 12}px`;
 }
 window.addEventListener('resize', resize);
+// The header and footer change height when the web fonts load or their contents wrap.
+new ResizeObserver(resize).observe(header);
+new ResizeObserver(resize).observe(footer);
 resize();
 
 function canvasPoint(e) {
