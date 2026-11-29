@@ -48,8 +48,8 @@ export function sheetFrame(W, H, inset = 16) {
     [x1, my]
   ]) {
     curve(ellipse(flat, x, y, 6, 6, 20), 0.8, 0.7, true);
-    line(flat(x - 11, y), flat(x + 11, y), 0.7, 0.7, { single: true });
-    line(flat(x, y - 11), flat(x, y + 11), 0.7, 0.7, { single: true });
+    line(flat(x - 7, y), flat(x + 7, y), 0.7, 0.7, { single: true });
+    line(flat(x, y - 7), flat(x, y + 7), 0.7, 0.7, { single: true });
   }
 }
 
