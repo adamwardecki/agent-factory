@@ -149,40 +149,31 @@ function loop() {
 const $ = (id) => document.getElementById(id);
 const statusEl = $('pipeline-status');
 const statusDot = $('status-indicator');
+const btnQueue = $('btn-queue');
 const btnBug = $('btn-bug');
-const btnBugLabel = $('btn-bug-label');
-const btnSpeed = $('btn-speed');
-let speed = 1;
+
+function queueIssue() {
+  if (sim.addIssue()) sim.spawnIsoParticles(8.4, 2.1, 20, [], 1.1, 0.05, 22);
+}
+
+function toggleBug() {
+  sim.world.bugArmed = !sim.world.bugArmed;
+  btnBug.setAttribute('aria-pressed', String(sim.world.bugArmed));
+}
+
+btnQueue.addEventListener('click', queueIssue);
+btnBug.addEventListener('click', toggleBug);
 
 sim.setHooks({
   status: (text, kind) => {
     statusEl.textContent = text;
     statusDot.className = `status-dot dot-${kind}`;
   },
-  bugConsumed: () => {
-    btnBugLabel.textContent = 'INJECT BUG';
-    btnBug.classList.remove('armed');
-  }
+  bugConsumed: () => btnBug.setAttribute('aria-pressed', 'false')
 });
 
-$('btn-spawn').addEventListener('click', () => {
-  if (sim.addIssue()) sim.spawnIsoParticles(8.4, 2.1, 20, [], 1.1, 0.05, 22);
-});
-
-btnBug.addEventListener('click', () => {
-  sim.world.bugArmed = !sim.world.bugArmed;
-  btnBugLabel.textContent = sim.world.bugArmed ? 'BUG ARMED!' : 'INJECT BUG';
-  btnBug.classList.toggle('armed', sim.world.bugArmed);
-});
-
-// Speed runs the simulation twice per frame.
-btnSpeed.addEventListener('click', () => {
-  speed = speed === 1 ? 2 : 1;
-  btnSpeed.textContent = `${speed}X`;
-  btnSpeed.classList.toggle('armed', speed === 2);
-});
 function step() {
-  for (let i = 0; i < speed; i++) sim.update();
+  sim.update();
 }
 
 const COMMANDS = {
@@ -225,16 +216,27 @@ $('btn-copy').addEventListener('click', () => {
 // ---------------------------------------------------------------------------
 // Canvas size, hover tooltips, and drag to pan
 // ---------------------------------------------------------------------------
+const tooltip = $('hover-tooltip');
+const header = document.querySelector('header');
+const footer = document.querySelector('footer');
+const wrapper = $('canvas-wrapper');
+
+// The canvas fills the space between the header and the footer, so neither ever covers the floor.
 function resize() {
-  const aspect = W / H;
+  const top = header.offsetHeight;
+  const bottom = footer.offsetHeight;
+  wrapper.style.top = `${top}px`;
+  wrapper.style.bottom = `${bottom}px`;
+  const availH = Math.max(120, window.innerHeight - top - bottom);
   let w = window.innerWidth;
-  let h = w / aspect;
-  if (h > window.innerHeight) {
-    h = window.innerHeight;
-    w = h * aspect;
+  let h = w / (W / H);
+  if (h > availH) {
+    h = availH;
+    w = h * (W / H);
   }
   canvas.style.width = `${Math.floor(w)}px`;
   canvas.style.height = `${Math.floor(h)}px`;
+  tooltip.style.top = `${document.querySelector('.brand').getBoundingClientRect().bottom + 12}px`;
 }
 window.addEventListener('resize', resize);
 resize();
@@ -244,7 +246,6 @@ function canvasPoint(e) {
   return { x: (e.clientX - r.left) * (W / r.width), y: (e.clientY - r.top) * (H / r.height) };
 }
 
-const tooltip = $('hover-tooltip');
 let drag = null;
 
 canvas.addEventListener('mousedown', (e) => {
@@ -276,8 +277,6 @@ canvas.addEventListener('mousemove', (e) => {
     $('tt-title').textContent = hoveredZone.title;
     $('tt-badge').textContent = hoveredZone.badge;
     $('tt-desc').textContent = hoveredZone.desc;
-    tooltip.style.left = `${Math.min(window.innerWidth - 340, Math.max(16, e.clientX + 14))}px`;
-    tooltip.style.top = `${Math.min(window.innerHeight - 160, Math.max(70, e.clientY + 14))}px`;
     canvas.style.cursor = settings.zoom > 1 ? 'grab' : 'help';
   } else {
     tooltip.classList.add('hidden');
@@ -291,13 +290,12 @@ canvas.addEventListener('mouseleave', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Debug panel: open with the "debug" button, the D key, or ?debug in the URL
+// Debug panel: open with the D key or ?debug in the URL
 // ---------------------------------------------------------------------------
 const panel = $('debug-panel');
 const toggleDebug = (open = panel.hidden) => {
   panel.hidden = !open;
 };
-$('debug-toggle').addEventListener('click', () => toggleDebug());
 window.addEventListener('keydown', (e) => {
   if (e.key === 'd' && !e.metaKey && !e.ctrlKey && !(e.target instanceof HTMLInputElement)) toggleDebug();
 });
