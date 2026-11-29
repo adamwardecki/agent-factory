@@ -148,7 +148,9 @@
     }
     @media (min-width: 640px) { .legend { display: flex; } }
     .legend code { color: var(--ink); }
-    .legend .ghost { display: inline-block; width: 10px; height: 11px; background: var(--ink); border-radius: 5px 5px 2px 2px; vertical-align: -1px; margin-right: 4px; }
+    .legend svg { width: 24px; height: 14px; vertical-align: -3px; margin-right: 4px; }
+    .legend .g { fill: var(--ink); }
+    .legend .p { fill: var(--paper-light); stroke: var(--ink); stroke-width: 1.2; stroke-linejoin: round; }
 
     .install { display: flex; align-items: center; gap: 12px; padding: 7px 8px; max-width: 100%; }
     .tabs { display: flex; padding: 2px; border: 1.5px solid var(--ink); border-radius: 8px; flex: none; }
@@ -230,10 +232,10 @@
 
   <footer>
     <div class="legend">
-      <span><i class="ghost"></i>Router</span><span>→</span>
-      <span><i class="ghost"></i>Planner</span><span>→</span>
-      <span><i class="ghost"></i>Builder</span><span>→</span>
-      <span><i class="ghost"></i>CI + Review</span>
+      <span><svg viewBox="0 0 28 16" aria-hidden="true"><path class="g" d="M2 15V7a5 5 0 0110 0v8l-1.7-1.4L8.6 15 7 13.6 5.4 15 3.7 13.6z"/><path class="p" d="M14 9l3-3h9v6h-9z"/></svg>Router</span><span>→</span>
+      <span><svg viewBox="0 0 28 16" aria-hidden="true"><path class="g" d="M2 15V7a5 5 0 0110 0v8l-1.7-1.4L8.6 15 7 13.6 5.4 15 3.7 13.6z"/><rect class="p" x="14" y="6.5" width="12" height="5" rx="2.5"/></svg>Planner</span><span>→</span>
+      <span><svg viewBox="0 0 28 16" aria-hidden="true"><path class="g" d="M2 15V7a5 5 0 0110 0v8l-1.7-1.4L8.6 15 7 13.6 5.4 15 3.7 13.6z"/><path class="p" d="M16 14l6-7"/><rect class="p" x="19" y="2" width="8" height="4" rx="1" transform="rotate(40 23 4)"/></svg>Builder</span><span>→</span>
+      <span><svg viewBox="0 0 28 16" aria-hidden="true"><path class="g" d="M2 15V7a5 5 0 0110 0v8l-1.7-1.4L8.6 15 7 13.6 5.4 15 3.7 13.6z"/><path class="p" d="M18 10l-3 4"/><circle class="p" cx="21" cy="7" r="4"/></svg>CI + Review</span>
       <span style="opacity:.4">|</span>
       <span>Hover the floor for <code>.github/workflows</code></span>
     </div>

@@ -1,7 +1,7 @@
 // The agents: ink ghosts with paper eyes that look where they walk, each holding the tool of its stage.
 
 import { iso } from '../iso.js';
-import { curve, dot, fill, INK, line, ORANGE, orange, PAPER, pen, rgba, roundRect, softShadow, streaks, tone } from '../pencil.js';
+import { curve, dot, fill, INK, line, lines, ORANGE, orange, PAPER, pen, rgba, roundRect, softShadow, streaks, tone } from '../pencil.js';
 
 // The ghosts are drawn at three quarters of their original size; the props they hold are not scaled.
 const S = 0.75;
@@ -28,18 +28,6 @@ function silhouette(cx, base, top) {
     }
   }
   return pts;
-}
-
-function tablet(x, y, tilt, lit) {
-  const c = Math.cos(tilt);
-  const s = Math.sin(tilt);
-  const pt = (u, v) => ({ x: x + u * c - v * s, y: y + u * s + v * c });
-  const pts = roundRect(pt, -12, -8.5, 12, 8.5, 1.5, 1.5, 3);
-  fill(pts, PAPER);
-  curve(pts, 1.4, 0.95, true);
-  line(pt(-8, -3), pt(6, -3), 0.9, 0.75, { single: true });
-  line(pt(-8, 1.5), pt(2, 1.5), 0.9, 0.75, { single: true });
-  if (lit) dot(pt(7.5, 4), 2, orange(), 0);
 }
 
 // Little motion strokes beside the head while the ghost is busy.
@@ -103,8 +91,8 @@ export function ghost(kind, a, ctx2) {
   if (busy) busyTicks(p.x, top, f);
 
   const hand = { x: p.x + f * 22 * S, y: base - 22 * S + bob };
-  if (kind === 'dispatcher') tablet(hand.x + f * 4, hand.y, f * 0.18, true);
-  if (kind === 'planner') tablet(hand.x + f * 4, hand.y - 2, f * -0.12, a.working);
+  if (kind === 'dispatcher') labelTag(hand, f, busy);
+  if (kind === 'planner') blueprint(hand, f, a.working);
   if (kind === 'builder') tool(a, hand, f, tick);
   if (kind === 'inspector') magnifier(a, hand, f, p, top);
 }
@@ -123,10 +111,44 @@ function solid(pts, shadeAngle = Math.PI / 2, shade = 0.18) {
   curve(pts, 1.2, 0.95, true);
 }
 
-function hammer(hand, f, tick) {
+// The router's label tag on a short string. Held up toward the crane while it lifts an issue.
+function labelTag(hand, f, raised) {
+  const at = part({ x: hand.x, y: hand.y - (raised ? 12 : 0) }, raised ? -0.6 : 0.35, f);
+  line(at(-2, 0), at(5, 0), 0.9, 0.9, { single: true });
+  const tag = [at(5, 0), at(9, -5), at(22, -5), at(22, 5), at(9, 5)];
+  solid(tag, 0, 0.1);
+  dot(at(9.5, 0), 1.3, PAPER, 0.8);
+  line(at(12, -1.5), at(19, -1.5), 0.7, 0.75, { single: true });
+  line(at(12, 1.5), at(16, 1.5), 0.7, 0.75, { single: true });
+}
+
+// The planner's blueprint: a roll under its arm, unrolled into a gridded sheet while it plans.
+function blueprint(hand, f, open) {
+  if (!open) {
+    const at = part(hand, -0.35, f);
+    solid(roundRect(at, -2, -3.2, 24, 3.2, 3.2, 3.2, 3), -0.35, 0.16);
+    const end = Array.from({ length: 12 }, (_, n) => {
+      const t = (n / 12) * Math.PI * 2;
+      return at(24 + Math.cos(t) * 1.4, Math.sin(t) * 3.2);
+    });
+    curve(end, 0.8, 0.9, true);
+    line(at(10, -3.2), at(10, 3.2), 0.7, 0.7, { single: true });
+    return;
+  }
+  const at = part({ x: hand.x + f * 12, y: hand.y - 2 }, -0.1, f);
+  const sheet = roundRect(at, -12, -9, 14, 9, 1, 1, 2);
+  fill(sheet, PAPER);
+  for (let u = -8; u <= 10; u += 4) line(at(u, -8), at(u, 8), 0.4, 0.45, { single: true });
+  for (let v = -5; v <= 5; v += 4) line(at(-11, v), at(13, v), 0.4, 0.45, { single: true });
+  lines([at(-7, 3), at(-2, -4), at(5, -4), at(9, 3)], 1, 0.9);
+  curve(sheet, 1.3, 0.95, true);
+  solid(roundRect(at, 12, -9.5, 16, 9.5, 2, 2, 3), Math.PI / 2, 0.18);
+}
+
+function hammer(hand, f, tick, swinging = true) {
   // Held near the end of the handle; swings down toward the work and back, a stroke every second or so.
-  const k = Math.sin(tick * 0.2);
-  const angle = -1.25 + (k > 0 ? k * 1.1 : k * 0.35); // radians from horizontal, pointing up and forward
+  const k = swinging ? Math.sin(tick * 0.2) : 0;
+  const angle = swinging ? -1.25 + (k > 0 ? k * 1.1 : k * 0.35) : 1.1; // carried pointing down when idle
   const at = part(hand, angle, f);
   const handle = roundRect(at, -3, -2, 26, 2, 2, 2, 3);
   solid(handle, angle, 0.14);
@@ -178,8 +200,8 @@ function torch(hand, f, tick) {
 }
 
 function tool(a, hand, f, tick) {
-  if (a.tool === 'HAMMER') hammer(hand, f, tick);
-  else if (a.tool === 'WELDER') torch(hand, f, tick);
+  if (a.tool === 'WELDER') torch(hand, f, tick);
+  else hammer(hand, f, tick, a.tool === 'HAMMER');
 }
 
 function magnifier(a, hand, f, p, top) {
