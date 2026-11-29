@@ -67,17 +67,22 @@ git commit -m "Add the hand-inked version of the landing page
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
 
-- [ ] **Step 2: Let tests import the page's JS modules**
+- [ ] **Step 2: Check the gate passes before any change**
+
+Run: `npm test && npm run typecheck && npm run lint`
+Expected: all pass. (`.superpowers/` is in `.gitignore`, so Biome skips the brainstorming files.)
+
+- [ ] **Step 3: Let tests import the page's JS modules**
 
 In `tsconfig.json`, add `"allowJs": true` to `compilerOptions` (after `"skipLibCheck": true`). `checkJs` stays off,
 so the page's JS is not type-checked; imports from it get inferred types.
 
-- [ ] **Step 3: Check the type check still passes**
+- [ ] **Step 4: Check the type check still passes**
 
 Run: `npm run typecheck`
 Expected: exit 0, no output.
 
-- [ ] **Step 4: Write the screenshot script**
+- [ ] **Step 5: Write the screenshot script**
 
 Create `.context/review/check.mjs` (Playwright is already installed in `.context/review/node_modules`):
 
@@ -129,12 +134,12 @@ await browser.close();
 
 Until Task 3 adds `#btn-bug` as a hidden button, `--bug` clicks the existing INJECT BUG button, which has the same id.
 
-- [ ] **Step 5: Take the baseline screenshots**
+- [ ] **Step 6: Take the baseline screenshots**
 
 Run: `cd .context/review && node check.mjs t1 1440 900 --bug`
 Expected: a list of statuses ending in `#105 ...`, and several header left edges (the jump this plan fixes).
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 7: Commit**
 
 ```bash
 git add tsconfig.json
@@ -793,7 +798,8 @@ node check.mjs t3-1440 1440 900 --hover=520,560
 ```
 
 Expected:
-- `header left edges:` prints exactly one number for every run;
+- `header left edges:` prints exactly one number for every run (a second number from the very first sample only is
+  the web font swapping in, not the bug);
 - the statuses include `#104 CHANGES REQUESTED` and `#104 FIXING` in the `--bug` run (the hidden button works);
 - in every screenshot, the bottom corner of the floor slab is above the legend, and nothing overlaps the floor;
 - the hover screenshot shows the tooltip under the brand panel, not over the floor;
@@ -1025,7 +1031,10 @@ test('a PR sent back for changes rides the fix path drawn on the floor, then ont
   const ridden: Pt[] = [];
   for (let i = 0; i < 40_000 && sim.pipeline.state !== 'REBUILDING'; i++) {
     sim.update();
-    if (sim.pipeline.state === 'REVERTING_TO_BUILDER') ridden.push({ x: sim.pipeline.featurePos.gx, y: sim.pipeline.featurePos.gy });
+    // The tick that reaches the pad also switches to REBUILDING, so record that state too.
+    if (sim.pipeline.state === 'REVERTING_TO_BUILDER' || sim.pipeline.state === 'REBUILDING') {
+      ridden.push({ x: sim.pipeline.featurePos.gx, y: sim.pipeline.featurePos.gy });
+    }
   }
   for (const w of [...fixPath, PAD]) {
     assert.ok(ridden.some((r) => Math.hypot(r.x - w.x, r.y - w.y) < 1e-9), `never reached ${w.x}, ${w.y}`);
@@ -1313,7 +1322,9 @@ test('a ready PR rides to the end of the last belt and drops into the tray, neve
   }
   assert.equal(sim.world.merged, 1);
   const trayMiddle = (TRAY.y1 + TRAY.y2) / 2;
-  assert.ok(Math.abs(furthest - trayMiddle) < 1e-9, `the PR went to ${furthest}, not the tray's middle ${trayMiddle}`);
+  assert.ok(furthest <= trayMiddle + 1e-9, `the PR went past the tray, to ${furthest}`);
+  // The landing tick also hides the PR, so read where it landed after the loop.
+  assert.ok(Math.abs(sim.pipeline.featurePos.gy - trayMiddle) < 1e-9, `landed at ${sim.pipeline.featurePos.gy}, not ${trayMiddle}`);
   const last = BELTS[5]!;
   assert.ok(last.end > TRAY.y1 - 0.3 && last.end < trayMiddle, 'the last belt ends at the tray');
 });
