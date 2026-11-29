@@ -126,12 +126,15 @@ function linkBar(a, b, width, axis, thick) {
 
 // The gripper hangs from the wrist: a stem, a crossbar, and two fingers hung from the crossbar's ends, so every
 // part is attached to the one above it. The fingers close on an issue or open when empty.
+const FINGER_TIP = 1.6; // the fingertips hang this far below the claw's drop
+export const clawBottom = (z) => z - CLAW_DROP - FINGER_TIP;
+
 function gripper(wrist, carrying) {
   const z = wrist.z;
   const spread = carrying ? 0.38 : 0.46; // finger centre from the wrist; a sheet is 0.68 long, so closed tips reach under it
   const barTop = z - 4.2;
   const barBottom = barTop - 1.6;
-  const bottom = z - CLAW_DROP - 1.6;
+  const bottom = clawBottom(z);
   cylinderAt(wrist.x, wrist.y, 0.07, barTop - 0.2, z - barTop - 1.6);
   roundedBox(wrist.x - spread - 0.07, wrist.y - 0.09, wrist.x + spread + 0.07, wrist.y + 0.09, barBottom, barTop - barBottom, 0.04, { width: 0.9 });
   const finger = (fx) => {
@@ -168,6 +171,7 @@ export function armPose(wrist, shoulderAt) {
   return { S, E, Wr, axis, bend };
 }
 
+// Draws the arm, hose and gripper in the pose armPose gives.
 export function craneArm(crane, shoulderAt) {
   const { S, E, Wr, axis } = armPose(crane, shoulderAt);
 

@@ -35,7 +35,7 @@ const POSES = {
     const s = binSlot(2);
     return { x: s.x, y: s.y, z: s.z + GRIP + CLAW_DROP };
   },
-  swing: () => ({ ...SWING_FRONT[1], z: CRANE_HOVER_Z }),
+  swing: () => ({ ...SWING_FRONT[3], z: CRANE_HOVER_Z }),
   belt: () => ({ ...BELT_DROP, z: 3 + GRIP + CLAW_DROP })
 };
 

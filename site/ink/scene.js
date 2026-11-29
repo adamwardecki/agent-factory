@@ -3,7 +3,7 @@
 
 import { assemblyPad, beltBase, beltClip, beltRails, beltSurface, cornerController, fixLoop } from './components/belt.js';
 import { binBack, binContents, binFront } from './components/bin.js';
-import { craneArm, craneBase } from './components/crane.js';
+import { clawBottom, craneArm, craneBase } from './components/crane.js';
 import { desk } from './components/desk.js';
 import { chatter, smoke, sparks } from './components/effects.js';
 import { furnace } from './components/furnace.js';
@@ -20,7 +20,6 @@ import {
   BELT_TOP,
   BELTS,
   BIN,
-  CLAW_DROP,
   CORNER_CONTROLLER,
   CRANE_BASE,
   CRANE_SHOULDER,
@@ -193,12 +192,12 @@ export function drawLive(sim, opts) {
   };
   liveBelt();
 
+  binContents(BIN, backlog);
   // The bin's near walls go over the arm only while its claw is down inside the bin. Anywhere else the arm is above
   // the walls or out in front of them, nearer the viewer.
-  binContents(BIN, backlog);
   const arm = () => moving(iso(CRANE_SHOULDER.x, CRANE_SHOULDER.y, 0), 1, () => craneArm(crane, CRANE_SHOULDER));
   const clawInBin =
-    crane.x > BIN.x1 && crane.x < BIN.x2 && crane.y > BIN.y1 && crane.y < BIN.y2 && crane.z - CLAW_DROP - 1.6 < 3 + BIN.h;
+    crane.x > BIN.x1 && crane.x < BIN.x2 && crane.y > BIN.y1 && crane.y < BIN.y2 && clawBottom(crane.z) < 3 + BIN.h;
   if (clawInBin) {
     arm();
     binFront(BIN);

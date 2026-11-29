@@ -207,6 +207,7 @@ test('the hand-over line shows only while work travels from one ghost to the nex
 test('the crane arm never folds while it points straight at the viewer', () => {
   const S = CRANE_SHOULDER;
   const stops: Pt[] = [CRANE_REST, ...SWING_FRONT, binSlot(0)];
+  let checked = 0;
   for (let i = 0; i + 1 < stops.length; i++) {
     const a = stops[i]!;
     const b = stops[i + 1]!;
@@ -215,8 +216,10 @@ test('the crane arm never folds while it points straight at the viewer', () => {
       const wrist = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: CRANE_HOVER_Z };
       const deg = (Math.atan2(wrist.y - S.y, wrist.x - S.x) * 180) / Math.PI;
       if (Math.abs(deg - 45) >= 12) continue;
+      checked++;
       const { bend } = armPose(wrist, S);
       assert.ok(bend < 0.5, `folded (bend ${bend.toFixed(2)}) at ${deg.toFixed(0)}°, wrist ${wrist.x.toFixed(2)}, ${wrist.y.toFixed(2)}`);
     }
   }
+  assert.ok(checked > 0, 'the swing never points at the viewer');
 });
