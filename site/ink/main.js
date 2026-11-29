@@ -45,8 +45,18 @@ const cam = { x: W / 2, y: H / 2 }; // the world point at the centre of the canv
 
 const lineScaleFor = (zoom) => settings.weight * (settings.fine ? 1 / zoom : 1);
 
-function applyCamera(c, scale) {
-  c.setTransform(K * scale, 0, 0, K * scale, K * (W / 2 - cam.x * scale), K * (H / 2 - cam.y * scale));
+// `ox`, `oy`: where the canvas's top left sits on the screen's backing store, for a canvas smaller than the screen.
+function applyCamera(c, scale, ox = 0, oy = 0) {
+  c.setTransform(K * scale, 0, 0, K * scale, K * (W / 2 - cam.x * scale) - ox, K * (H / 2 - cam.y * scale) - oy);
+}
+
+// The box on the backing store that covers some world points, a pixel wider all round.
+function screenBox(pts, scale) {
+  const xs = pts.map((p) => K * (scale * (p.x - cam.x) + W / 2));
+  const ys = pts.map((p) => K * (scale * (p.y - cam.y) + H / 2));
+  const x = Math.floor(Math.min(...xs)) - 2;
+  const y = Math.floor(Math.min(...ys)) - 2;
+  return { x, y, w: Math.ceil(Math.max(...xs)) + 2 - x, h: Math.ceil(Math.max(...ys)) + 2 - y };
 }
 
 function toWorld(sx, sy) {
@@ -75,18 +85,17 @@ function renderStatic() {
   pen.ctx = objectsCtx;
   applyCamera(objectsCtx, settings.zoom);
   drawObjects({ walls: settings.walls });
-  for (const [name, draw] of Object.entries(OVERLAYS)) {
-    if (!overlays[name]) {
-      overlays[name] = document.createElement('canvas');
-      overlays[name].width = W * K;
-      overlays[name].height = H * K;
-    }
-    const c = overlays[name].getContext('2d');
-    c.setTransform(1, 0, 0, 1, 0, 0);
-    c.clearRect(0, 0, W * K, H * K);
+  for (const [name, o] of Object.entries(OVERLAYS)) {
+    const box = o.hull ? screenBox(o.hull(), settings.zoom) : { x: 0, y: 0, w: W * K, h: H * K };
+    overlays[name] ??= { canvas: document.createElement('canvas') };
+    Object.assign(overlays[name], { x: box.x, y: box.y });
+    const { canvas: oc } = overlays[name];
+    oc.width = box.w; // resizing also clears it
+    oc.height = box.h;
+    const c = oc.getContext('2d');
     pen.ctx = c;
-    applyCamera(c, settings.zoom);
-    draw();
+    applyCamera(c, settings.zoom, box.x, box.y);
+    o.draw();
   }
   cached = { x: cam.x, y: cam.y, zoom: settings.zoom };
 }
@@ -134,7 +143,8 @@ function frame() {
   const overlay = (name) => {
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(overlays[name], dx, dy);
+    const o = overlays[name];
+    ctx.drawImage(o.canvas, dx + o.x, dy + o.y);
     ctx.restore();
   };
   drawLive(sim, { hoveredZone, overlay });

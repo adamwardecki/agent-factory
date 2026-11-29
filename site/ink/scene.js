@@ -1,7 +1,7 @@
 // Puts the components together. The static scene is drawn once into a cached layer; the live scene is
 // redrawn every frame on top of it. Draw order is back to front.
 
-import { assemblyPad, beltClip, beltRun, beltSurface, cornerController, fixLoop } from './components/belt.js';
+import { assemblyPad, beltBase, beltClip, beltRails, beltSurface, cornerController, fixLoop } from './components/belt.js';
 import { binBack, binContents, binFront } from './components/bin.js';
 import { craneArm, craneBase } from './components/crane.js';
 import { desk } from './components/desk.js';
@@ -85,28 +85,51 @@ function withSeed(seed, fn) {
   }
 }
 
-// Cached overlays: the parts of the scanner arch and the corner belt that can be in front of something moving. Drawn once with the static
-// layer, each into its own transparent canvas.
+// The line from the first belt to the tray, back to front. Each part is drawn from its own pencil seed, so a cached
+// overlay can redraw it stroke for stroke. `belt` marks a belt's frame and surface; its rails are the next part.
+const part = (seed, draw, belt = -1) => ({ seed, draw, belt });
+const beltParts = (i) => [part(70100 + 10 * i, () => beltBase(BELTS[i]), i), part(70101 + 10 * i, () => beltRails(BELTS[i]))];
+// The corner controller and the belt leaving it, which stand in front of the planner.
+const CORNER_BELT = [part(70010, () => cornerController(CORNER_CONTROLLER)), ...beltParts(1)];
+const LINE = [
+  ...beltParts(0),
+  ...CORNER_BELT,
+  part(70020, () => assemblyPad(ASSEMBLY_PAD)),
+  ...beltParts(2),
+  ...beltParts(3),
+  ...beltParts(4),
+  part(70030, () => furnace(FURNACE)),
+  part(70040, () => clipOutside(archNear(SCAN), drawScanner)),
+  ...beltParts(5),
+  part(70050, () => clipInside(archNear(SCAN), drawScanner)),
+  part(70060, () => trayBack(TRAY))
+];
+const drawPart = (p) => withSeed(p.seed, p.draw);
+
+// Cached overlays: the parts of the scene that can be in front of something moving. Drawn once with the static
+// layer, each into its own transparent canvas; one with a `hull` gets a canvas only the size of that hull on screen.
 const beltBy = (g) => boxHull(LAST_BELT.center - 0.5, g.y1 - 1, LAST_BELT.center + 0.5, g.y2 + 1, 0, 8);
-// The corner controller and the belt leaving it, which stand in front of the planner. Fixed seed, so the overlay
-// matches the cached drawing stroke for stroke.
-const drawCornerBelt = () => {
-  cornerController(CORNER_CONTROLLER);
-  beltRun(BELTS[1]);
-};
 const CORNER_BELT_HULLS = [
   boxHull(CORNER_CONTROLLER.x1, CORNER_CONTROLLER.y1, CORNER_CONTROLLER.x2, CORNER_CONTROLLER.y2, 0, 7),
   boxHull(BELTS[1].start, BELTS[1].center - 0.5, BELTS[1].end, BELTS[1].center + 0.5, 0, 7.2)
 ];
 
 export const OVERLAYS = {
-  'corner-belt': () => clipInside(CORNER_BELT_HULLS, () => withSeed(70010, drawCornerBelt)),
-  'scan-near': () => clipInside(archNear(SCAN), drawScanner),
-  'scan-full': () => {
-    clipOutside([...archNear(SCAN), beltBy(SCAN)], drawScanner);
-    clipInside(archNear(SCAN), drawScanner);
+  'corner-belt': { draw: () => clipInside(CORNER_BELT_HULLS, () => CORNER_BELT.forEach(drawPart)) },
+  'scan-near': { draw: () => clipInside(archNear(SCAN), drawScanner) },
+  'scan-full': {
+    draw: () => {
+      clipOutside([...archNear(SCAN), beltBy(SCAN)], drawScanner);
+      clipInside(archNear(SCAN), drawScanner);
+    }
   }
 };
+// A belt carrying the work is repainted every frame, over everything drawn after its surface: its own rails, the
+// next belt's end, the scanner arch. These put that back, inside the repainted area only.
+BELTS.forEach((b, i) => {
+  const after = LINE.slice(LINE.findIndex((p) => p.belt === i) + 1);
+  OVERLAYS[`belt-${i}`] = { hull: () => beltClip(b), draw: () => clipTo(beltClip(b), () => after.forEach(drawPart)) };
+});
 
 // The cached scene is two layers so the hover highlight can sit between them: the floor and its markings, then
 // everything standing on it (drawn on a transparent layer).
@@ -130,28 +153,21 @@ export function drawObjects(opts) {
   desk(DESK);
   craneBase(CRANE_BASE);
   binBack(BIN);
-  beltRun(BELTS[0]);
-  withSeed(70010, drawCornerBelt);
-  assemblyPad(ASSEMBLY_PAD);
-  for (const b of BELTS.slice(2, 5)) beltRun(b);
-  furnace(FURNACE);
-  clipOutside(archNear(SCAN), drawScanner);
-  beltRun(LAST_BELT);
-  clipInside(archNear(SCAN), drawScanner);
-  trayBack(TRAY);
+  for (const p of LINE) drawPart(p);
 }
 
 export function drawLive(sim, opts) {
   const { pipeline, agents, crane, backlog, world, particles, smokePuffs } = sim;
   const tick = world.tick;
 
-  // The belt carrying the work scrolls, with orange chevrons. Anything that stands in front of it is put back
-  // afterwards: the planner's corner belt overlay re-runs this, and the scanner's near leg is added below.
+  // The belt carrying the work scrolls, with orange chevrons, and what stands in front of it is put back from its
+  // overlay. The planner's corner belt overlay re-runs this.
   const active = sim.activeBelt();
   const liveBelt = () => {
     if (active < 0) return;
     const b = BELTS[active];
     clipTo(beltClip(b), () => beltSurface(b, { active: true, offset: tick * sim.BELT_SPEED }));
+    opts.overlay(`belt-${active}`);
   };
   liveBelt();
 
@@ -199,7 +215,6 @@ export function drawLive(sim, opts) {
   if (f && !(f.gx + 0.42 < SCAN.x1 || f.gx - 0.42 > SCAN.x2 || f.gy - 0.42 >= SCAN.y2 || f.gy + 0.42 < SCAN.y1 - 1)) {
     shown.add(f.gy + 0.42 <= SCAN.y1 ? 'scan-full' : 'scan-near');
   }
-  if (active === BELTS.indexOf(LAST_BELT) && !shown.has('scan-full')) shown.add('scan-near');
   for (const name of shown) opts.overlay(name);
   scanBeam(SCANNER, pipeline.state === 'INSPECTING', tick);
 

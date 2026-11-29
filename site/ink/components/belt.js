@@ -4,14 +4,13 @@ import { block, contactShadow, iso, onFloor } from '../iso.js';
 import { BELT_TOP } from '../layout.js';
 import { curve, dashed, dot, fill, INK, line, lines, ORANGE, orange, PAPER, roundRect, tone } from '../pencil.js';
 
-// Slats stop short of the near rail: on screen the rail's inner face stands over that strip, and a live redraw of
-// the surface (see beltClip) must not paint over the rail.
+// Slats stop short of the near rail: on screen the rail's inner face stands over that strip.
 const SLAT_ACROSS = [-0.38, 0.2];
 const CLIP_ACROSS = [-0.4, 0.23];
 
 const project = (b) => (along, across, z) => (b.alongY ? iso(b.center + across, along, z) : iso(along, b.center + across, z));
 
-// The part of the belt's top a live redraw may paint over.
+// The part of the belt's top a live redraw paints over. The scene puts back what stands in front of it afterwards.
 export function beltClip(b) {
   const P = project(b);
   return [P(b.start, CLIP_ACROSS[0], BELT_TOP), P(b.end, CLIP_ACROSS[0], BELT_TOP), P(b.end, CLIP_ACROSS[1], BELT_TOP), P(b.start, CLIP_ACROSS[1], BELT_TOP)];
@@ -51,11 +50,20 @@ export function beltSurface(b, o = {}) {
 
 // One straight run. alongY: runs along y at x = center, otherwise along x at y = center. dir: +1 or -1.
 export function beltRun(b) {
+  beltBase(b);
+  beltRails(b);
+}
+
+const HALF = 0.5;
+const boxOn = ({ alongY, center }) => (u1, v1, u2, v2, z0, h, o) =>
+  alongY ? block(center + v1, u1, center + v2, u2, z0, h, o) : block(u1, center + v1, u2, center + v2, z0, h, o);
+
+// A run's legs, frame and surface: everything under the rails.
+export function beltBase(b) {
   const { alongY, start, end, center } = b;
-  const half = 0.5;
+  const half = HALF;
   const P = project(b);
-  const box = (u1, v1, u2, v2, z0, h, o) =>
-    alongY ? block(center + v1, u1, center + v2, u2, z0, h, o) : block(u1, center + v1, u2, center + v2, z0, h, o);
+  const box = boxOn(b);
   if (alongY) contactShadow(center - half, start, center + half, end, 0.55);
   else contactShadow(start, center - half, end, center + half, 0.55);
 
@@ -66,10 +74,18 @@ export function beltRun(b) {
   }
   box(start, -half, end, half, 3, BELT_TOP - 3 - 0.2, { width: 1, shade: 0.14 });
 
-  // The belt surface, then the rails either side.
+  // The belt surface. The rails go on top in beltRails.
   const surface = [P(start, -half + 0.1, BELT_TOP), P(end, -half + 0.1, BELT_TOP), P(end, half - 0.1, BELT_TOP), P(start, half - 0.1, BELT_TOP)];
   fill(surface, tone(0.04));
   beltSurface(b);
+}
+
+// The rails either side of a run's surface, and the rivets along its frame.
+export function beltRails(b) {
+  const { start, end } = b;
+  const half = HALF;
+  const P = project(b);
+  const box = boxOn(b);
   box(start, -half, end, -half + 0.1, BELT_TOP - 0.2, 1.4, { width: 0.8, shade: 0.1 });
   box(start, half - 0.1, end, half, BELT_TOP - 0.2, 1.4, { width: 0.8, shade: 0.1 });
 
