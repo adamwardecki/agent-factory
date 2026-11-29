@@ -3,7 +3,7 @@
 
 import { CHIMNEY } from './components/furnace.js';
 import { iso } from './iso.js';
-import { BELT_DROP, BELTS, BIN, BUILDER_SPOT, binSlot, CLAW_DROP, CRANE_HOVER_Z, CRANE_REST, FIX_LOOP, FURNACE, GRIP, INSPECTOR_SPOT, PAD, PLANNER_SPOT, QA, SWING_FRONT, TRAY } from './layout.js';
+import { BELT_DROP, BELTS, BIN, BUILDER_SPOT, beltAt, binSlot, CLAW_DROP, CRANE_HOVER_Z, CRANE_REST, FIX_LOOP, FURNACE, GRIP, INSPECTOR_SPOT, PAD, PLANNER_SPOT, QA, SWING_FRONT, TRAY } from './layout.js';
 
 const initialWorld = () => ({ tick: 0, nextIssue: 107, merged: 0, bugArmed: false });
 export const world = initialWorld();
@@ -76,6 +76,17 @@ export function spawnIsoParticles(gx, gy, gz, count, { orange = 0, speed = 1, gr
       gravity: gravity * 2
     });
   }
+}
+
+// How far things ride a belt per frame. The live belt scrolls at the same speed, so its slats move with them.
+export const BELT_SPEED = 0.045;
+const RIDING = new Set(['BELT_TO_PLANNER', 'BELT_TO_IMPLEMENTER', 'MOVE_TO_QA', 'SHIPPING_OUT']);
+
+// The belt carrying the issue or PR right now, as an index into BELTS, or -1.
+export function activeBelt() {
+  if (!RIDING.has(pipeline.state)) return -1;
+  const at = pipeline.featureVisible ? pipeline.featurePos : pipeline.cratePos;
+  return beltAt(at.gx, at.gy);
 }
 
 // The fix route: the corners of the fix path, then the pad.
@@ -230,7 +241,7 @@ export function update() {
       moveAgentIso(disp, disp.homeGx, disp.homeGy, 0.035);
       moveCrane(CRANE_REST.x, CRANE_REST.y, CRANE_REST.z);
       if (p.cratePos.gy < 8.4) {
-        p.cratePos.gy = Math.min(8.4, p.cratePos.gy + 0.042);
+        p.cratePos.gy = Math.min(8.4, p.cratePos.gy + BELT_SPEED);
       } else {
         plan.working = true;
         p.timer = 0;
@@ -255,7 +266,7 @@ export function update() {
     case 'BELT_TO_IMPLEMENTER': {
       moveAgentIso(plan, plan.homeGx, plan.homeGy, 0.035);
       if (p.cratePos.gx < PAD.x) {
-        p.cratePos.gx = Math.min(PAD.x, p.cratePos.gx + 0.045);
+        p.cratePos.gx = Math.min(PAD.x, p.cratePos.gx + BELT_SPEED);
       } else {
         p.cratePos = { gx: PAD.x, gy: PAD.y, gz: 4 };
         p.buildProgress = 0;
@@ -311,13 +322,13 @@ export function update() {
       moveAgentIso(build, build.homeGx, build.homeGy, 0.032);
       // Ride the belts from the pad -> (11.2, 8.4) -> (11.2, 7.4) -> (12.8, 7.4) -> under the scanner
       if (p.featurePos.gx < 11.2) {
-        p.featurePos.gx = Math.min(11.2, p.featurePos.gx + 0.045);
+        p.featurePos.gx = Math.min(11.2, p.featurePos.gx + BELT_SPEED);
       } else if (p.featurePos.gx < 12 && p.featurePos.gy > 7.4) {
-        p.featurePos.gy = Math.max(7.4, p.featurePos.gy - 0.045);
+        p.featurePos.gy = Math.max(7.4, p.featurePos.gy - BELT_SPEED);
       } else if (p.featurePos.gx < QA.x) {
-        p.featurePos.gx = Math.min(QA.x, p.featurePos.gx + 0.045);
+        p.featurePos.gx = Math.min(QA.x, p.featurePos.gx + BELT_SPEED);
       } else if (p.featurePos.gy < QA.y) {
-        p.featurePos.gy = Math.min(QA.y, p.featurePos.gy + 0.045);
+        p.featurePos.gy = Math.min(QA.y, p.featurePos.gy + BELT_SPEED);
       } else {
         p.featurePos.gx = QA.x;
         p.featurePos.gy = QA.y;
@@ -398,7 +409,7 @@ export function update() {
     case 'SHIPPING_OUT': {
       // Ride the last belt to its end, then tip into the tray.
       const end = BELTS[5].end - 0.1;
-      p.featurePos.gy = Math.min(end, p.featurePos.gy + 0.055);
+      p.featurePos.gy = Math.min(end, p.featurePos.gy + BELT_SPEED);
       if (p.featurePos.gy >= end) {
         p.timer = 0;
         p.dropFrom = { gy: end, gz: p.featurePos.gz };

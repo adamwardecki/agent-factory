@@ -145,3 +145,27 @@ test('the issue stays a sheet while it is built, then folds into the PR box', (t
   assert.ok(states.has('FOLDING'), 'never folded');
   assert.ok(sim.pipeline.featureVisible && !sim.pipeline.crateVisible, 'a box, not a sheet, after folding');
 });
+
+test('only the belt carrying the work is active, and only while it moves', (t) => {
+  t.mock.method(Math, 'random', () => 0.5);
+  sim.reset();
+  const byState = new Map<string, Set<number>>();
+  for (let i = 0; i < 40_000 && sim.world.merged === 0; i++) {
+    sim.update();
+    const s = sim.pipeline.state;
+    if (!byState.has(s)) byState.set(s, new Set());
+    byState.get(s)!.add(sim.activeBelt());
+  }
+  const only = (state: string, belts: number[]) => {
+    const seen = byState.get(state) ?? new Set<number>();
+    for (const b of belts) assert.ok(seen.has(b), `${state} never ran belt ${b}`);
+    for (const b of seen) assert.ok(b === -1 || belts.includes(b), `${state} ran belt ${b}`);
+  };
+  only('BELT_TO_PLANNER', [0]);
+  only('BELT_TO_IMPLEMENTER', [1]);
+  only('MOVE_TO_QA', [2, 3, 4, 5]);
+  only('SHIPPING_OUT', [5]);
+  for (const still of ['PLANNING', 'BUILDING', 'FOLDING', 'INSPECTING', 'QA_PASS_HOLD', 'DROPPING']) {
+    assert.deepEqual([...(byState.get(still) ?? [])], [-1], `${still} should run no belt`);
+  }
+});

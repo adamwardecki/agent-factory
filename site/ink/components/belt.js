@@ -2,12 +2,58 @@
 
 import { block, contactShadow, iso, onFloor } from '../iso.js';
 import { BELT_TOP } from '../layout.js';
-import { curve, dashed, dot, fill, line, lines, ORANGE, orange, PAPER, roundRect, tone } from '../pencil.js';
+import { curve, dashed, dot, fill, INK, line, lines, ORANGE, orange, PAPER, roundRect, tone } from '../pencil.js';
+
+// Slats stop short of the near rail: on screen the rail's inner face stands over that strip, and a live redraw of
+// the surface (see beltClip) must not paint over the rail.
+const SLAT_ACROSS = [-0.38, 0.2];
+const CLIP_ACROSS = [-0.4, 0.23];
+
+const project = (b) => (along, across, z) => (b.alongY ? iso(b.center + across, along, z) : iso(along, b.center + across, z));
+
+// The part of the belt's top a live redraw may paint over.
+export function beltClip(b) {
+  const P = project(b);
+  return [P(b.start, CLIP_ACROSS[0], BELT_TOP), P(b.end, CLIP_ACROSS[0], BELT_TOP), P(b.end, CLIP_ACROSS[1], BELT_TOP), P(b.start, CLIP_ACROSS[1], BELT_TOP)];
+}
+
+// Slats and direction chevrons. An idle belt is still and its chevrons are faint ink. An active one (carrying the
+// work) is repainted every frame: its slats and chevrons scroll by `offset` grid units and the chevrons are orange.
+export function beltSurface(b, o = {}) {
+  const { start, end, dir, chevrons } = b;
+  const P = project(b);
+  const z = BELT_TOP;
+  const offset = o.active ? (o.offset ?? 0) * dir : 0;
+  if (o.active) {
+    const clip = beltClip(b);
+    fill(clip, PAPER);
+    fill(clip, tone(0.04));
+  }
+  const gap = 0.28;
+  const shift = ((offset % gap) + gap) % gap;
+  for (let u = start + 0.15 + shift - gap; u < end - 0.05; u += gap) {
+    if (u < start + 0.05) continue;
+    line(P(u, SLAT_ACROSS[0], z), P(u, SLAT_ACROSS[1], z), 0.5, 0.4, { single: true });
+  }
+  const mid = (start + end) / 2;
+  const span = Math.max(0.01, end - start - 0.6);
+  for (let n = 0; n < chevrons; n++) {
+    let u = mid + (n - (chevrons - 1) / 2) * 0.5;
+    if (o.active) u = start + 0.3 + ((((u - start - 0.3 + offset) % span) + span) % span);
+    const tip = u + dir * 0.17;
+    const back = u - dir * 0.17;
+    lines([P(back, -0.28, z + 0.2), P(tip, -0.08, z + 0.2), P(back, 0.12, z + 0.2)], o.active ? 2.4 : 1.6, o.active ? 0.95 : 0.5, false, {
+      color: o.active ? ORANGE : INK,
+      single: true
+    });
+  }
+}
 
 // One straight run. alongY: runs along y at x = center, otherwise along x at y = center. dir: +1 or -1.
-export function beltRun({ alongY, start, end, center, dir, chevrons }) {
+export function beltRun(b) {
+  const { alongY, start, end, center } = b;
   const half = 0.5;
-  const P = (along, across, z) => (alongY ? iso(center + across, along, z) : iso(along, center + across, z));
+  const P = project(b);
   const box = (u1, v1, u2, v2, z0, h, o) =>
     alongY ? block(center + v1, u1, center + v2, u2, z0, h, o) : block(u1, center + v1, u2, center + v2, z0, h, o);
   if (alongY) contactShadow(center - half, start, center + half, end, 0.55);
@@ -20,28 +66,15 @@ export function beltRun({ alongY, start, end, center, dir, chevrons }) {
   }
   box(start, -half, end, half, 3, BELT_TOP - 3 - 0.2, { width: 1, shade: 0.14 });
 
-  // The belt surface: a faint tone, slats across, and the rails either side.
+  // The belt surface, then the rails either side.
   const surface = [P(start, -half + 0.1, BELT_TOP), P(end, -half + 0.1, BELT_TOP), P(end, half - 0.1, BELT_TOP), P(start, half - 0.1, BELT_TOP)];
   fill(surface, tone(0.04));
-  for (let u = start + 0.15; u < end - 0.05; u += 0.28) line(P(u, -half + 0.12, BELT_TOP), P(u, half - 0.12, BELT_TOP), 0.5, 0.4, { single: true });
+  beltSurface(b);
   box(start, -half, end, -half + 0.1, BELT_TOP - 0.2, 1.4, { width: 0.8, shade: 0.1 });
   box(start, half - 0.1, end, half, BELT_TOP - 0.2, 1.4, { width: 0.8, shade: 0.1 });
 
   // Rivets along the frame face that looks at the viewer.
-  for (let u = start + 0.25; u < end - 0.1; u += 0.32) {
-    const p = P(u, half, 4.1);
-    dot(p, 0.75, PAPER, 0.45);
-  }
-
-  // Direction chevrons, in the orange accent.
-  const mid = (start + end) / 2;
-  for (let n = 0; n < chevrons; n++) {
-    const u = mid + (n - (chevrons - 1) / 2) * 0.5;
-    const tip = u + dir * 0.17;
-    const back = u - dir * 0.17;
-    const z = BELT_TOP + 0.2;
-    lines([P(back, -0.24, z), P(tip, 0, z), P(back, 0.24, z)], 2.4, 0.95, false, { color: ORANGE, single: true });
-  }
+  for (let u = start + 0.25; u < end - 0.1; u += 0.32) dot(P(u, half, 4.1), 0.75, PAPER, 0.45);
 }
 
 // The controller where the first belt turns: a box with four round buttons on top.

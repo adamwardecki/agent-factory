@@ -1,7 +1,7 @@
 // Puts the components together. The static scene is drawn once into a cached layer; the live scene is
 // redrawn every frame on top of it. Draw order is back to front.
 
-import { assemblyPad, beltRun, cornerController, fixLoop } from './components/belt.js';
+import { assemblyPad, beltClip, beltRun, beltSurface, cornerController, fixLoop } from './components/belt.js';
 import { binBack, binContents, binFront } from './components/bin.js';
 import { craneArm, craneBase } from './components/crane.js';
 import { desk } from './components/desk.js';
@@ -34,7 +34,7 @@ import {
   TRAY,
   WALL_H
 } from './layout.js';
-import { clipInside, clipOutside, moving, pen } from './pencil.js';
+import { clipInside, clipOutside, clipTo, moving, pen } from './pencil.js';
 
 const INSET_TILES = [
   [5, 4],
@@ -145,6 +145,16 @@ export function drawLive(sim, opts) {
   const { pipeline, agents, crane, backlog, world, particles, smokePuffs } = sim;
   const tick = world.tick;
 
+  // The belt carrying the work scrolls, with orange chevrons. Anything that stands in front of it is put back
+  // afterwards: the planner's corner belt overlay re-runs this, and the scanner's near leg is added below.
+  const active = sim.activeBelt();
+  const liveBelt = () => {
+    if (active < 0) return;
+    const b = BELTS[active];
+    clipTo(beltClip(b), () => beltSurface(b, { active: true, offset: tick * sim.BELT_SPEED }));
+  };
+  liveBelt();
+
   binContents(BIN, backlog);
   moving(iso(CRANE_SHOULDER.x, CRANE_SHOULDER.y, 0), 1, () => craneArm(crane, CRANE_SHOULDER));
   binFront(BIN);
@@ -157,7 +167,10 @@ export function drawLive(sim, opts) {
     depth: a.gx + a.gy,
     draw: () => {
       moving(iso(a.gx, a.gy), 10 + i, () => ghost(kind, a, { tick, pipeline, craneBusy: !!crane.carrying }));
-      if (kind === 'planner' && plannerBehindBelt(a)) opts.overlay('corner-belt');
+      if (kind === 'planner' && plannerBehindBelt(a)) {
+        opts.overlay('corner-belt');
+        if (active === 1) liveBelt();
+      }
     }
   }));
   if (pipeline.crateVisible && pipeline.currentIssue) {
@@ -186,6 +199,7 @@ export function drawLive(sim, opts) {
   if (f && !(f.gx + 0.42 < SCAN.x1 || f.gx - 0.42 > SCAN.x2 || f.gy - 0.42 >= SCAN.y2 || f.gy + 0.42 < SCAN.y1 - 1)) {
     shown.add(f.gy + 0.42 <= SCAN.y1 ? 'scan-full' : 'scan-near');
   }
+  if (active === BELTS.indexOf(LAST_BELT) && !shown.has('scan-full')) shown.add('scan-near');
   for (const name of shown) opts.overlay(name);
   scanBeam(SCANNER, pipeline.state === 'INSPECTING', tick);
 
