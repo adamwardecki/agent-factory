@@ -117,7 +117,7 @@ export function cornerController(c) {
   }
 }
 
-// The builder's work cell: a low plinth with a dashed orange work area.
+// The builder's work cell: a low plinth with a dashed work area.
 export function assemblyPad(a) {
   contactShadow(a.x1, a.y1, a.x2, a.y2, 0.8);
   block(a.x1, a.y1, a.x2, a.y2, 0, 4.4, { width: 1 });

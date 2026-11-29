@@ -28,7 +28,7 @@ export function binContents(b, backlog) {
 export function binFront(b) {
   block(b.x1, b.y2 - WALL, b.x2, b.y2, 3, b.h, { width: 1.1 });
   block(b.x2 - WALL, b.y1, b.x2, b.y2, 3, b.h, { width: 1.1 });
-  // A vent on the side, and a label plate with one orange status dot on the front.
+  // A vent on the side, and a label plate with one status dot on the front.
   const side = faceX(b.x2, b.y2);
   const vent = faceRect(side, 0.3, 5.5, 1.3, 12.5, 1);
   curve(vent, 0.8, 0.85, true);

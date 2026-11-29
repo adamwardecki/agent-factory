@@ -57,7 +57,7 @@ export function furnace(f) {
   dot(front(gu - fu(2.4), 5.6), 1.3, PAPER, 0.6);
   dot(front(gu + fu(2.4), 5.6), 1.3, PAPER, 0.6);
 
-  // Firebox on the side: a bolted frame round an orange mouth behind a grille.
+  // Firebox on the side: a bolted frame round a shaded mouth behind a grille.
   const side = faceX(bx2, by2);
   const d = by2 - by1;
   const frame = faceRect(side, d * 0.2, 3.6, d * 0.8, 12.6, 1.4);

@@ -157,7 +157,8 @@ export function drawFloor() {
 // path, only while a PR is being sent back.
 export function drawLiveFloor(sim) {
   const s = sim.pipeline.state;
-  if (s === 'QA_FAIL_HOLD' || s === 'REVERTING_TO_BUILDER') fixLoop(FIX_LOOP);
+  // Its own seed, so the wobble of what is drawn after it doesn't change when it appears and goes.
+  if (s === 'QA_FAIL_HOLD' || s === 'REVERTING_TO_BUILDER') withSeed(70300, () => fixLoop(FIX_LOOP));
 }
 
 export function drawObjects(opts) {
