@@ -206,6 +206,7 @@ function insidePoly(p, poly) {
   return inside;
 }
 const controlAt = (w) => CONTROLS.find((c) => insidePoly(w, c.hull)) || null;
+let hoveredControl = null; // the control under the pointer, so its hint can be refreshed when the state changes
 
 btnQueue.addEventListener('click', queueIssue);
 btnBug.addEventListener('click', toggleBug);
@@ -215,7 +216,10 @@ sim.setHooks({
     statusEl.textContent = text;
     statusDot.className = `status-dot dot-${kind}`;
   },
-  bugConsumed: () => btnBug.setAttribute('aria-pressed', 'false')
+  bugConsumed: () => {
+    btnBug.setAttribute('aria-pressed', 'false');
+    if (hoveredControl) showTooltip(hoveredControl);
+  }
 });
 
 function step() {
@@ -338,10 +342,12 @@ canvas.addEventListener('mousemove', (e) => {
     cam.y = drag.cam.y - (p.y - drag.start.y) / settings.zoom;
     invalidate(150);
     tooltip.classList.add('hidden');
+    hoveredControl = null;
     return;
   }
   const w = toWorld(p.x, p.y);
   const control = controlAt(w);
+  hoveredControl = control;
   const g = screenToIso(w.x, w.y);
   hoveredZone = control
     ? ZONES.find((z) => z.id === control.zone)
@@ -352,6 +358,7 @@ canvas.addEventListener('mousemove', (e) => {
 
 canvas.addEventListener('mouseleave', () => {
   hoveredZone = null;
+  hoveredControl = null;
   tooltip.classList.add('hidden');
 });
 
