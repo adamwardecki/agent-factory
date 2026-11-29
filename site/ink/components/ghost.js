@@ -3,10 +3,15 @@
 import { iso } from '../iso.js';
 import { curve, dot, fill, INK, line, ORANGE, orange, PAPER, pen, rgba, roundRect, softShadow, streaks, tone } from '../pencil.js';
 
+// The ghosts are drawn at three quarters of their original size; the props they hold are not scaled.
+const S = 0.75;
+// Height of a ghost's head above its feet, for things drawn over it (the hand-over line in effects.js).
+export const GHOST_HEAD = (4 + 54) * S + 8;
+
 const PHASE = { dispatcher: 0, planner: 1.7, builder: 3.1, inspector: 4.6 };
 
 function silhouette(cx, base, top) {
-  const R = 18;
+  const R = 18 * S;
   const pts = [];
   pts.push({ x: cx - R, y: base });
   for (let i = 0; i <= 16; i++) {
@@ -19,7 +24,7 @@ function silhouette(cx, base, top) {
     const x0 = cx + R - k * step;
     for (let i = 1; i <= 6; i++) {
       const t = i / 6;
-      pts.push({ x: x0 - step * t, y: base + Math.sin(Math.PI * t) * (7 + (k % 2) * 2) });
+      pts.push({ x: x0 - step * t, y: base + Math.sin(Math.PI * t) * (7 + (k % 2) * 2) * S });
     }
   }
   return pts;
@@ -39,8 +44,8 @@ function tablet(x, y, tilt, lit) {
 
 // Little motion strokes beside the head while the ghost is busy.
 function busyTicks(cx, top, facing) {
-  const sx = cx + facing * 17;
-  const sy = top + 4;
+  const sx = cx + facing * 17 * S;
+  const sy = top + 4 * S;
   for (const a of [-1.15, -0.65, -0.15]) {
     const dx = Math.cos(a) * facing;
     const dy = Math.sin(a);
@@ -77,27 +82,27 @@ export function ghost(kind, a, ctx2) {
   if (pen.shadows) {
     const sh = Array.from({ length: 20 }, (_, n) => {
       const t = (n / 20) * Math.PI * 2;
-      return { x: p.x + 4 + Math.cos(t) * 21, y: p.y + 1 + Math.sin(t) * 7.5 };
+      return { x: p.x + 4 * S + Math.cos(t) * 21 * S, y: p.y + 1 + Math.sin(t) * 7.5 * S };
     });
     softShadow(sh, 0.12, 3);
   }
-  const base = p.y - 4;
-  const top = base - 54 + bob;
+  const base = p.y - 4 * S;
+  const top = base - 54 * S + bob;
   const body = silhouette(p.x, base, top);
   fill(body, rgba(INK, 0.96));
   curve(body, 1, 0.9, true);
-  for (const ex of [-7, 7]) {
-    const c = { x: p.x + ex + f * 3, y: top + 21 };
+  for (const ex of [-7 * S, 7 * S]) {
+    const c = { x: p.x + ex + f * 3 * S, y: top + 21 * S };
     const eye = Array.from({ length: 16 }, (_, n) => {
       const t = (n / 16) * Math.PI * 2;
-      return { x: c.x + Math.cos(t) * 4.6, y: c.y + Math.sin(t) * 6 };
+      return { x: c.x + Math.cos(t) * 4.6 * S, y: c.y + Math.sin(t) * 6 * S };
     });
     fill(eye, PAPER);
-    dot({ x: c.x + f * 1.4, y: c.y + 0.6 }, 2.1, rgba(INK, 1), 0);
+    dot({ x: c.x + f * 1.4 * S, y: c.y + 0.6 * S }, 2.1 * S, rgba(INK, 1), 0);
   }
   if (busy) busyTicks(p.x, top, f);
 
-  const hand = { x: p.x + f * 22, y: base - 22 + bob };
+  const hand = { x: p.x + f * 22 * S, y: base - 22 * S + bob };
   if (kind === 'dispatcher') tablet(hand.x + f * 4, hand.y, f * 0.18, true);
   if (kind === 'planner') tablet(hand.x + f * 4, hand.y - 2, f * -0.12, a.working);
   if (kind === 'builder') tool(a, hand, f, tick);

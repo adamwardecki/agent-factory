@@ -2,6 +2,7 @@
 
 import { iso } from '../iso.js';
 import { dashed, fill, INK, line, ORANGE, orange, pen, rgba } from '../pencil.js';
+import { GHOST_HEAD } from './ghost.js';
 
 export function smoke(puffs) {
   const ctx = pen.ctx;
@@ -46,7 +47,7 @@ export function chatter(state, agents, tick) {
   if (!pair) return;
   const [a, b] = pair.map((k) => {
     const p = iso(agents[k].gx, agents[k].gy, 0);
-    return { x: p.x, y: p.y - 66 };
+    return { x: p.x, y: p.y - GHOST_HEAD };
   });
   const mid = { x: (a.x + b.x) / 2, y: Math.min(a.y, b.y) - 38 };
   const pts = [];

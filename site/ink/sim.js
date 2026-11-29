@@ -3,7 +3,7 @@
 
 import { CHIMNEY } from './components/furnace.js';
 import { iso } from './iso.js';
-import { BELT_DROP, BIN, BUILDER_SPOT, binSlot, CLAW_DROP, CRANE_HOVER_Z, CRANE_REST, FURNACE, GRID, INSPECTOR_SPOT, PLANNER_SPOT, QA, SWING_FRONT } from './layout.js';
+import { BELT_DROP, BIN, BUILDER_SPOT, binSlot, CLAW_DROP, CRANE_HOVER_Z, CRANE_REST, FIX_LOOP, FURNACE, GRID, INSPECTOR_SPOT, PAD, PLANNER_SPOT, QA, SWING_FRONT } from './layout.js';
 
 const initialWorld = () => ({ tick: 0, nextIssue: 107, merged: 0, bugArmed: false });
 export const world = initialWorld();
@@ -58,7 +58,7 @@ function swingCrane(toBin) {
 export const particles = [];
 export const smokePuffs = [];
 
-// A burst of short strokes from a point on the floor. orange: the share of strokes in orange (0 to 1).
+// A burst of short strokes from a point in the scene (gx, gy, gz). orange: the share of strokes in orange (0 to 1).
 export function spawnIsoParticles(gx, gy, gz, count, { orange = 0, speed = 1, gravity = 0.08, life = 26 } = {}) {
   const pt = iso(gx, gy, gz);
   for (let i = 0; i < count; i++) {
@@ -90,7 +90,8 @@ const initialPipeline = () => ({
   cratePos: { gx: 3.0, gy: 3.2, gz: 3 },
   crateVisible: false,
   featurePos: { gx: 8.6, gy: 8.4, gz: 4 },
-  featureVisible: false
+  featureVisible: false,
+  fixLeg: 0
 });
 export const pipeline = initialPipeline();
 
@@ -335,38 +336,34 @@ export function update() {
 
     case 'QA_FAIL_HOLD': {
       p.timer++;
-      if (p.timer >= 54) p.state = 'REVERTING_TO_BUILDER';
+      if (p.timer >= 54) {
+        p.fixLeg = 0;
+        p.state = 'REVERTING_TO_BUILDER';
+      }
       break;
     }
 
     case 'REVERTING_TO_BUILDER': {
-      // Red Revert Loop path: (12.8, 7.4) -> (12.8, 4.6) -> (8.6, 4.6) -> (8.6, 8.4)
-      let tx = 8.6;
-      let ty = 8.4;
-      if (p.featurePos.gx > 12.6 && p.featurePos.gy > 4.7) {
-        tx = 12.8;
-        ty = 4.6;
-      } else if (p.featurePos.gx > 8.7 && p.featurePos.gy <= 4.7) {
-        tx = 8.6;
-        ty = 4.6;
-      }
+      // Ride the fix path drawn on the floor, then onto the pad.
+      const route = [...FIX_LOOP, [PAD.x, PAD.y]];
+      const [tx, ty] = route[p.fixLeg];
       const dx = tx - p.featurePos.gx;
       const dy = ty - p.featurePos.gy;
       const dist = Math.hypot(dx, dy);
-      if (dist <= 0.08) {
-        p.featurePos.gx = tx;
-        p.featurePos.gy = ty;
-        if (tx === 8.6 && ty === 8.4) {
-          insp.statusIcon = null;
-          p.isRevertCycle = true;
-          p.buildProgress = 45;
-          p.state = 'REBUILDING';
-          status(`#${p.currentIssue.id} FIXING`, 'go');
-        }
-      } else {
+      if (dist > 0.055) {
         p.featurePos.gx += (dx / dist) * 0.055;
         p.featurePos.gy += (dy / dist) * 0.055;
+        break;
       }
+      p.featurePos.gx = tx;
+      p.featurePos.gy = ty;
+      p.fixLeg++;
+      if (p.fixLeg < route.length) break;
+      insp.statusIcon = null;
+      p.isRevertCycle = true;
+      p.buildProgress = 45;
+      p.state = 'REBUILDING';
+      status(`#${p.currentIssue.id} FIXING`, 'go');
       break;
     }
 

@@ -46,14 +46,25 @@ export const BELTS = [
   { alongY: false, start: 10.7, end: 12.3, center: 7.4, dir: 1, chevrons: 0 },
   { alongY: true, start: 6.9, end: GRID, center: 12.8, dir: 1, chevrons: 3 }
 ];
+// The belt under a point, as an index into BELTS, or -1. Where two runs meet, the earlier one wins.
+export function beltAt(gx, gy) {
+  return BELTS.findIndex((b) => {
+    const [along, across] = b.alongY ? [gy, gx] : [gx, gy];
+    return Math.abs(across - b.center) <= 0.5 && along >= Math.min(b.start, b.end) - 0.05 && along <= Math.max(b.start, b.end) + 0.05;
+  });
+}
+
 export const BELT_TOP = 5.4; // height of the belt surface; things ride on it at gz = 3 (their own base)
 export const CORNER_CONTROLLER = { x1: 2.45, y1: 7.9, x2: 3.55, y2: 8.9 };
 export const ASSEMBLY_PAD = { x1: 8, y1: 7.8, x2: 9.2, y2: 9.0 };
+export const PAD = { x: (ASSEMBLY_PAD.x1 + ASSEMBLY_PAD.x2) / 2, y: (ASSEMBLY_PAD.y1 + ASSEMBLY_PAD.y2) / 2 };
+// The route back to the pad when review requests changes. It ends at the pad's far-right corner, clear of the
+// builder, who works at the pad's far-left corner.
 export const FIX_LOOP = [
   [12.8, 7.4],
   [12.8, 4.6],
-  [8.6, 4.6],
-  [8.6, 7.7]
+  [9.0, 4.6],
+  [9.0, 7.7]
 ];
 
 export const DESK = { x1: 0.94, y1: 7.2, x2: 1.64, y2: 9.8 };
@@ -63,12 +74,13 @@ export const FURNACE = { x1: 6.3, y1: 11.7, x2: 8.5, y2: 13.9 };
 export const SCANNER = { x: 12.8, y1: 7.95, y2: 8.64 };
 export const QA = { x: 12.8, y: 8.3 };
 
-// Where the builder and the inspector wait (home) and stand while working, clear of the dashed fix loop.
-// The inspector stands behind the scanner arch, so from the viewer the arch is in front of it.
+// Where the builder and the inspector wait (home) and stand while working. The builder works at the far edge of
+// the pad; the inspector stands to the right of the scanner arch, where the viewer sees it beside the arch rather
+// than behind it. Both are clear of the belts and the fix path (tests/ink.test.ts checks this).
 // The planner stands just behind the belt that leaves the corner, so the belt hides its feet.
 export const PLANNER_SPOT = { home: { x: 4.4, y: 7.62 }, work: { x: 3.95, y: 7.62 } };
-export const BUILDER_SPOT = { home: { x: 7.7, y: 7.0 }, work: { x: 7.75, y: 7.25 } };
-export const INSPECTOR_SPOT = { home: { x: 12.05, y: 6.45 }, work: { x: 12.0, y: 6.3 } };
+export const BUILDER_SPOT = { home: { x: 7.7, y: 7.0 }, work: { x: 8.25, y: 7.4 } };
+export const INSPECTOR_SPOT = { home: { x: 14.7, y: 7.5 }, work: { x: 14.55, y: 8.1 } };
 export const DOCK = { y1: 14.3, y2: 15.05 };
 export const SHIP_BIN = { x1: 13.89, y1: 13.25, x2: 14.86, y2: 14.82 };
 // The status terminal against the right wall, and the pipes that run from it along the wall.

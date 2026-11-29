@@ -3,7 +3,8 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ZONES } from '../site/ink/layout.js';
+import { scannerArch } from '../site/ink/components/scanner.js';
+import { ASSEMBLY_PAD, BUILDER_SPOT, beltAt, FIX_LOOP, INSPECTOR_SPOT, PAD, SCANNER, ZONES } from '../site/ink/layout.js';
 import * as sim from '../site/ink/sim.js';
 
 // Runs the simulation until the status line matches `stop`, returning each distinct status in order.
@@ -52,4 +53,58 @@ test('ink ticks spawn the number asked for, and are ink unless orange is asked f
   assert.ok(sim.particles.every((p) => !p.orange));
   sim.spawnIsoParticles(5, 5, 0, 10, { orange: 1 });
   assert.equal(sim.particles.filter((p) => p.orange).length, 10);
+});
+
+type Pt = { x: number; y: number };
+const toPt = (p: unknown): Pt => {
+  const [x, y] = p as [number, number];
+  return { x, y };
+};
+function distToSegment(p: Pt, a: Pt, b: Pt): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy)));
+  return Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t));
+}
+const fixPath = FIX_LOOP.map(toPt);
+
+test('beltAt finds the run under a point, or -1', () => {
+  assert.equal(beltAt(3, 5), 0);
+  assert.equal(beltAt(6, 8.4), 1);
+  assert.equal(beltAt(12.8, 12), 5);
+  assert.equal(beltAt(6, 6), -1);
+});
+
+test('the builder and the inspector work beside their machines, clear of the belts and the fix path', () => {
+  const b = BUILDER_SPOT.work;
+  assert.ok(b.x >= ASSEMBLY_PAD.x1 && b.x <= ASSEMBLY_PAD.x2, 'builder level with the pad');
+  assert.ok(b.y < ASSEMBLY_PAD.y1 && ASSEMBLY_PAD.y1 - b.y <= 0.5, 'builder at the far edge of the pad');
+  const arch = scannerArch(SCANNER);
+  const i = INSPECTOR_SPOT.work;
+  assert.ok(i.x >= arch.x2 + 0.5, 'inspector to the side of the arch, not behind it');
+  assert.ok(i.y >= arch.y1 - 0.5 && i.y <= arch.y2 + 0.5, 'inspector level with the arch');
+  for (const s of [b, i, BUILDER_SPOT.home, INSPECTOR_SPOT.home]) {
+    for (const [dx, dy] of [[0, 0], [0.4, 0], [-0.4, 0], [0, 0.4], [0, -0.4]] as const) {
+      assert.equal(beltAt(s.x + dx, s.y + dy), -1, `a ghost at ${s.x}, ${s.y} stands on a belt`);
+    }
+    for (let k = 0; k + 1 < fixPath.length; k++) {
+      assert.ok(distToSegment(s, fixPath[k]!, fixPath[k + 1]!) >= 0.6, `a ghost at ${s.x}, ${s.y} stands on the fix path`);
+    }
+  }
+});
+
+test('a PR sent back for changes rides the fix path drawn on the floor, then onto the pad', () => {
+  sim.reset();
+  sim.world.bugArmed = true;
+  const ridden: Pt[] = [];
+  for (let i = 0; i < 40_000 && sim.pipeline.state !== 'REBUILDING'; i++) {
+    sim.update();
+    // The tick that reaches the pad also switches to REBUILDING, so record that state too.
+    if (sim.pipeline.state === 'REVERTING_TO_BUILDER' || sim.pipeline.state === 'REBUILDING') {
+      ridden.push({ x: sim.pipeline.featurePos.gx, y: sim.pipeline.featurePos.gy });
+    }
+  }
+  for (const w of [...fixPath, PAD]) {
+    assert.ok(ridden.some((r) => Math.hypot(r.x - w.x, r.y - w.y) < 1e-9), `never reached ${w.x}, ${w.y}`);
+  }
 });
