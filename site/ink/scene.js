@@ -166,7 +166,8 @@ export function drawLive(sim, opts) {
   const liveBelt = () => {
     if (active < 0) return;
     const b = BELTS[active];
-    clipTo(beltClip(b), () => beltSurface(b, { active: true, offset: tick * sim.BELT_SPEED }));
+    // Its own seed: the number of strokes changes as it scrolls, and must not shift the wobble of what comes after.
+    withSeed(70200, () => clipTo(beltClip(b), () => beltSurface(b, { active: true, offset: tick * sim.BELT_SPEED })));
     opts.overlay(`belt-${active}`);
   };
   liveBelt();
