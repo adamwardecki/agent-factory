@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ink study — factory elements</title>
+  <style>
+    :root { --paper: #f4e9d6; --paper-light: #faf3e6; --ink: #2a2420; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--paper); color: var(--ink); font-family: ui-monospace, 'JetBrains Mono', monospace; }
+    body { display: flex; flex-direction: column; }
+    #bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 10px 16px; border-bottom: 1.5px solid var(--ink); background: var(--paper-light); font-size: 12px; }
+    #bar h1 { font-size: 13px; margin: 0 8px 0 0; letter-spacing: .06em; }
+    #bar label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+    #bar .group { display: inline-flex; gap: 10px; padding: 3px 10px; border: 1.5px solid var(--ink); border-radius: 8px; }
+    #bar .group[hidden] { display: none; }
+    #bar select { font: inherit; padding: 3px 6px; border: 1.5px solid var(--ink); border-radius: 6px; background: var(--paper); color: var(--ink); }
+    #bar input[type=range] { width: 110px; }
+    #stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+    canvas { max-width: 100%; max-height: 100%; }
+  </style>
+</head>
+<body>
+  <div id="bar">
+    <h1>INK STUDY</h1>
+    <select id="element" title="Element to draw">
+      <option value="rack">Server rack</option>
+      <option value="arm">Robot arm</option>
+      <option value="scanner">Scanner gate</option>
+      <option value="gate">Hazard gate</option>
+      <option value="furnace">Furnace</option>
+      <option value="terminal">Terminal</option>
+    </select>
+    <span class="group" data-for="rack">
+      <label><input type="radio" name="wall" value="x" checked /> left wall</label>
+      <label><input type="radio" name="wall" value="y" /> right wall</label>
+      <label><input type="radio" name="side" value="fan" checked /> fan</label>
+      <label><input type="radio" name="side" value="louvres" /> louvres</label>
+    </span>
+    <span class="group" data-for="arm" hidden>
+      <label>pose <select id="pose">
+        <option value="rest">rest</option>
+        <option value="bin">into the bin</option>
+        <option value="hover">over the bin</option>
+        <option value="swing">swinging</option>
+        <option value="belt">over the belt</option>
+      </select></label>
+      <label><input type="checkbox" id="carrying" checked /> carrying an issue</label>
+    </span>
+    <span class="group" data-for="scanner" hidden>
+      <label><input type="checkbox" id="inspecting" checked /> inspecting</label>
+      <label><input type="checkbox" id="item" checked /> PR on the belt</label>
+    </span>
+    <span class="group">
+      <label><input type="checkbox" id="shadow" checked /> shadow</label>
+      <label><input type="checkbox" id="walls" checked /> walls</label>
+      <label title="On: lines keep the same on-screen weight at any zoom, like a detailed illustration. Off: lines scale with zoom, as they will in the factory scene.">
+        <input type="checkbox" id="fine" checked /> fine lines</label>
+    </span>
+    <label>zoom <input type="range" id="zoom" min="1" max="8" step="0.1" value="4" /></label>
+    <label>pencil seed <input type="range" id="seed" min="0" max="40" step="1" value="0" /></label>
+  </div>
+  <div id="stage"><canvas id="c"></canvas></div>
+  <script>
+    // ES modules don't load from file://, so say how to open the page instead of showing a blank canvas.
+    if (location.protocol === 'file:') {
+      document.addEventListener('DOMContentLoaded', () => {
+        const n = document.createElement('div');
+        n.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:99;background:#f4e9d6;font:14px/1.6 ui-monospace,monospace;color:#2a2420;text-align:center;padding:24px';
+        n.innerHTML = `This page loads its drawing code as ES modules, which browsers block on <code>file://</code>.<br>Run <code>npm run site</code> in the repo and open the URL it prints, adding <code>/${location.pathname.split('/').pop()}</code>.`;
+        document.body.appendChild(n);
+      });
+    }
+  </script>
+  <script type="module" src="./ink/study.js"></script>
+</body>
+</html>

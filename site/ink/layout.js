@@ -1,0 +1,150 @@
+// Where everything stands on the 16 x 16 factory floor. Grid units; heights (z) in half-pixels.
+// The simulation and the drawing both read from here, so moving a machine is a change in one place.
+
+export const GRID = 16;
+export const WALL_H = 46;
+
+// Server racks along the back walls. wall 'x': on the left wall, front facing +x. wall 'y': on the right wall.
+export const RACKS = [
+  { x1: 0.4, y1: 2.0, x2: 1.435, y2: 3.955, wall: 'x', side: 'louvres' },
+  { x1: 0.4, y1: 4.205, x2: 1.435, y2: 6.16, wall: 'x', side: 'fan' },
+  { x1: 0.4, y1: 10.645, x2: 1.435, y2: 12.6, wall: 'x', side: 'louvres' },
+  { x1: 0.4, y1: 12.85, x2: 1.435, y2: 14.805, wall: 'x', side: 'fan' },
+  { x1: 11.445, y1: 0.4, x2: 13.4, y2: 1.435, wall: 'y', side: 'fan' },
+  { x1: 13.65, y1: 0.4, x2: 15.605, y2: 1.435, wall: 'y', side: 'louvres' }
+];
+
+// The open-top bin holding queued issues, and the crane that lifts them onto the intake belt.
+export const BIN = { x1: 7.3, y1: 1.3, x2: 9.5, y2: 2.9, h: 12, cap: 12 };
+export const CRANE_BASE = { x1: 4.7, y1: 1.4, x2: 6.15, y2: 2.85 };
+export const CRANE_SHOULDER = { x: 5.425, y: 2.125, z: 27 };
+export const CRANE_REST = { x: 3.6, y: 2.1, z: 34 };
+export const BELT_DROP = { x: 3.0, y: 2.1 };
+export const CLAW_DROP = 9;
+export const CRANE_HOVER_Z = 34;
+// The crane swings round the open floor in front of its base, never over its own shoulder.
+export const SWING_FRONT = [
+  { x: 3.7, y: 3.9 },
+  { x: 5.45, y: 4.55 },
+  { x: 7.2, y: 3.9 }
+];
+
+// Position of an issue in the bin. Slot 0 is the bottom back-left; the last visible slot is the next issue out.
+export function binSlot(i) {
+  const col = i % 2;
+  const row = Math.floor(i / 2) % 3;
+  const layer = Math.floor(i / 6);
+  return { x: 7.95 + col * 0.94, y: 1.66 + row * 0.44, z: 4 + layer * 3 };
+}
+
+// Conveyor runs. alongY: the belt runs along y at x = center (otherwise along x at y = center). dir: travel direction.
+export const BELTS = [
+  { alongY: true, start: 1.2, end: 7.9, center: 3, dir: 1, chevrons: 3 },
+  { alongY: false, start: 3.55, end: 8, center: 8.4, dir: 1, chevrons: 3 },
+  { alongY: false, start: 9.2, end: 10.7, center: 8.4, dir: 1, chevrons: 1 },
+  { alongY: true, start: 7.9, end: 8.9, center: 11.2, dir: -1, chevrons: 0 },
+  { alongY: false, start: 10.7, end: 12.3, center: 7.4, dir: 1, chevrons: 0 },
+  { alongY: true, start: 6.9, end: GRID, center: 12.8, dir: 1, chevrons: 3 }
+];
+export const BELT_TOP = 5.4; // height of the belt surface; things ride on it at gz = 3 (their own base)
+export const CORNER_CONTROLLER = { x1: 2.45, y1: 7.9, x2: 3.55, y2: 8.9 };
+export const ASSEMBLY_PAD = { x1: 8, y1: 7.8, x2: 9.2, y2: 9.0 };
+export const FIX_LOOP = [
+  [12.8, 7.4],
+  [12.8, 4.6],
+  [8.6, 4.6],
+  [8.6, 7.7]
+];
+
+export const DESK = { x1: 0.94, y1: 7.2, x2: 1.64, y2: 9.8 };
+export const FURNACE = { x1: 6.3, y1: 11.7, x2: 8.5, y2: 13.9 };
+// The scanner arch stands just past the corner where the line turns toward the viewer, clear of the belt that
+// feeds it; a PR stops at QA, under its scan head.
+export const SCANNER = { x: 12.8, y1: 7.95, y2: 8.64 };
+export const QA = { x: 12.8, y: 8.3 };
+
+// Where the builder and the inspector wait (home) and stand while working, clear of the dashed fix loop.
+// The inspector stands behind the scanner arch, so from the viewer the arch is in front of it.
+// The planner stands just behind the belt that leaves the corner, so the belt hides its feet.
+export const PLANNER_SPOT = { home: { x: 4.4, y: 7.62 }, work: { x: 3.95, y: 7.62 } };
+export const BUILDER_SPOT = { home: { x: 7.7, y: 7.0 }, work: { x: 7.75, y: 7.25 } };
+export const INSPECTOR_SPOT = { home: { x: 12.05, y: 6.45 }, work: { x: 12.0, y: 6.3 } };
+export const DOCK = { y1: 14.3, y2: 15.05 };
+export const SHIP_BIN = { x1: 13.89, y1: 13.25, x2: 14.86, y2: 14.82 };
+// The status terminal against the right wall, and the pipes that run from it along the wall.
+export const TERMINAL = { x1: 7.64, y1: 0.3, x2: 8.36, y2: 1.0, pipesTo: 11.2 };
+
+export const GRATES = [
+  [4, 13],
+  [10, 12],
+  [7, 3],
+  [14, 10]
+];
+export const PLATES = [
+  [1.8, 15],
+  [5.4, 6.3]
+];
+
+// Hover zones and what each explains.
+export const ZONES = [
+  {
+    id: 'intake',
+    gx1: 1,
+    gy1: 1,
+    gx2: 5,
+    gy2: 6,
+    title: 'ZONE 01: THE QUEUE',
+    badge: 'factory-router.yml',
+    desc: 'A maintainer labels an issue agent:queued. The router checks who queued it and starts the next stage, one issue at a time. /stop and /retry are comments on the issue.'
+  },
+  {
+    id: 'planner',
+    gx1: 1,
+    gy1: 6,
+    gx2: 5,
+    gy2: 11,
+    title: 'ZONE 02: PLANNING',
+    badge: 'factory-stage.yml · planning',
+    desc: 'A Claude Code agent reads the repo with a read-only token and writes a brief. A plan that touches risky paths (workflows, agent instructions, manifests) waits for /approve.'
+  },
+  {
+    id: 'furnace',
+    gx1: 6,
+    gy1: 11,
+    gx2: 10,
+    gy2: 15,
+    title: 'THE AGENT JOB',
+    badge: 'prepare → agent → publish',
+    desc: 'Every stage is three jobs. The agent holds the Claude credential and a read-only token, and writes its output to files. A separate publish job checks those files and makes every write with GITHUB_TOKEN.'
+  },
+  {
+    id: 'builder',
+    gx1: 6,
+    gy1: 5,
+    gx2: 11,
+    gy2: 11,
+    title: 'ZONE 03: BUILDING',
+    badge: 'factory-stage.yml · building',
+    desc: 'The builder agent works from the brief and hands back a git bundle plus PR text. Publish verifies the bundle, pushes the branch and opens the pull request. It runs no code from the target repo.'
+  },
+  {
+    id: 'qa',
+    gx1: 11,
+    gy1: 4,
+    gx2: 15,
+    gy2: 10,
+    title: 'ZONE 04: CI & REVIEW',
+    badge: 'verify · in-review',
+    desc: "verify runs the repo's install, typecheck, lint and test commands on the PR head, each in a sandbox with no secrets. Then a reviewer agent reviews the diff; requested changes loop back to fixing."
+  },
+  {
+    id: 'shipping',
+    gx1: 11,
+    gy1: 11,
+    gx2: 15,
+    gy2: 15,
+    title: 'ZONE 05: READY',
+    badge: 'you merge',
+    desc: 'The PR is marked ready for review. Nothing merges itself: a maintainer reads it and merges.'
+  }
+];
