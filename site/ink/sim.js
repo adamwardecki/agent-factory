@@ -389,7 +389,7 @@ export function update() {
     }
 
     case 'DROPPING': {
-      // A short hop over the tray's wall, landing on top of the pile.
+      // A short hop over the tray's wall, landing on top of the pile, or in the top box's place once the pile is full.
       p.timer++;
       const t = Math.min(1, p.timer / 28);
       const land = 1 + Math.min(world.merged, TRAY.pileMax - 1) * TRAY.step;

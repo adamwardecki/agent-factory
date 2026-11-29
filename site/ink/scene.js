@@ -85,7 +85,7 @@ function withSeed(seed, fn) {
   }
 }
 
-// Cached overlays: the parts of each arch that can be in front of something moving. Drawn once with the static
+// Cached overlays: the parts of the scanner arch and the corner belt that can be in front of something moving. Drawn once with the static
 // layer, each into its own transparent canvas.
 const beltBy = (g) => boxHull(LAST_BELT.center - 0.5, g.y1 - 1, LAST_BELT.center + 0.5, g.y2 + 1, 0, 8);
 // The corner controller and the belt leaving it, which stand in front of the planner. Fixed seed, so the overlay
@@ -148,7 +148,6 @@ export function drawLive(sim, opts) {
   binContents(BIN, backlog);
   moving(iso(CRANE_SHOULDER.x, CRANE_SHOULDER.y, 0), 1, () => craneArm(crane, CRANE_SHOULDER));
   binFront(BIN);
-  trayPile(TRAY, world.merged);
 
   // Agents and the things on the belts, sorted by depth (gx + gy).
   // The planner stands behind the corner belt: put the belt back over its feet straight after drawing it. Anything
@@ -166,9 +165,14 @@ export function drawLive(sim, opts) {
     const onCornerBelt = c.gy > BELTS[1].center - 0.6;
     entities.push({ depth: c.gx + c.gy + 0.05 + (onCornerBelt ? 2 : 0), draw: () => moving(iso(c.gx, c.gy), 20, () => crate(pipeline)) });
   }
+  // The pile sorts with everything else, so a PR waiting at the end of the belt is drawn behind it. A PR hopping in
+  // is always drawn over it.
+  const trayDepth = (TRAY.x1 + TRAY.x2) / 2 + (TRAY.y1 + TRAY.y2) / 2;
+  entities.push({ depth: trayDepth, draw: () => trayPile(TRAY, world.merged) });
   if (pipeline.featureVisible) {
     const f = pipeline.featurePos;
-    entities.push({ depth: f.gx + f.gy + 0.1, draw: () => moving(iso(f.gx, f.gy), 21, () => feature(pipeline)) });
+    const depth = pipeline.state === 'DROPPING' ? trayDepth + 0.1 : f.gx + f.gy + 0.1;
+    entities.push({ depth, draw: () => moving(iso(f.gx, f.gy), 21, () => feature(pipeline)) });
   }
   entities.sort((a, b) => a.depth - b.depth);
   for (const e of entities) e.draw();
