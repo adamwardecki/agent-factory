@@ -155,8 +155,19 @@ test('the report job can only read and dispatch', () => {
   assert.match(section(read('.github/workflows/verify.yml'), 'report'), /permissions: \{ contents: read, actions: write \}/);
 });
 
-test('no workflow asks for an OIDC token in this release', () => {
-  for (const f of [...WORKFLOWS, ...ACTIONS, ...CALLERS.map((c) => `templates/${c}`)]) assert.doesNotMatch(read(f), /id-token/, f);
+// pages.yml publishes site/ and is the one exception: actions/deploy-pages proves itself to GitHub Pages with the job's
+// OIDC token. It is not reusable, no caller references it, and it holds no secret.
+test('no factory workflow asks for an OIDC token in this release', () => {
+  const factory = WORKFLOWS.filter((f) => f !== '.github/workflows/pages.yml');
+  for (const f of [...factory, ...ACTIONS, ...CALLERS.map((c) => `templates/${c}`)]) assert.doesNotMatch(read(f), /id-token/, f);
+});
+
+test('only the Pages deploy job holds id-token, and it runs no repo code', () => {
+  const pages = read('.github/workflows/pages.yml');
+  assert.match(pages, /^permissions:\n {2}contents: read\n/m);
+  assert.equal(pages.match(/id-token: write/g)?.length, 1);
+  assert.doesNotMatch(pages, /\brun:/);
+  assert.doesNotMatch(pages, /secrets\./);
 });
 
 test('the router serialises per repo, and its trigger filter names no login', () => {

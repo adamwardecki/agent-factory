@@ -1,3 +1,5 @@
 node_modules/
 .factory/
 .factory-src/
+.superpowers/
+.DS_Store

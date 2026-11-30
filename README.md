@@ -108,6 +108,12 @@ This performs real GitHub setup after you confirm the installation summary. The 
 Node runs the TypeScript directly; there is no build step. See [the design document](docs/design.md) for architecture
 and implementation details.
 
+The landing page is `site/index.html`, a hand-inked factory drawn on a canvas; `npm run site` serves it with Vite's
+dev server. Its code is ES modules in `site/ink/` (no build step): `pencil.js` draws every stroke, `iso.js` holds the
+projection and shared shapes, `layout.js` places the machines, `sim.js` runs the pipeline, and `components/` has one
+file per machine. Press D on the page for drawing options. Click the bin to queue an issue and the scanner to make the next review request changes. `.github/workflows/pages.yml` deploys `site/` to GitHub
+Pages on every push to `main` that changes it.
+
 ## Limitations
 
 Before a first trial:

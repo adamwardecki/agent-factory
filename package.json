@@ -7,6 +7,8 @@
   "scripts": {
     "test": "node --no-warnings --test tests/*.test.ts",
     "factory": "node --no-warnings cli/factory.ts",
+    "site": "vite site",
+    "site:preview": "vite preview site",
     "typecheck": "tsc",
     "lint": "biome check .",
     "lint:fix": "biome check --write ."
@@ -14,6 +16,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
     "@types/node": "^22.18.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
   }
 }
