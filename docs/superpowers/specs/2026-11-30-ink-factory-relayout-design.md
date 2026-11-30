@@ -71,20 +71,26 @@ six racks, the terminal, the tray, the walls, the grates and the plates.
 
 ### The fix route
 
-`FIX_LOOP` is redrawn from the new scanner back to the pad. It leaves the last belt at `QA` on the side away from
-the inspector, runs over open floor and ends at a corner of the pad that the builder doesn't stand at. Proposed:
-`[[12.8, 10.95], [11.6, 10.95], [11.6, 9.6], [9.0, 9.6], [9.0, 9.1]]`. The existing tests for the fix route (it
+`FIX_LOOP` is redrawn from the new scanner back to the pad. The PR backs out of the arch along the last belt (going
+sideways would take it through the arch's far leg), then runs over open floor to the pad's near-right corner, which
+the builder doesn't stand at: `[[12.8, 9.9], [9.0, 9.9], [9.0, 9.1]]`. The existing tests for the fix route (it
 stays on its drawn path and clear of the builder, the inspector and the belts) apply to it unchanged.
 
 ### Hover zones
 
-- `qa` (CI + Review) is centred on the new scanner: about `gx 11–15, gy 9–12`.
-- `shipping` (Ready) covers the tray: about `gx 11–15, gy 13–16`.
-- `builder` grows to take the strip the old belt pieces left, up to `gx 12`.
-- `intake` (Router) is checked against the router's new spot, so hovering the router still shows the Router tooltip.
+| Zone | gx | gy |
+| --- | --- | --- |
+| `intake` (Router) | 1–10 | 1–6.2 |
+| `planner` | 1–5 | 6.2–11 |
+| `furnace` | 6–10 | 11–15 |
+| `builder` | 6–12 | 6.2–11 |
+| `qa` (CI + Review) | 11–15 | 7–12.5 |
+| `shipping` (Ready) | 11–15 | 12.5–16 |
 
-Exact bounds are set in the plan so the zones don't overlap and every machine is inside its own zone. The
-scanner's click area already comes from `SCANNER`, so it follows on its own.
+Where two zones meet, the earlier one in `ZONES` wins, as now. A test checks every machine and ghost spot is in its
+own zone: the router, bin and crane in `intake`, the pad and builder in `builder`, the second corner, scanner and
+inspector in `qa`, the tray in `shipping`. The scanner's click area already comes from `SCANNER`, so it follows on
+its own.
 
 ### Draw order
 
