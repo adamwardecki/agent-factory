@@ -3,7 +3,7 @@
 
 import { CHIMNEY } from './components/furnace.js';
 import { iso } from './iso.js';
-import { BELT_DROP, BELTS, BIN, BUILDER_SPOT, beltAt, binSlot, CLAW_DROP, CRANE_HOVER_Z, CRANE_REST, FIX_LOOP, FURNACE, GRIP, INSPECTOR_SPOT, PAD, PLANNER_SPOT, QA, ROUTER_SPOT, SWING_FRONT, TRAY } from './layout.js';
+import { BELT_DROP, BIN, BUILDER_SPOT, beltAt, binSlot, CLAW_DROP, CRANE_HOVER_Z, CRANE_REST, FIX_LOOP, FURNACE, GRIP, INSPECTOR_SPOT, LAST_BELT, PAD, PLANNER_SPOT, QA, ROUTER_SPOT, SWING_FRONT, TRAY } from './layout.js';
 
 const initialWorld = () => ({ tick: 0, nextIssue: 107, merged: 0, bugArmed: false });
 export const world = initialWorld();
@@ -320,13 +320,9 @@ export function update() {
 
     case 'MOVE_TO_QA': {
       moveAgentIso(build, build.homeGx, build.homeGy, 0.032);
-      // Ride the belts from the pad -> (11.2, 8.4) -> (11.2, 7.4) -> (12.8, 7.4) -> under the scanner
-      if (p.featurePos.gx < 11.2) {
-        p.featurePos.gx = Math.min(11.2, p.featurePos.gx + BELT_SPEED);
-      } else if (p.featurePos.gx < 12 && p.featurePos.gy > 7.4) {
-        p.featurePos.gy = Math.max(7.4, p.featurePos.gy - BELT_SPEED);
-      } else if (p.featurePos.gx < QA.x) {
-        p.featurePos.gx = Math.min(QA.x, p.featurePos.gx + BELT_SPEED);
+      // Ride the belt from the pad to the second corner, then the last belt down to the scanner.
+      if (p.featurePos.gx < LAST_BELT.center) {
+        p.featurePos.gx = Math.min(LAST_BELT.center, p.featurePos.gx + BELT_SPEED);
       } else if (p.featurePos.gy < QA.y) {
         p.featurePos.gy = Math.min(QA.y, p.featurePos.gy + BELT_SPEED);
       } else {
@@ -408,7 +404,7 @@ export function update() {
 
     case 'SHIPPING_OUT': {
       // Ride the last belt to its end, then tip into the tray.
-      const end = BELTS[5].end - 0.1;
+      const end = LAST_BELT.end - 0.1;
       p.featurePos.gy = Math.min(end, p.featurePos.gy + BELT_SPEED);
       if (p.featurePos.gy >= end) {
         p.timer = 0;

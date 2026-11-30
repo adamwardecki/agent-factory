@@ -7,7 +7,7 @@ import { armPose } from '../site/ink/components/crane.js';
 import { TALKING } from '../site/ink/components/effects.js';
 import { scannerArch } from '../site/ink/components/scanner.js';
 import { boxHull } from '../site/ink/iso.js';
-import { ASSEMBLY_PAD, BELTS, BUILDER_SPOT, beltAt, binSlot, CORNER_CONTROLLER, CRANE_HOVER_Z, CRANE_REST, CRANE_SHOULDER, FIX_LOOP, INSPECTOR_SPOT, PAD, QA, ROUTER_SPOT, SCANNER, SWING_FRONT, TRAY, ZONES } from '../site/ink/layout.js';
+import { ASSEMBLY_PAD, BELTS, BUILDER_SPOT, beltAt, binSlot, CORNER_2, CORNER_CONTROLLER, CRANE_HOVER_Z, CRANE_REST, CRANE_SHOULDER, FIX_LOOP, INSPECTOR_SPOT, LAST_BELT, PAD, QA, ROUTER_SPOT, SCANNER, SWING_FRONT, TRAY, ZONES } from '../site/ink/layout.js';
 import * as sim from '../site/ink/sim.js';
 
 // Runs the simulation until the status line matches `stop`, returning each distinct status in order.
@@ -74,9 +74,10 @@ const fixPath = FIX_LOOP.map(toPt);
 test('beltAt finds the run under a point, or -1', () => {
   assert.equal(beltAt(3, 5), 0);
   assert.equal(beltAt(6, 8.4), 1);
-  assert.equal(beltAt(12.8, 12), 5);
+  assert.equal(beltAt(10.5, 8.4), 2);
+  assert.equal(beltAt(12.8, 12), 3);
   assert.equal(beltAt(6, 6), -1);
-  assert.equal(beltAt(10.72, 8.4), 2); // where runs overlap, the earlier one wins
+  assert.equal(beltAt(12.8, 8.4), -1); // the second corner box is not a belt
 });
 
 test('the builder and the inspector work beside their machines, clear of the belts and the fix path', () => {
@@ -131,7 +132,7 @@ test('a ready PR rides to the end of the last belt and drops into the tray, neve
   assert.ok(furthest <= trayMiddle + 1e-9, `the PR went past the tray, to ${furthest}`);
   // The landing tick also hides the PR, so read where it landed after the loop.
   assert.ok(Math.abs(sim.pipeline.featurePos.gy - trayMiddle) < 1e-9, `landed at ${sim.pipeline.featurePos.gy}, not ${trayMiddle}`);
-  const last = BELTS[5]!;
+  const last = LAST_BELT;
   assert.ok(last.end > TRAY.y1 - 0.3 && last.end < trayMiddle, 'the last belt ends at the tray');
 });
 
@@ -166,8 +167,8 @@ test('only the belt carrying the work is active, and only while it moves', (t) =
   };
   only('BELT_TO_PLANNER', [0]);
   only('BELT_TO_IMPLEMENTER', [1]);
-  only('MOVE_TO_QA', [2, 3, 4, 5]);
-  only('SHIPPING_OUT', [5]);
+  only('MOVE_TO_QA', [2, 3]);
+  only('SHIPPING_OUT', [3]);
   for (const still of ['PLANNING', 'BUILDING', 'FOLDING', 'INSPECTING', 'QA_PASS_HOLD', 'DROPPING']) {
     assert.deepEqual([...(byState.get(still) ?? [])], [-1], `${still} should run no belt`);
   }
@@ -270,4 +271,34 @@ test('the router stands beside the first belt, clear of it and of the crane swin
   }
   sim.reset();
   assert.deepEqual([sim.agents.dispatcher.gx, sim.agents.dispatcher.gy], [ROUTER_SPOT.home.x, ROUTER_SPOT.home.y]);
+});
+
+test('from the pad the line is one straight belt to a second corner, then the last belt runs through the scanner to the tray', () => {
+  assert.equal(BELTS.length, 4);
+  assert.equal(LAST_BELT, BELTS[3]);
+  const toCorner = BELTS[2]!;
+  assert.ok(!toCorner.alongY && toCorner.center === PAD.y && toCorner.start === ASSEMBLY_PAD.x2, 'leaves the pad along x');
+  assert.equal(toCorner.end, CORNER_2.x1, 'meets the second corner');
+  assert.ok(LAST_BELT.alongY && LAST_BELT.center === (CORNER_2.x1 + CORNER_2.x2) / 2, 'turns toward the viewer at the corner');
+  assert.equal(LAST_BELT.start, CORNER_2.y2, 'leaves the corner');
+  assert.equal(QA.x, LAST_BELT.center);
+  assert.ok(SCANNER.y1 - CORNER_2.y2 >= 1.5, 'the scanner stands clear of the turn');
+  assert.ok(QA.y > SCANNER.y1 && QA.y < SCANNER.y2, 'a PR stops under the scan head');
+});
+
+test('a PR rides from the pad to the scanner on the belts and over the second corner', (t) => {
+  t.mock.method(Math, 'random', () => 0.5);
+  sim.reset();
+  const inside = (r: { x1: number; y1: number; x2: number; y2: number }, x: number, y: number) =>
+    x >= r.x1 && x <= r.x2 && y >= r.y1 && y <= r.y2;
+  let rode = 0;
+  for (let i = 0; i < 40_000 && sim.pipeline.state !== 'INSPECTING'; i++) {
+    sim.update();
+    if (sim.pipeline.state !== 'MOVE_TO_QA') continue;
+    const { gx, gy } = sim.pipeline.featurePos;
+    assert.ok(beltAt(gx, gy) >= 0 || inside(CORNER_2, gx, gy) || inside(ASSEMBLY_PAD, gx, gy), `off the line at ${gx}, ${gy}`);
+    rode++;
+  }
+  assert.ok(rode > 0, 'never rode to the scanner');
+  assert.deepEqual([sim.pipeline.featurePos.gx, sim.pipeline.featurePos.gy], [QA.x, QA.y]);
 });

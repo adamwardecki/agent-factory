@@ -46,11 +46,11 @@ export function binSlot(i) {
 export const BELTS = [
   { alongY: true, start: 1.2, end: 7.9, center: 3, dir: 1, chevrons: 3 },
   { alongY: false, start: 3.55, end: 8, center: 8.4, dir: 1, chevrons: 3 },
-  { alongY: false, start: 9.2, end: 10.7, center: 8.4, dir: 1, chevrons: 1 },
-  { alongY: true, start: 7.9, end: 8.9, center: 11.2, dir: -1, chevrons: 0 },
-  { alongY: false, start: 10.7, end: 12.3, center: 7.4, dir: 1, chevrons: 0 },
-  { alongY: true, start: 6.9, end: 13.9, center: 12.8, dir: 1, chevrons: 3 }
+  { alongY: false, start: 9.2, end: 12.3, center: 8.4, dir: 1, chevrons: 2 },
+  { alongY: true, start: 8.9, end: 13.9, center: 12.8, dir: 1, chevrons: 3 }
 ];
+// The run that carries a PR through the scanner to the tray.
+export const LAST_BELT = /** @type {(typeof BELTS)[number]} */ (BELTS[BELTS.length - 1]);
 // The belt under a point, as an index into BELTS, or -1. Where two runs meet, the earlier one wins.
 export function beltAt(gx, gy) {
   return BELTS.findIndex((b) => {
@@ -61,23 +61,24 @@ export function beltAt(gx, gy) {
 
 export const BELT_TOP = 5.4; // height of the belt surface; things ride on it at gz = 3 (their own base)
 export const CORNER_CONTROLLER = { x1: 2.45, y1: 7.9, x2: 3.55, y2: 8.9 };
+// The second corner, where the belt from the pad turns toward the viewer.
+export const CORNER_2 = { x1: 12.3, y1: 7.9, x2: 13.3, y2: 8.9 };
 export const ASSEMBLY_PAD = { x1: 8, y1: 7.8, x2: 9.2, y2: 9.0 };
 export const PAD = { x: (ASSEMBLY_PAD.x1 + ASSEMBLY_PAD.x2) / 2, y: (ASSEMBLY_PAD.y1 + ASSEMBLY_PAD.y2) / 2 };
-// The route back to the pad when review requests changes. It ends at the pad's far-right corner, clear of the
-// builder, who works at the pad's far-left corner.
+// The route back to the pad when review requests changes. The PR backs out of the arch along the last belt, then
+// crosses open floor to the pad's near-right corner, clear of the builder, who works at the pad's far-left corner.
 export const FIX_LOOP = [
-  [12.8, 7.4],
-  [12.8, 4.6],
-  [9.0, 4.6],
-  [9.0, 7.7]
+  [12.8, 9.9],
+  [9.0, 9.9],
+  [9.0, 9.1]
 ];
 
 export const DESK = { x1: 0.94, y1: 7.2, x2: 1.64, y2: 9.8 };
 export const FURNACE = { x1: 6.3, y1: 11.7, x2: 8.5, y2: 13.9 };
-// The scanner arch stands just past the corner where the line turns toward the viewer, clear of the belt that
-// feeds it; a PR stops at QA, under its scan head.
-export const SCANNER = { x: 12.8, y1: 7.95, y2: 8.64 };
-export const QA = { x: 12.8, y: 8.3 };
+// The scanner arch stands on the last belt, clear of the corner where the line turns toward the viewer; a PR stops
+// at QA, under its scan head.
+export const SCANNER = { x: 12.8, y1: 10.6, y2: 11.29 };
+export const QA = { x: 12.8, y: 10.95 };
 
 // Where the builder and the inspector wait (home) and stand while working. The builder works at the far edge of
 // the pad; the inspector stands to the right of the scanner arch, where the viewer sees it beside the arch rather
@@ -88,7 +89,7 @@ export const QA = { x: 12.8, y: 8.3 };
 export const ROUTER_SPOT = { home: { x: 4.0, y: 5.6 }, work: { x: 4.2, y: 5.2 } };
 export const PLANNER_SPOT = { home: { x: 4.4, y: 7.62 }, work: { x: 3.95, y: 7.62 } };
 export const BUILDER_SPOT = { home: { x: 7.7, y: 7.0 }, work: { x: 8.25, y: 7.4 } };
-export const INSPECTOR_SPOT = { home: { x: 14.7, y: 7.5 }, work: { x: 14.55, y: 8.1 } };
+export const INSPECTOR_SPOT = { home: { x: 14.7, y: 10.2 }, work: { x: 14.55, y: 10.75 } };
 // The tray at the end of the last belt that ready PRs drop into. Up to pileMax show as a pile, each `step` high.
 export const TRAY = { x1: 12.15, y1: 14.0, x2: 13.45, y2: 15.3, pileMax: 5, step: 2.4 };
 // The status terminal against the right wall, and the pipes that run from it along the wall.

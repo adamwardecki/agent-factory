@@ -12,7 +12,7 @@ import { floor, walls } from './components/room.js';
 import { scanBeam, scanner, scannerArch } from './components/scanner.js';
 import { terminal } from './components/terminal.js';
 import { archNear, contactShadow, iso, origin } from './iso.js';
-import { BELT_DROP, BELTS, BIN, binSlot, CLAW_DROP, CRANE_BASE, CRANE_HOVER_Z, CRANE_REST, CRANE_SHOULDER, FURNACE, GRID, GRIP, QA, SCANNER, SWING_FRONT, TERMINAL, WALL_H } from './layout.js';
+import { BELT_DROP, BELTS, BIN, binSlot, CLAW_DROP, CRANE_BASE, CRANE_HOVER_Z, CRANE_REST, CRANE_SHOULDER, FURNACE, GRID, GRIP, LAST_BELT, QA, SCANNER, SWING_FRONT, TERMINAL, WALL_H } from './layout.js';
 import { clipInside, clipOutside, PAPER, pen } from './pencil.js';
 
 const canvas = document.getElementById('c');
@@ -62,7 +62,7 @@ const ELEMENTS = {
     }
   },
   scanner: {
-    focus: () => [12.9, 8.3, 14],
+    focus: () => [QA.x, QA.y, 14],
     zoom: 0.8,
     draw: () => {
       // As in the scene: far leg, belt, near leg and beam; then the PR and the near part again over it.
@@ -72,9 +72,8 @@ const ELEMENTS = {
         scanner(SCANNER);
         pen.seed = seed;
       };
-      beltRun(BELTS[4]);
       clipOutside(near, draw);
-      beltRun({ ...BELTS[5], end: 10.2 });
+      beltRun({ ...LAST_BELT, start: QA.y - 2.2, end: QA.y + 1.9 });
       clipInside(near, draw);
       if (state.item) {
         feature({ featurePos: { gx: QA.x, gy: QA.y, gz: 4 }, state: 'INSPECTING', qaResult: null, buildProgress: 100 });

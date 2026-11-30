@@ -145,9 +145,14 @@ export function fixLoop(points) {
   const z = 0.6;
   const pts = points.map(([x, y]) => iso(x, y, z));
   dashed(pts, orange(0.95), 2, [9, 7]);
+  // The arrowhead points along the last leg.
+  const [ax, ay] = points[points.length - 2];
   const [ex, ey] = points[points.length - 1];
-  const e = iso(ex, ey + 0.1, z);
-  const back = iso(ex - 0.25, ey - 0.15, z);
-  const back2 = iso(ex + 0.25, ey - 0.15, z);
+  const len = Math.hypot(ex - ax, ey - ay);
+  const ux = (ex - ax) / len;
+  const uy = (ey - ay) / len;
+  const e = iso(ex + ux * 0.1, ey + uy * 0.1, z);
+  const back = iso(ex - ux * 0.15 - uy * 0.25, ey - uy * 0.15 + ux * 0.25, z);
+  const back2 = iso(ex - ux * 0.15 + uy * 0.25, ey - uy * 0.15 - ux * 0.25, z);
   lines([back, e, back2], 2.2, 0.95, false, { color: ORANGE, single: true });
 }

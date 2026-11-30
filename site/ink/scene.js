@@ -20,6 +20,7 @@ import {
   BELT_TOP,
   BELTS,
   BIN,
+  CORNER_2,
   CORNER_CONTROLLER,
   CRANE_BASE,
   CRANE_SHOULDER,
@@ -28,6 +29,7 @@ import {
   FURNACE,
   GRATES,
   GRID,
+  LAST_BELT,
   PLATES,
   RACKS,
   SCANNER,
@@ -60,7 +62,6 @@ function wallFittings() {
 // and beam), and always from the same pencil seed, so a redraw over a moving PR matches the cached one.
 const SCAN = scannerArch(SCANNER);
 const drawScanner = () => withSeed(70001, () => scanner(SCANNER));
-const LAST_BELT = BELTS[5];
 
 function withSeed(seed, fn) {
   const saved = pen.seed;
@@ -90,11 +91,10 @@ const LINE = [
   ...CORNER_BELT,
   part(70020, () => assemblyPad(ASSEMBLY_PAD), around(ASSEMBLY_PAD, 8)),
   ...beltParts(2),
-  ...beltParts(3),
-  ...beltParts(4),
+  part(70070, () => cornerController(CORNER_2), around(CORNER_2, 8)),
   part(70030, () => furnace(FURNACE), around(FURNACE, 40)),
   part(0, () => clipOutside(archNear(SCAN), drawScanner), around(SCAN, 30)),
-  ...beltParts(5),
+  ...beltParts(3),
   part(0, () => clipInside(archNear(SCAN), drawScanner), around(SCAN, 30)),
   part(70060, () => trayBack(TRAY), around(TRAY, 8))
 ];
