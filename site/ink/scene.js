@@ -122,6 +122,8 @@ export const OVERLAYS = {
 // corner box after it, the scanner arch. These put that back, inside the repainted area only.
 const bounds = (pts) => ({ x1: Math.min(...pts.map((p) => p.x)), y1: Math.min(...pts.map((p) => p.y)), x2: Math.max(...pts.map((p) => p.x)), y2: Math.max(...pts.map((p) => p.y)) });
 const overlaps = (a, b) => a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2;
+// The scanner arch's outline on screen, for checking what it stands in front of.
+const SCAN_BOUNDS = bounds(around(SCAN, SCAN.h + 4));
 BELTS.forEach((b, i) => {
   // Only the later parts that reach the belt's top on screen. The camera only scales and moves, so that holds at
   // every zoom.
@@ -226,13 +228,18 @@ export function drawLive(sim, opts) {
   for (const e of entities) e.draw();
   trayFront(TRAY);
 
-  // The scanner arch is part of the cached floor, so a PR riding under it is drawn over it. Put back the parts in
-  // front of the PR from cached overlays (see OVERLAYS): the near leg and beam over a PR under the arch; the far
-  // leg too (except where the belt covers it) over a PR behind it.
+  // The scanner arch is part of the cached floor, so a PR near it is drawn over it. Put back the parts in front of
+  // the PR from cached overlays (see OVERLAYS): the near leg and beam over a PR under the arch; the whole arch
+  // (except where the belt covers it) over a PR behind it, up the belt or off to its left, wherever the two overlap
+  // on screen.
   const shown = new Set();
   const f = pipeline.featureVisible ? pipeline.featurePos : null;
-  if (f && !(f.gx + 0.42 < SCAN.x1 || f.gx - 0.42 > SCAN.x2 || f.gy - 0.42 >= SCAN.y2 || f.gy + 0.42 < SCAN.y1 - 1)) {
-    shown.add(f.gy + 0.42 <= SCAN.y1 ? 'scan-full' : 'scan-near');
+  if (f) {
+    const [x1, y1, x2, y2] = [f.gx - 0.42, f.gy - 0.42, f.gx + 0.42, f.gy + 0.42];
+    const under = x2 > SCAN.x1 && x1 < SCAN.x2 && y2 > SCAN.y1 && y1 < SCAN.y2;
+    const behind = y2 <= SCAN.y1 || x2 <= SCAN.x1;
+    if (under) shown.add('scan-near');
+    else if (behind && overlaps(bounds(boxHull(x1, y1, x2, y2, f.gz, f.gz + 6)), SCAN_BOUNDS)) shown.add('scan-full');
   }
   for (const name of shown) opts.overlay(name);
   // The overlays repaint the scanner's housing from the cache, so put its armed light back on top.
