@@ -13,35 +13,76 @@ cloning agent-factory or assembling CLI flags. The user chose an interactive wiz
 
 ## Experience
 
-Proposed terminal opening (cyan factory, amber chimney smoke, plain text when color is disabled):
+The revised direction takes inspiration from [PostHog](https://posthog.com/): developer-focused, playful and willing
+to have a little personality. The factory is the centerpiece: warm orange machinery, amber smoke and windows,
+cyan issue crates, and green completed PRs. There is no mascot. Let the user's terminal supply the background,
+including on light themes. Stage headings use a compact colored number.
 
 ```text
-       (  )   (   )
-        )(     )(
-       |  |   |  |
-       |  |___|  |_______
-       |   AGENT FACTORY |
-       |  []  []  []  [] |
-       |______|  |______|
+          .  o                 .
+           o                 o
+          ║ ║               ║ ║
+          ║ ║    /\    /\    ║ ║
+      ┌───╨─╨───/  \__/  \───╨─╨───┐
+      │       A G E N T  F A C T O R Y │
+      │  ▪ ▪ ▪      ┌─────┐     ▪ ▪ ▪ │
+      └─────────────┤ PRs ├───────────┘
+       ═══[ issue ]═╧═════╧═[ PR ]═══▶
 
-  From issues to reviewed pull requests.
+      Let's put your backlog to work.
 
-  1 / 5  Connect your repository
-  Repository     acme/my-project
-  Queue owner    octocat
+      REPO ━━━ CHECKS ─── INSTALL ─── CLAUDE ─── READY
 
-  2 / 5  Configure your checks
-  Install        npm ci
-  Test           npm test
-  Lint           npm run lint
+      01 / CONNECT YOUR REPOSITORY
+      Every factory needs a floor.
 
-  3 / 5  Review and install
-  4 / 5  Connect Claude
-  5 / 5  Your factory is ready for a dry run
+      Repository  › acme/my-project
+      Queue owner › octocat
+
+      Enter to keep · type to edit · Ctrl+C to leave
 ```
 
-Use numbered stages, concise success indicators and a final PR link. Prompts show editable defaults. Avoid mandatory
-animation, screen clearing and extra UI dependencies. Respect `NO_COLOR` and terminal width.
+### Color palette
+
+| Element | True color | ANSI fallback |
+|---|---|---|
+| Factory, active stage | Orange `#FF914D` | Bright yellow |
+| Smoke, lit windows | Amber `#F3C969` | Yellow |
+| Repository values, issue crate | Cyan `#72D6E5` | Cyan |
+| Completed stages, PR crate | Green `#A6D88A` | Green |
+| Main text | Terminal foreground | Default |
+| Secondary text, future stages | Muted terminal foreground | Default/dim |
+
+Use true color when supported, standard ANSI colors otherwise. Preserve readability without assuming a dark terminal.
+The dark-background mockup is a preview, not a forced terminal background.
+
+### Visual behavior
+
+- A compact industrial wordmark, sawtooth factory roof and conveyor carrying an issue toward a PR. The graphic
+  establishes what the product does instead of serving as unrelated decoration.
+- Orange highlights the current stage, completed stages use a green check mark and future stages stay muted. Status is
+  always conveyed in words or symbols as well as color.
+- During actual network work, a small conveyor/spinner animates beside the action being performed. It stops before
+  prompts and never creates an artificial delay or clears the user's terminal history.
+- Under 64 columns, use a stacked title and compact factory instead of squeezing the full scene. Provide ASCII
+  fallbacks for non-Unicode terminals. Honor `NO_COLOR`, `TERM=dumb` and non-interactive output; plain output has no
+  animation or cursor controls. No new UI dependencies.
+
+### Voice
+
+Keep headings and prompts literal; personality belongs in short asides. Use it sparingly, not after every answer.
+
+- Welcome: “Let's put your backlog to work.”
+- Checks: “Quality control. Even robots need it.”
+- Before writes: “Here's what we're installing.” Follow with the actual repository, settings and file changes.
+- Claude setup: “Meet the crew.” Follow with a clear explanation of the credential being requested.
+- Installation PR opened: “Factory assembled. You're holding the keys.” Follow immediately with the precise
+  status: “Installation PR open · dry run configured · merge required.”
+- Cancellation: “Clocking out. See you next shift.” State whether any setup changes have already happened.
+- Errors: a plain explanation and next action. No jokes about missing permissions, credentials or failed writes.
+
+Do not describe the factory as running until it is actually live. A successful installer finishes with the PR link
+and a short remaining-work checklist, not a fake production-complete celebration.
 
 ## Flow
 

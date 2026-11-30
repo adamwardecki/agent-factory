@@ -3,56 +3,70 @@
 Turns GitHub issues labelled `agent:queued` into reviewed pull requests, with Claude Code agents running in GitHub
 Actions. A maintainer queues issues and merges PRs; agents plan, build, review and fix in between.
 
-There is no GitHub App. Agents hold a read-only token and write their output to files. A separate, deterministic
-job checks that output and makes every write with the workflow's `GITHUB_TOKEN`.
+**Status:** pre-release.
 
-**Status:** pre-release. The GitHub behaviour the design rests on was checked with probe workflows in a sandbox repo,
-and three issues have gone from `agent:queued` to ready PRs there, through a maintainer's change request, the queue
-and a rebase (`docs/design.md`, "Phase 0 results" and "Sandbox trial").
-
-## How a stage runs
-
-```
-agent:queued ─► planning ─► (awaiting-approval) ─► building ─► ci ─► in-review ─► fixing ⟲ ─► ready ─► you merge
+```text
+agent:queued → planning → (awaiting-approval) → building → ci → in-review → fixing ↻ → ready → you merge
 ```
 
-Each agent stage is one run of the target repo's `factory-stage.yml`, with three jobs:
-
-| Job | Holds | Does |
-|---|---|---|
-| `prepare` | the signing key, a read-only token | Refuses unless this run is the issue's current attempt. Builds the agent's context. |
-| `agent` | the Claude credential, a read-only token | Runs Claude. Writes a brief, a git bundle and PR text, or a review, to files. |
-| `publish` | the signing key, a write token | Checks every file, then pushes, comments or opens the PR. Runs no code from the target repo. |
-
-The `ci` stage runs `verify` instead of an agent: the repo's configured install, typecheck, lint and test commands
-on the PR head, each in a sandbox, with a read-only token and no secrets. The repo's own CI is not started by the
-factory. It runs on the PR once a maintainer approves the workflow runs.
-
-A change to a risky path (workflows, agent instructions, dependency manifests, and the repo's own list) waits for
-`/approve` before anything runs on the branch.
+Changes to sensitive paths, such as workflows, agent instructions and dependency manifests, wait for `/approve`.
+The factory runs the repository's configured checks before review; maintainers approve the repository's own CI
+runs and merge the finished PR.
 
 ## Installing
 
-You need admin access to the repo, a logged-in `gh` with the `repo` and `workflow` scopes, and Node 22.18 or newer.
-Run the CLI from a clone of this repo at the commit you want to pin; it pins the clone's `HEAD`, which has to be on
-GitHub.
+You need:
+
+- Admin access to the target GitHub repository, with GitHub Actions enabled.
+- Git, Node 22.18 or newer, and GitHub CLI (`gh`) authenticated with the `repo` and `workflow` scopes.
+- Claude Code and a subscription that supports `claude setup-token`.
+
+From **inside your existing project**, run:
 
 ```bash
-git clone https://github.com/adamwardecki/agent-factory && cd agent-factory
-node --no-warnings cli/factory.ts doctor --repo <owner/name>
-node --no-warnings cli/factory.ts init --repo <owner/name> --queue <your-login> --node 24.x --install 'npm ci' --test 'npm test'
+curl -fsSL https://raw.githubusercontent.com/adamwardecki/agent-factory/main/install.sh | bash
 ```
 
-`init` creates the labels, sets `FACTORY_DRY_RUN` to `1`, generates `FACTORY_SIGNING_KEY` and turns on "Allow
-GitHub Actions to create and approve pull requests", each only if it's missing. Then it opens one pull request with
-the two caller workflows, a first `.github/factory.json` (if the repo has none; the flags above fill it in) and the
-`.factory/` line in `.gitignore`. Running it again writes nothing, and it never moves the pin of callers that are
-already installed: that's `upgrade`. What's left is printed:
+The interactive wizard detects your GitHub repository, username and npm scripts, then lets you edit the defaults.
+It creates missing labels and settings, opens an installation PR, and guides you through adding the Claude token.
+It uses a temporary checkout that is removed when setup exits; nothing is cloned into your project.
 
-1. Merge the pull request.
-2. Set the Claude credential: `claude setup-token`, then `gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo <owner/name>`.
-3. Label an issue `agent:queued`. The `factory-router` run logs what it would do and writes nothing.
-4. Go live: `gh variable set FACTORY_DRY_RUN --body 0 --repo <owner/name>`.
+Review and merge the installation PR, then label an issue `agent:queued` using your configured queue login.
+Check the `factory-router` run in the Actions tab: new installations start in dry-run mode, which logs proposed
+actions without starting agents. When it looks right, enable processing:
+
+```bash
+gh variable set FACTORY_DRY_RUN --body 0 --repo OWNER/REPO
+```
+
+Replace `OWNER/REPO` with your repository. Remove and re-add `agent:queued` to start immediately, or wait for the
+scheduled sweep (every 30 minutes by default). Re-running setup preserves existing configuration, secrets and pins.
+
+To select a repository explicitly, install a specific revision, or check an installation:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/adamwardecki/agent-factory/main/install.sh | bash -s -- --repo OWNER/REPO
+curl -fsSL https://raw.githubusercontent.com/adamwardecki/agent-factory/main/install.sh | bash -s -- --ref TAG_OR_SHA
+curl -fsSL https://raw.githubusercontent.com/adamwardecki/agent-factory/main/install.sh | bash -s -- --doctor --repo OWNER/REPO
+```
+
+The default revision is `main`; workflows are pinned to its resolved commit. Use `NO_COLOR=1 bash` in place of `bash`
+to disable colors. The wizard requires a macOS or Linux terminal; `--doctor` also works without one.
+
+### Scripted setup and maintenance
+
+For explicit flags or maintenance commands, use a separate clone of agent-factory. Node runs the CLI directly,
+without `npm install` or a build step. Its current commit must exist on GitHub.
+
+```bash
+git clone https://github.com/adamwardecki/agent-factory
+cd agent-factory
+node --no-warnings cli/factory.ts init --repo OWNER/REPO --queue YOUR_LOGIN --node 24.x --install 'npm ci' --test 'npm test'
+```
+
+Adjust the runtime and commands for your project. A new configuration requires `--queue` and `--test`; optional flags
+include `--install`, `--lint`, `--typecheck`, `--node` and `--python`. Existing `.github/factory.json` files are preserved.
+The CLI prints the remaining setup steps, including the Claude secret and dry-run activation.
 
 The other commands:
 
@@ -68,7 +82,7 @@ issue and comments how to renew the token. `/retry` once it's renewed.
 
 ## Commands
 
-Comment on the issue or its PR. `roles.queue` in `factory.json` may `/retry` and `/stop`; `roles.approve` (the same
+Comment on the issue or its PR. `roles.queue` in `.github/factory.json` may `/retry` and `/stop`; `roles.approve` (the same
 people unless you list others) may `/approve` and `/stop`.
 
 - `/approve`: continue past a risky plan or diff.
@@ -82,12 +96,21 @@ npm ci
 npm run typecheck && npm run lint && npm test
 ```
 
-Node runs the TypeScript directly; there is no build step and no runtime dependency. `router/decide.ts` is the state
-machine and is pure. `router/publish.ts` is the only code that writes a stage's output to GitHub.
+To run the wizard from this checkout against a local project:
+
+```bash
+node --no-warnings cli/wizard-main.ts --project /path/to/your-project
+```
+
+This performs real GitHub setup after you confirm the installation summary. The `curl` URL serves the version on
+`main`, so a new installer change must be merged before it is available there.
+
+Node runs the TypeScript directly; there is no build step. See [the design document](docs/design.md) for architecture
+and implementation details.
 
 ## Limitations
 
-See "Limitations" in `docs/design.md`. The ones to know before a first trial:
+Before a first trial:
 
 - The repo's own required checks run on a factory PR only after a maintainer approves the workflow runs. Once
   approved, they count for the branch's rules.
