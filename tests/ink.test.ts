@@ -7,7 +7,7 @@ import { armPose } from '../site/ink/components/crane.js';
 import { TALKING } from '../site/ink/components/effects.js';
 import { scannerArch } from '../site/ink/components/scanner.js';
 import { boxHull } from '../site/ink/iso.js';
-import { ASSEMBLY_PAD, BELTS, BUILDER_SPOT, beltAt, binSlot, CORNER_CONTROLLER, CRANE_HOVER_Z, CRANE_REST, CRANE_SHOULDER, FIX_LOOP, INSPECTOR_SPOT, PAD, QA, SCANNER, SWING_FRONT, TRAY, ZONES } from '../site/ink/layout.js';
+import { ASSEMBLY_PAD, BELTS, BUILDER_SPOT, beltAt, binSlot, CORNER_CONTROLLER, CRANE_HOVER_Z, CRANE_REST, CRANE_SHOULDER, FIX_LOOP, INSPECTOR_SPOT, PAD, QA, ROUTER_SPOT, SCANNER, SWING_FRONT, TRAY, ZONES } from '../site/ink/layout.js';
 import * as sim from '../site/ink/sim.js';
 
 // Runs the simulation until the status line matches `stop`, returning each distinct status in order.
@@ -257,4 +257,17 @@ test('furnace smoke never drifts over the corner controller or the belt leaving 
   } finally {
     Math.random = random;
   }
+});
+
+test('the router stands beside the first belt, clear of it and of the crane swing', () => {
+  const swing: Pt[] = [CRANE_REST, ...SWING_FRONT, binSlot(0)];
+  for (const s of [ROUTER_SPOT.home, ROUTER_SPOT.work]) {
+    for (const [dx, dy] of [[0, 0], [0.4, 0], [-0.4, 0], [0, 0.4], [0, -0.4]] as const) {
+      assert.equal(beltAt(s.x + dx, s.y + dy), -1, `the router at ${s.x}, ${s.y} stands on a belt`);
+    }
+    const d = Math.min(...swing.slice(0, -1).map((a, k) => distToSegment(s, a, swing[k + 1]!)));
+    assert.ok(d >= 0.9, `the router at ${s.x}, ${s.y} stands under the crane's swing (${d.toFixed(2)} away)`);
+  }
+  sim.reset();
+  assert.deepEqual([sim.agents.dispatcher.gx, sim.agents.dispatcher.gy], [ROUTER_SPOT.home.x, ROUTER_SPOT.home.y]);
 });

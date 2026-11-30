@@ -83,6 +83,9 @@ export const QA = { x: 12.8, y: 8.3 };
 // the pad; the inspector stands to the right of the scanner arch, where the viewer sees it beside the arch rather
 // than behind it. Both are clear of the belts and the fix path (tests/ink.test.ts checks this).
 // The planner stands just behind the belt that leaves the corner, so the belt hides its feet.
+// The router waits beside the first belt, out from in front of the crane so the crane and bin are seen when an
+// issue is lifted. It steps a little toward the belt while the crane works.
+export const ROUTER_SPOT = { home: { x: 4.0, y: 5.6 }, work: { x: 4.2, y: 5.2 } };
 export const PLANNER_SPOT = { home: { x: 4.4, y: 7.62 }, work: { x: 3.95, y: 7.62 } };
 export const BUILDER_SPOT = { home: { x: 7.7, y: 7.0 }, work: { x: 8.25, y: 7.4 } };
 export const INSPECTOR_SPOT = { home: { x: 14.7, y: 7.5 }, work: { x: 14.55, y: 8.1 } };

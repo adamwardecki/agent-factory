@@ -3,7 +3,7 @@
 
 import { CHIMNEY } from './components/furnace.js';
 import { iso } from './iso.js';
-import { BELT_DROP, BELTS, BIN, BUILDER_SPOT, beltAt, binSlot, CLAW_DROP, CRANE_HOVER_Z, CRANE_REST, FIX_LOOP, FURNACE, GRIP, INSPECTOR_SPOT, PAD, PLANNER_SPOT, QA, SWING_FRONT, TRAY } from './layout.js';
+import { BELT_DROP, BELTS, BIN, BUILDER_SPOT, beltAt, binSlot, CLAW_DROP, CRANE_HOVER_Z, CRANE_REST, FIX_LOOP, FURNACE, GRIP, INSPECTOR_SPOT, PAD, PLANNER_SPOT, QA, ROUTER_SPOT, SWING_FRONT, TRAY } from './layout.js';
 
 const initialWorld = () => ({ tick: 0, nextIssue: 107, merged: 0, bugArmed: false });
 export const world = initialWorld();
@@ -112,7 +112,7 @@ const initialPipeline = () => ({
 export const pipeline = initialPipeline();
 
 const initialAgents = () => ({
-  dispatcher: { gx: 4.3, gy: 3.8, homeGx: 4.3, homeGy: 3.8, facing: 1 },
+  dispatcher: { gx: ROUTER_SPOT.home.x, gy: ROUTER_SPOT.home.y, homeGx: ROUTER_SPOT.home.x, homeGy: ROUTER_SPOT.home.y, facing: 1 },
   planner: { gx: PLANNER_SPOT.home.x, gy: PLANNER_SPOT.home.y, homeGx: PLANNER_SPOT.home.x, homeGy: PLANNER_SPOT.home.y, working: false, facing: 1 },
   builder: { gx: BUILDER_SPOT.home.x, gy: BUILDER_SPOT.home.y, homeGx: BUILDER_SPOT.home.x, homeGy: BUILDER_SPOT.home.y, tool: 'NONE', facing: 1 },
   inspector: {
@@ -196,7 +196,7 @@ export function update() {
         moveCrane(CRANE_REST.x, CRANE_REST.y, CRANE_REST.z);
         return;
       }
-      moveAgentIso(disp, 4.1, 3.5, 0.038);
+      moveAgentIso(disp, ROUTER_SPOT.work.x, ROUTER_SPOT.work.y, 0.038);
       const top = binSlot(Math.min(backlog.length, BIN.cap) - 1);
       switch (crane.stage) {
         case 'TO_BIN':
