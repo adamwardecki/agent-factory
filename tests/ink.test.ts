@@ -292,13 +292,16 @@ test('a PR rides from the pad to the scanner on the belts and over the second co
   const inside = (r: { x1: number; y1: number; x2: number; y2: number }, x: number, y: number) =>
     x >= r.x1 && x <= r.x2 && y >= r.y1 && y <= r.y2;
   let rode = 0;
+  let crossedCorner = false;
   for (let i = 0; i < 40_000 && sim.pipeline.state !== 'INSPECTING'; i++) {
     sim.update();
     if (sim.pipeline.state !== 'MOVE_TO_QA') continue;
     const { gx, gy } = sim.pipeline.featurePos;
     assert.ok(beltAt(gx, gy) >= 0 || inside(CORNER_2, gx, gy) || inside(ASSEMBLY_PAD, gx, gy), `off the line at ${gx}, ${gy}`);
+    if (beltAt(gx, gy) < 0 && inside(CORNER_2, gx, gy)) crossedCorner = true;
     rode++;
   }
   assert.ok(rode > 0, 'never rode to the scanner');
+  assert.ok(crossedCorner, 'never crossed the second corner');
   assert.deepEqual([sim.pipeline.featurePos.gx, sim.pipeline.featurePos.gy], [QA.x, QA.y]);
 });

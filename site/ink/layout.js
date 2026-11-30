@@ -51,7 +51,7 @@ export const BELTS = [
 ];
 // The run that carries a PR through the scanner to the tray.
 export const LAST_BELT = /** @type {(typeof BELTS)[number]} */ (BELTS[BELTS.length - 1]);
-// The belt under a point, as an index into BELTS, or -1. Where two runs meet, the earlier one wins.
+// The belt under a point, as an index into BELTS, or -1.
 export function beltAt(gx, gy) {
   return BELTS.findIndex((b) => {
     const [along, across] = b.alongY ? [gy, gx] : [gx, gy];
@@ -83,7 +83,7 @@ export const QA = { x: 12.8, y: 10.95 };
 // Where the builder and the inspector wait (home) and stand while working. The builder works at the far edge of
 // the pad; the inspector stands to the right of the scanner arch, where the viewer sees it beside the arch rather
 // than behind it. Both are clear of the belts and the fix path (tests/ink.test.ts checks this).
-// The planner stands just behind the belt that leaves the corner, so the belt hides its feet.
+// The planner stands just behind the belt that leaves the first corner, so the belt hides its feet.
 // The router waits beside the first belt, out from in front of the crane so the crane and bin are seen when an
 // issue is lifted. It steps a little toward the belt while the crane works.
 export const ROUTER_SPOT = { home: { x: 4.0, y: 5.6 }, work: { x: 4.2, y: 5.2 } };

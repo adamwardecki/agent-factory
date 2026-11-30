@@ -84,7 +84,7 @@ const beltParts = (i) => [
   part(70100 + 10 * i, () => beltBase(BELTS[i]), beltHull(BELTS[i]), i),
   part(70101 + 10 * i, () => beltRails(BELTS[i]), beltHull(BELTS[i]))
 ];
-// The corner controller and the belt leaving it, which stand in front of the planner.
+// The first corner's controller and the belt leaving it, which stand in front of the planner.
 const CORNER_BELT = [part(70010, () => cornerController(CORNER_CONTROLLER), around(CORNER_CONTROLLER, 8)), ...beltParts(1)];
 const LINE = [
   ...beltParts(0),
@@ -119,7 +119,7 @@ export const OVERLAYS = {
   }
 };
 // A belt carrying the work is repainted every frame, over everything drawn after its surface: its own rails, the
-// next belt's end, the scanner arch. These put that back, inside the repainted area only.
+// corner box after it, the scanner arch. These put that back, inside the repainted area only.
 const bounds = (pts) => ({ x1: Math.min(...pts.map((p) => p.x)), y1: Math.min(...pts.map((p) => p.y)), x2: Math.max(...pts.map((p) => p.x)), y2: Math.max(...pts.map((p) => p.y)) });
 const overlaps = (a, b) => a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2;
 BELTS.forEach((b, i) => {
@@ -167,7 +167,7 @@ export function drawLive(sim, opts) {
   const tick = world.tick;
 
   // The belt carrying the work scrolls, with orange chevrons, and what stands in front of it is put back from its
-  // overlay. The planner's corner belt overlay re-runs this.
+  // overlay. The planner's first-corner overlay re-runs this.
   const active = sim.activeBelt();
   const liveBelt = () => {
     if (active < 0) return;

@@ -73,7 +73,7 @@ const ELEMENTS = {
         pen.seed = seed;
       };
       clipOutside(near, draw);
-      beltRun({ ...LAST_BELT, start: QA.y - 2.2, end: QA.y + 1.9 });
+      beltRun({ ...LAST_BELT, start: Math.max(LAST_BELT.start, QA.y - 2.2), end: QA.y + 1.9 });
       clipInside(near, draw);
       if (state.item) {
         feature({ featurePos: { gx: QA.x, gy: QA.y, gz: 4 }, state: 'INSPECTING', qaResult: null, buildProgress: 100 });
