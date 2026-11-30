@@ -10,7 +10,7 @@ import { furnace } from './components/furnace.js';
 import { ghost } from './components/ghost.js';
 import { crate, feature, folding } from './components/items.js';
 import { drawRack } from './components/rack.js';
-import { floor, grate, insetTile, pipe, planningBoard, plate, stripLight, walls } from './components/room.js';
+import { floor, grate, insetTile, planningBoard, plate, stripLight, walls } from './components/room.js';
 import { armedLight, scanBeam, scanner, scannerArch } from './components/scanner.js';
 import { terminal } from './components/terminal.js';
 import { trayBack, trayFront, trayPile } from './components/tray.js';
@@ -54,20 +54,6 @@ function wallFittings() {
   stripLight(L, 1.4, 4.6, 37.5, 40.5);
   stripLight(L, 12.2, 15.2, 37.5, 40.5);
   planningBoard(6.5, 10.3, 22, 39);
-  pipe(
-    [
-      [0.32, 0.32, 3],
-      [0.32, 0.32, WALL_H - 2]
-    ],
-    2.6
-  );
-  pipe(
-    [
-      [0.3, 6.45, 13],
-      [0.3, 10.35, 13]
-    ],
-    2.4
-  );
 }
 
 // The scanner arch over the last belt is drawn in two parts with the belt between them (far leg, belt, near leg
