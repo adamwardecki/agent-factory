@@ -1,5 +1,5 @@
 // Server rack: rounded body on four feet, a vented lid, a front with a door and a control panel, and a
-// side panel with a fan or louvres. Matches the study page (rack.html).
+// side panel with a fan or louvres.
 
 import { block, FACE_PX, faceOval, faceRect, fu, fz, iso, roundedBox, screw } from '../iso.js';
 import { capsule, clipTo, curve, ellipse, fill, line, PAPER, pen, roundRect, softShadow, streaks, tone } from '../pencil.js';

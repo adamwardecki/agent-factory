@@ -48,16 +48,12 @@ export function beltSurface(b, o = {}) {
   }
 }
 
-// One straight run. alongY: runs along y at x = center, otherwise along x at y = center. dir: +1 or -1.
-export function beltRun(b) {
-  beltBase(b);
-  beltRails(b);
-}
-
 const HALF = 0.5;
 const boxOn = ({ alongY, center }) => (u1, v1, u2, v2, z0, h, o) =>
   alongY ? block(center + v1, u1, center + v2, u2, z0, h, o) : block(u1, center + v1, u2, center + v2, z0, h, o);
 
+// One straight run is drawn in two parts, so things can stand between them. alongY: runs along y at x = center,
+// otherwise along x at y = center. dir: +1 or -1.
 // A run's legs, frame and surface: everything under the rails.
 export function beltBase(b) {
   const { alongY, start, end, center } = b;
