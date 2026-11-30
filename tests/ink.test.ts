@@ -7,7 +7,7 @@ import { armPose } from '../site/ink/components/crane.js';
 import { TALKING } from '../site/ink/components/effects.js';
 import { scannerArch } from '../site/ink/components/scanner.js';
 import { boxHull } from '../site/ink/iso.js';
-import { ASSEMBLY_PAD, BELTS, BUILDER_SPOT, beltAt, binSlot, CORNER_2, CORNER_CONTROLLER, CRANE_HOVER_Z, CRANE_REST, CRANE_SHOULDER, FIX_LOOP, INSPECTOR_SPOT, LAST_BELT, PAD, QA, ROUTER_SPOT, SCANNER, SWING_FRONT, TRAY, ZONES } from '../site/ink/layout.js';
+import { ASSEMBLY_PAD, BELTS, BIN, BUILDER_SPOT, beltAt, binSlot, CORNER_2, CORNER_CONTROLLER, CRANE_BASE, CRANE_HOVER_Z, CRANE_REST, CRANE_SHOULDER, FIX_LOOP, FURNACE, INSPECTOR_SPOT, LAST_BELT, PAD, PLANNER_SPOT, QA, ROUTER_SPOT, SCANNER, SWING_FRONT, TRAY, ZONES } from '../site/ink/layout.js';
 import * as sim from '../site/ink/sim.js';
 
 // Runs the simulation until the status line matches `stop`, returning each distinct status in order.
@@ -304,4 +304,24 @@ test('a PR rides from the pad to the scanner on the belts and over the second co
   assert.ok(rode > 0, 'never rode to the scanner');
   assert.ok(crossedCorner, 'never crossed the second corner');
   assert.deepEqual([sim.pipeline.featurePos.gx, sim.pipeline.featurePos.gy], [QA.x, QA.y]);
+});
+
+test('every machine and ghost is inside its own hover zone', () => {
+  // As the page does: the first zone in the list that holds the point.
+  const zoneAt = (x: number, y: number) => ZONES.find((z) => x >= z.gx1 && x <= z.gx2 && y >= z.gy1 && y <= z.gy2)?.id ?? null;
+  const mid = (r: { x1: number; y1: number; x2: number; y2: number }): [number, number] => [(r.x1 + r.x2) / 2, (r.y1 + r.y2) / 2];
+  const expected: [string, [number, number]][] = [
+    ['intake', mid(BIN)],
+    ['intake', mid(CRANE_BASE)],
+    ['intake', [ROUTER_SPOT.home.x, ROUTER_SPOT.home.y]],
+    ['planner', [PLANNER_SPOT.home.x, PLANNER_SPOT.home.y]],
+    ['furnace', mid(FURNACE)],
+    ['builder', [PAD.x, PAD.y]],
+    ['builder', [BUILDER_SPOT.work.x, BUILDER_SPOT.work.y]],
+    ['qa', mid(CORNER_2)],
+    ['qa', [QA.x, QA.y]],
+    ['qa', [INSPECTOR_SPOT.work.x, INSPECTOR_SPOT.work.y]],
+    ['shipping', mid(TRAY)]
+  ];
+  for (const [id, [x, y]] of expected) assert.equal(zoneAt(x, y), id, `${x}, ${y} should be in ${id}`);
 });

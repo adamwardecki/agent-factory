@@ -113,7 +113,7 @@ export const ZONES = [
     gx1: 1,
     gy1: 1,
     gx2: 10,
-    gy2: 5,
+    gy2: 6.2,
     title: 'Router',
     badge: 'factory-router.yml',
     desc: 'A maintainer labels an issue agent:queued. The router checks who queued it and starts the next stage, one issue at a time. /stop and /retry are comments on the issue.'
@@ -121,7 +121,7 @@ export const ZONES = [
   {
     id: 'planner',
     gx1: 1,
-    gy1: 6,
+    gy1: 6.2,
     gx2: 5,
     gy2: 11,
     title: 'Planner',
@@ -141,8 +141,8 @@ export const ZONES = [
   {
     id: 'builder',
     gx1: 6,
-    gy1: 5,
-    gx2: 11,
+    gy1: 6.2,
+    gx2: 12,
     gy2: 11,
     title: 'Builder',
     badge: 'factory-stage.yml · building',
@@ -151,9 +151,9 @@ export const ZONES = [
   {
     id: 'qa',
     gx1: 11,
-    gy1: 4,
+    gy1: 7,
     gx2: 15,
-    gy2: 10,
+    gy2: 12.5,
     title: 'CI + Review',
     badge: 'verify · in-review',
     desc: "verify runs the repo's install, typecheck, lint and test commands on the PR head, each in a sandbox with no secrets. Then a reviewer agent reviews the diff; requested changes loop back to fixing."
@@ -161,9 +161,9 @@ export const ZONES = [
   {
     id: 'shipping',
     gx1: 11,
-    gy1: 11,
+    gy1: 12.5,
     gx2: 15,
-    gy2: 15,
+    gy2: 16,
     title: 'Ready',
     badge: 'you merge',
     desc: 'The PR is marked ready for review. Nothing merges itself: a maintainer reads it and merges.'
