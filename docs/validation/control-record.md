@@ -18,6 +18,11 @@ Unit tests cover the format, the reader and the control workflow's decisions aga
 | C | GraphQL returns the bot's author as `github-actions` / `Bot` under the Actions token | PENDING |
 | D | A refused or failed request concludes the run `failure`, and a rerun is refused | PENDING |
 | E | Two quick dispatches are serialised and their revisions strictly increase | PENDING |
+| F | Task 1.2: a pause and a `/stop` between two writes of a real stage run stop the second write (sandbox trial, below) | PENDING |
+| G | Task 1.2: the router reads its own state comment back right after writing it (the expected-state compare depends on it) | PENDING |
+| H | Task 1.2: the request cost of one guard (control, comments, editors, three contents reads) times the writes of a stage fits the token's limits | PENDING |
+| I | Task 1.2: `job.workflow_sha` as a step input of a reusable workflow equals the commit its caller pins, so a fresh install passes the pin check | PENDING |
+| J | Task 1.2: while paused, a router run woken by a real `/stop` comment persists the blocked state and cancels; a `/approve` writes nothing | PENDING |
 
 Evidence to record per gate (no secrets, no tokens, no signing key, no comment bodies): sandbox repository, factory commit SHA, run URLs, timestamps, expected and observed outcome, manual interventions.
 
@@ -160,3 +165,44 @@ If the control record is unreadable, or the thread exceeds the page bound, `paus
 | 3 | A non-role actor writes nothing; revisions strictly increase under concurrent dispatches | `tests/control-main.test.ts`, `tests/workflows.test.ts` | gates A, E |
 | 4 | A failed, cancelled or rerun resume leaves the variable set and writes nothing | workflow side: `tests/control-main.test.ts`; variable side: Task 1.3 | gate D |
 | 5 | A live trial shows a running job observing a pause record within one workflow run | n/a | gate 3 |
+
+## Task 1.2: guards at every mutation (what the unit tests cannot show)
+
+`router/mutations.ts` puts a guard immediately before every REST mutation, every GraphQL mutation (classified by operation: only a document that is a `query` and holds no `mutation` or `subscription` is a read) and the git push of the publish job (after its `ls-remote`). The guard re-reads the signed control record (`readControl` bound to the captured `FACTORY_CONTROL_ISSUE`) and the captured `FACTORY_PAUSED` value, the issue's signed state, any authorized `/stop` that is newer than the stage and not yet reconciled (issue thread and PR thread, with the edit history read for each candidate), and all installed caller pins on the default branch against `job.workflow_sha`. It never retries. A guard that cannot read what it needs refuses. A request already sent finishes; nothing is rolled back.
+
+Interpretation choices to review:
+
+- **Publisher.** Authority lost (paused, stale attempt, newer attempt, pending `/stop`) makes `publish` return `stopped` and the job succeeds, as before. A guard that could not tell (control or state unreadable, a caller pin that is not this release, an unreadable caller) throws, so the job fails with `::error::`; either way the write it guarded was not sent. A run blocked at its current attempt still reports success to the router. Task 1.4 must classify that, it is not new.
+- **Roles for `/stop`.** The publisher loads `version` and `roles` of `factory.json` once, when it starts (`loadControlRoles`, the same loader the control workflow uses); permission levels are looked up fresh at each guard. If the roles cannot be loaded nothing is published, because a `/stop` could not be recognised.
+- **Router while paused.** The startup return is gone. Paused (the record, a retired key, a broken control issue or the captured value) or with an unreadable control, the router still reads, and processes an authorized `/stop` from its event or from a comment no event delivered (`IssueSnapshot.lastStop`, whatever command followed it). It writes only the blocked state with its label, and the cancellation. The "Factory stopped" comment is work and is not written while paused. It never dispatches, approves, retries, queues or reacts to a run report. An unreadable control also fails the run so that someone looks.
+- **Stop context cannot do work.** The stop guard never reads the control and skips the pin check (a stop only invalidates; an upgrade in flight must not prevent one). Its client allows only an issue comment, an issue label and a run cancellation: anything else is `stop-only`. It still verifies that the issue's signed state is the one the router loaded, and that an authorized stop is pending (or, after its own save, that the saved blocked-by-stop state is current).
+- **Cancellation** goes through the raw client, not behind the pause, but is skipped when an earlier action for the same issue was blocked: a stop that was withdrawn must not cancel a run.
+- **Expected state.** The router compares the freshly read signed state with the one it loaded for every write, and advances it after each of its own successful saves, so the label writes and the dispatch that follow a save are allowed. Another run or a person changing the issue in between makes the rest of that issue's actions `state-changed`. This relies on GitHub listing a comment right after it was written (gate G).
+- **Installed pins.** Every `uses: <owner>/<repo>/.github/workflows/<file>@<ref>` line of `factory-router.yml`, `factory-stage.yml` (two) and, if installed, `factory-control.yml` on the default branch must equal the commit of the running reusable workflow. A missing required caller, a caller with no pin or a moving ref blocks. Preparation refuses early on the same checks (and on a pause) when its caller passes the commit; the verify workflow does not, because it writes nothing the guards protect.
+- **Prepare refusal costs an attempt.** A refused prepare fails the job, so no report goes out; after resume the sweep sees a failed run and spends an attempt on it, as it does for any failed run. Acceptable for the bridge, flagged for Task 1.4.
+- **Callers.** Router and stage callers pass `vars.FACTORY_CONTROL_ISSUE` as the new optional input `control_issue`; interface, state and output versions stay 1. The key reaches the same steps as before (router, prepare, publish); the agent job gets none of the new values.
+
+### Gate F: stop and pause between two writes of a real stage run
+
+Needs the sandbox from the setup above, with the callers rendered from this commit (`control_issue` passed), dry-run off and a plan that takes long enough to act in (a build stage is best).
+
+1. Queue an issue and let it reach `building`. While the agent job runs, comment `/stop` as a role holder. When the publish job starts, expected: its log says `Not writing (...)` with reason `stop-requested` or `stale-attempt`, no PR is opened, and the issue is blocked by the router's own run.
+2. Repeat, dispatching `mode=pause` on the control workflow instead while the agent runs. Expected: the publish job logs reason `paused` before its first write; the router run woken by the report processes nothing; a `/stop` comment is still reconciled while paused (gate J).
+3. To catch a pause between two writes, dispatch `mode=pause` as soon as the plan stage's brief comment appears (its label write follows within seconds). Record whether the label was refused, and any write that landed after the pause run concluded, with the time difference. A request already in flight finishing is expected and is not a failure.
+4. Record repository, factory commit, run URLs, timestamps, expected and observed outcomes.
+
+### Gate G: read-after-write
+
+Comment-list immediately after the router's own state comment write, a hundred times in a loop on the sandbox: the newest signed state must be the one just written every time. Any miss would make a router write block itself with `state-changed` (a safe failure, but one that stops work).
+
+### Gate H: request cost
+
+Run one full plan, build, verify, review stage cycle and count API requests per guard from the run logs (`GITHUB_TOKEN` rate limit headers): control thread (one GraphQL request per page of 100 comments), issue thread, PR thread, editors (one GraphQL request only when a `/stop` is present), three contents reads. Multiply by the writes of the largest stage (the build publish: push, PR, plus the comment idempotency reads that are not guarded). Record whether the secondary rate limit is comfortable.
+
+### Gate I: the running commit
+
+In a freshly installed sandbox, run any stage and confirm the prepare and publish logs show no `pin-mismatch`: `job.workflow_sha` in a step `with:` input is the called workflow's commit and equals the caller's pin. Then merge an upgrade PR (callers move to another commit) while a stage runs and confirm the publish job fails with `pin-mismatch` and writes nothing.
+
+### Gate J: stop while paused
+
+Pause with `mode=pause`, then comment `/stop` on an active issue, then `/approve` on another waiting issue. Expected: the router run for the stop writes the blocked state and label and cancels the stage run; the `/approve` run writes nothing and dispatches nothing. Resume afterwards and confirm the issue stays blocked and the stopped attempt is not republished.

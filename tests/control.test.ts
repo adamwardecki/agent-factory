@@ -1,0 +1,198 @@
+// What a guard decides, before any mutation: the control record and the captured pause, the installed caller pins,
+// the issue's fresh signed state, and a /stop that arrived but was not yet reconciled.
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { ROUTER_LOGIN } from '../router/config.ts';
+import { ControlBlocked, type ControlDeps, checkControl, checkPins, parsePins } from '../router/control.ts';
+import { type ControlRecord, readControl, recordHash, renderControlRecord } from '../router/control-record.ts';
+import type { Gh } from '../router/github.ts';
+import { guardPublication } from '../router/mutations.ts';
+import type { PublishInput } from '../router/publish.ts';
+import { fake, fakeRepo } from './fake-github.ts';
+import { AFTER, ATTEMPT, BEFORE, controlCaller, controls, ISSUE, KEY, NOT_PAUSED, OTHER_SHA, PAUSED, PR, person, routerCaller, SHA, stageCaller, state, world } from './guard-fixtures.ts';
+
+const input = (extra: Partial<PublishInput> = {}): PublishInput => ({
+  stage: 'build',
+  issue: ISSUE,
+  attempt: ATTEMPT,
+  baseSha: 'b'.repeat(40),
+  branchSha: null,
+  gatedSha: null,
+  pr: null,
+  fixReason: null,
+  defaultBranch: 'main',
+  factorySha: SHA,
+  ...extra,
+});
+
+const reason = async (p: Promise<unknown>): Promise<string> => {
+  try {
+    await p;
+  } catch (err) {
+    assert.ok(err instanceof ControlBlocked, `a ControlBlocked, not ${String(err)}`);
+    return err.reason;
+  }
+  return 'allowed';
+};
+
+// A guard that cannot read something must stop, whatever it is that the API refuses.
+const failing = (gh: Gh, pattern: RegExp): Gh => ({
+  repo: gh.repo,
+  call: async (method, path, body) => {
+    if (pattern.test(`${method} ${path}`)) throw new Error('GitHub answered 500');
+    return gh.call(method, path, body);
+  },
+});
+
+test('with nothing wrong, a publication guard lets the write through', async () => {
+  const w = world();
+  await guardPublication(input(), controls(w).deps);
+});
+
+test('a pause in the signed record blocks, and so does the captured FACTORY_PAUSED value', async () => {
+  const w = world();
+  assert.equal(await reason(guardPublication(input(), controls(w, PAUSED).deps)), 'paused');
+  // A resume record does not lift the value the caller captured when the run started.
+  assert.equal(await reason(guardPublication(input(), controls(w, NOT_PAUSED, { captured: '1' }).deps)), 'paused');
+  assert.equal(await reason(checkControl(controls(w, { record: null, retired: true }).deps)), 'paused', 'a retired key means paused');
+  assert.equal(await reason(checkControl(controls(w, { record: null, retired: false, broken: 'the control issue is missing' }).deps)), 'paused', 'so does a broken control issue');
+});
+
+test('the pause is read fresh on every guard call, not once', async () => {
+  const w = world();
+  let paused = false;
+  const c = controls(w, () => (paused ? PAUSED : NOT_PAUSED));
+  await guardPublication(input(), c.deps);
+  paused = true;
+  assert.equal(await reason(guardPublication(input(), c.deps)), 'paused');
+  assert.equal(c.reads(), 2);
+});
+
+test('an unreadable control fails closed, however it fails', async () => {
+  const w = world();
+  const throwing = controls(w, () => {
+    throw new Error('GitHub answered 403');
+  });
+  assert.equal(await reason(guardPublication(input(), throwing.deps)), 'control-unreadable');
+  const c = controls(w);
+  // The real reader over a control issue GitHub cannot answer for.
+  const repo = fake(fakeRepo({ issues: [{ number: 3, labels: [], author: ROUTER_LOGIN, thread: [] }] }));
+  const down: ControlDeps = { ...c.deps, gh: failing(repo.host.gh, /graphql/), readControl: (gh, key) => readControl(gh, key, '3') };
+  assert.equal(await reason(checkControl(down)), 'control-unreadable');
+});
+
+test('the signed record read through the real reader pauses a guard, and a resume record releases it', async () => {
+  const rec = (rev: number, prev: string | null, paused: boolean): ControlRecord => ({ version: 1, rev, prev, paused, actor: 'alice', at: '2026-11-10T08:00:00.000Z' });
+  const first = renderControlRecord(KEY, 3, rec(1, null, false));
+  const second = renderControlRecord(KEY, 3, rec(2, recordHash(first), true));
+  const third = renderControlRecord(KEY, 3, rec(3, recordHash(second), false));
+  const guard = async (bodies: string[]) => {
+    const repo = fake(fakeRepo({ issues: [{ number: 3, labels: [], author: ROUTER_LOGIN, thread: bodies.map((body) => ({ author: ROUTER_LOGIN, body })) }] }));
+    const c = controls(world(), NOT_PAUSED, { gh: repo.host.gh, readControl: (gh, key) => readControl(gh, key, '3') });
+    return reason(checkControl(c.deps));
+  };
+  assert.equal(await guard([first, second]), 'paused');
+  assert.equal(await guard([first, second, third]), 'allowed');
+});
+
+test('installed caller pins must all equal the commit the guard runs from', async () => {
+  const mismatch = async (pins: Record<string, string | null>) => reason(checkPins(world(state('building'), { pins }).gh, 'main', SHA));
+  assert.equal(await mismatch({}), 'allowed');
+  assert.equal(await mismatch({ 'factory-router.yml': routerCaller(OTHER_SHA) }), 'pin-mismatch');
+  assert.equal(await mismatch({ 'factory-stage.yml': stageCaller(SHA, OTHER_SHA) }), 'pin-mismatch', 'one stale pin among several is a mismatch');
+  assert.equal(await mismatch({ 'factory-stage.yml': stageCaller(OTHER_SHA, SHA) }), 'pin-mismatch');
+  assert.equal(await mismatch({ 'factory-control.yml': controlCaller(OTHER_SHA) }), 'pin-mismatch', 'the control caller counts when it is installed');
+  assert.equal(await mismatch({ 'factory-control.yml': controlCaller(SHA) }), 'allowed');
+  assert.equal(await mismatch({ 'factory-router.yml': null }), 'pin-unreadable', 'a required caller that is gone');
+  assert.equal(await mismatch({ 'factory-stage.yml': 'name: factory-stage\n' }), 'pin-unreadable', 'a caller with no pin');
+  assert.equal(await mismatch({ 'factory-stage.yml': stageCaller('main') }), 'pin-mismatch', 'a moving ref is not a pin');
+});
+
+test('a malformed factory commit, or a pin read that fails, blocks', async () => {
+  const w = world();
+  for (const factorySha of ['', 'main', SHA.slice(1), SHA.toUpperCase()]) assert.equal(await reason(guardPublication(input({ factorySha }), controls(w).deps)), 'pin-mismatch', factorySha);
+  assert.equal(await reason(guardPublication(input(), controls(w, NOT_PAUSED, { gh: failing(w.gh, /contents\/\.github\/workflows/) }).deps)), 'pin-unreadable');
+});
+
+test('a pin change while the job runs blocks the next guard', async () => {
+  const w = world();
+  const c = controls(w);
+  await guardPublication(input(), c.deps);
+  w.setFile('factory-stage.yml', stageCaller(OTHER_SHA));
+  assert.equal(await reason(guardPublication(input(), c.deps)), 'pin-mismatch');
+});
+
+test('parsePins reads every workflow pin line and nothing else', () => {
+  assert.deepEqual(parsePins(stageCaller(SHA, OTHER_SHA)), [SHA, OTHER_SHA]);
+  assert.deepEqual(parsePins('# uses: o/agent-factory/.github/workflows/router.yml@aaaa\nname: x\n'), [], 'a comment is not a pin');
+  assert.deepEqual(parsePins("    uses: o/agent-factory/.github/workflows/router.yml@main # v1\n"), ['main']);
+  assert.deepEqual(parsePins('    uses: actions/checkout@abc\n'), [], 'only the factory workflows');
+});
+
+test('a new authorized stop rejects publication before the sweep has reconciled it', async () => {
+  const w = world();
+  w.say('alice', '/stop');
+  await assert.rejects(guardPublication(input(), controls(w).deps), /stop/);
+  assert.equal(await reason(guardPublication(input(), controls(w).deps)), 'stop-requested');
+});
+
+test('an unauthorized stop is ignored', async () => {
+  const w = world();
+  w.say('mallory', '/stop');
+  await guardPublication(input(), controls(w).deps);
+});
+
+test('a stop edited by someone without the role is ignored, and one edited by its author or a role holder stands', async () => {
+  const w = world();
+  w.say('alice', '/stop', AFTER, 'mallory');
+  await guardPublication(input(), controls(w).deps);
+  const own = world();
+  own.say('alice', '/stop', AFTER, 'alice');
+  assert.equal(await reason(guardPublication(input(), controls(own).deps)), 'stop-requested');
+});
+
+test('a stop from before the stage began is old news, and a later command does not hide a newer stop', async () => {
+  const old = world();
+  old.say('alice', '/stop', BEFORE);
+  await guardPublication(input(), controls(old).deps);
+  const hidden = world();
+  hidden.say('alice', '/stop', AFTER);
+  hidden.say('alice', '/retry', '2026-11-10T09:40:00Z');
+  assert.equal(await reason(guardPublication(input(), controls(hidden).deps)), 'stop-requested');
+});
+
+test('a stop commented on the PR counts, from the PR the state or the job names', async () => {
+  const viaJob = world(state('in-review'));
+  viaJob.f.repo.issues.find((i) => i.number === PR)?.thread?.push(person('alice', '/stop'));
+  assert.equal(await reason(guardPublication(input({ stage: 'review', pr: PR, gatedSha: 'c'.repeat(40) }), controls(viaJob).deps)), 'stop-requested');
+  const viaState = world(state('in-review', { pr: PR }));
+  viaState.f.repo.issues.find((i) => i.number === PR)?.thread?.push(person('alice', '/stop'));
+  assert.equal(await reason(guardPublication(input({ stage: 'review' }), controls(viaState).deps)), 'stop-requested');
+});
+
+test('a stop is judged against the roles in factory.json, including permission levels looked up now', async () => {
+  const w = world();
+  w.say('bob', '/stop');
+  const levels = controls(w, NOT_PAUSED, { roles: { queue: [{ level: 'write' }], approve: [{ level: 'admin' }] } });
+  // bob is not a collaborator: no permission, no authority.
+  await guardPublication(input(), levels.deps);
+  w.f.repo.collaborators = new Map([['bob', 'write']]);
+  assert.equal(await reason(guardPublication(input(), levels.deps)), 'stop-requested');
+});
+
+test('a run that is no longer the current attempt is stale, and state that cannot be read blocks', async () => {
+  const stale = [state('blocked', { blockedFrom: 'building', blockedFor: 'stop', attempt: undefined }), state('building', { attempt: 'newer1' }), state('ci'), null];
+  for (const st of stale) assert.equal(await reason(guardPublication(input(), controls(world(st)).deps)), 'stale-attempt');
+  const w = world();
+  assert.equal(await reason(guardPublication(input(), controls(w, NOT_PAUSED, { gh: failing(w.gh, /issues\/7\/comments/) }).deps)), 'state-unreadable');
+  assert.equal(await reason(guardPublication(input(), controls(w, NOT_PAUSED, { gh: failing(w.gh, /graphql/) }).deps)), 'allowed', 'no stop comment, so the editors need no lookup');
+  w.say('alice', '/stop');
+  assert.equal(await reason(guardPublication(input(), controls(w, NOT_PAUSED, { gh: failing(w.gh, /graphql/) }).deps)), 'state-unreadable', 'a stop whose editors cannot be read cannot be dismissed');
+});
+
+test('the reasons are stable and say what stopped the write', async () => {
+  const w = world();
+  await assert.rejects(guardPublication(input(), controls(w, PAUSED).deps), (e: unknown) => e instanceof ControlBlocked && e.reason === 'paused' && /paused/.test(e.message));
+  await assert.rejects(guardPublication(input({ factorySha: OTHER_SHA }), controls(w).deps), (e: unknown) => e instanceof ControlBlocked && e.reason === 'pin-mismatch' && /reconcil/.test(e.message));
+});

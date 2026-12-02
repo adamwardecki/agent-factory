@@ -4,7 +4,8 @@
 import type { Host } from '../cli/host.ts';
 import { GitHubError } from '../router/github.ts';
 
-export type FakeComment = { author: string; body: string };
+// at: created_at as the REST listing shows it. editedBy: who last edited it, as GraphQL's `editor` shows it (REST login style).
+export type FakeComment = { author: string; body: string; at?: string; editedBy?: string };
 
 export type FakeRepo = {
   admin: boolean;
@@ -70,6 +71,7 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
   const writes: string[] = [];
   const secretValues = new Map<string, string>();
   let nextPr = 100;
+  const posted = new Map<number, number>(); // comment id -> the issue it was last created on
   const R = `/repos/${name}`;
 
   // The control issue's comments as GraphQL returns them: `comments(last: 100, before: $before)` is the newest page
@@ -78,6 +80,20 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
   function graphql(b: Record<string, unknown>): unknown {
     const vars = (b.variables ?? {}) as Record<string, unknown>;
     const query = String(b.query);
+    // commentEditors: who last edited each comment. A node id is T<issue>_<i> (the thread), as the REST listing names them.
+    if (query.includes('nodes(ids: $ids)')) {
+      const ids = (vars.ids ?? []) as string[];
+      const thread = repo.issues.flatMap((i) => (i.thread ?? []).map((c, k) => ({ id: `T${i.number}_${k}`, c })));
+      return {
+        data: {
+          nodes: ids.map((id) => {
+            const hit = thread.find((t) => t.id === id);
+            const editor = hit?.c.editedBy;
+            return { __typename: 'IssueComment', id, editor: editor ? { login: editor.replace(/\[bot\]$/, ''), __typename: editor.endsWith('[bot]') ? 'Bot' : 'User' } : null, lastEditedAt: editor ? '2026-11-14T00:00:01Z' : null };
+          }),
+        },
+      };
+    }
     if (!query.includes('comments(last: 100, before: $before)')) throw new Error(`the fake GitHub has no GraphQL query ${query.slice(0, 40)}`);
     const issue = repo.issues.find((i) => i.number === vars.number && `${vars.owner}/${vars.name}` === name);
     if (!issue) return { data: { repository: { issue: null } }, errors: [{ type: 'NOT_FOUND', path: ['repository', 'issue'], message: `Could not resolve to an Issue with the number of ${String(vars.number)}.` }] };
@@ -169,17 +185,29 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
       if (method === 'DELETE') repo.variables.delete(v);
       return method === 'GET' ? { name: v, value: repo.variables.get(v) } : undefined;
     }
+    // PATCH /issues/comments/{id}: edits the comment last created with that id (ids are per thread here, so the newest wins).
+    m = new RegExp(`^${R}/issues/comments/(\\d+)$`).exec(route);
+    if (m?.[1] && method === 'PATCH') {
+      const at = Number(m[1]) - 1;
+      const where = posted.get(Number(m[1]));
+      // A comment the test seeded was never posted: only a state comment is ever edited, so look for one at that place.
+      const comment = repo.issues.find((i) => i.number === where)?.thread?.[at] ?? repo.issues.map((i) => i.thread?.[at]).find((c) => c?.body.startsWith('<!-- factory:state'));
+      if (!comment) return fail(404, what);
+      comment.body = String(b.body);
+      return {};
+    }
     m = new RegExp(`^${R}/issues/(\\d+)/comments$`).exec(route);
     if (m?.[1]) {
       const issue = repo.issues.find((i) => i.number === Number(m?.[1]));
       if (method === 'POST') {
         if (!issue) return fail(404, what);
         issue.thread = [...(issue.thread ?? []), { author: 'github-actions[bot]', body: String(b.body) }];
+        posted.set((issue.comments?.length ?? 0) + issue.thread.length, issue.number);
         return { id: (issue.comments?.length ?? 0) + issue.thread.length };
       }
       if (Number(q.get('page') ?? '1') > 1) return [];
       const rest = (issue?.comments ?? []).map((body, i) => ({ id: i + 1, node_id: `C_${i}`, user: { login: 'github-actions[bot]' }, body, created_at: '2026-11-14T00:00:00Z' }));
-      return [...rest, ...(issue?.thread ?? []).map((c, i) => ({ id: i + 1, node_id: `T_${i}`, user: { login: c.author }, body: c.body, created_at: '2026-11-14T00:00:00Z' }))];
+      return [...rest, ...(issue?.thread ?? []).map((c, i) => ({ id: i + 1, node_id: `T${issue?.number}_${i}`, user: { login: c.author }, body: c.body, created_at: c.at ?? '2026-11-14T00:00:00Z' }))];
     }
     if (route === `${R}/issues` && method === 'POST') {
       const number = Math.max(0, ...repo.issues.map((i) => i.number)) + 1;

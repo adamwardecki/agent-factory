@@ -6,6 +6,11 @@ inputs:
   attempt: { required: true }
   signing-key: { required: true }
   auth-mode: { required: false, default: oauth_token }
+  # Optional: when factory-sha is given, prepare refuses while the factory is paused or its control cannot be read, and
+  # while an installed caller pins another commit.
+  paused: { required: false, default: '' }
+  control-issue: { required: false, default: '' }
+  factory-sha: { required: false, default: '' }
 outputs:
   attempt: { value: '${{ steps.prep.outputs.attempt }}' }
   default-branch: { value: '${{ steps.prep.outputs.default-branch }}' }
@@ -40,6 +45,9 @@ runs:
         GH_TOKEN: ${{ github.token }}
         FACTORY_SIGNING_KEY: ${{ inputs.signing-key }}
         FACTORY_AUTH_MODE: ${{ inputs.auth-mode }}
+        FACTORY_PAUSED: ${{ inputs.paused }}
+        FACTORY_CONTROL_ISSUE: ${{ inputs.control-issue }}
+        FACTORY_SHA: ${{ inputs.factory-sha }}
       run: |
         [[ "$ISSUE" =~ ^[0-9]+$ ]] || { echo "::error::issue must be a number"; exit 1; }
         node --no-warnings .factory-src/router/prepare.ts "$STAGE" "$ISSUE" "$ATTEMPT" factory-in

@@ -4,7 +4,11 @@
 //      there, not from an artifact: the agent job could overwrite an artifact, but not another job's outputs.
 //   3. For build, review and fix, writes <outDir>/context.md, and <outDir>/ci-run-id for a fix round after red checks.
 // Usage: node --no-warnings router/prepare.ts <plan|build|verify|review|fix> <issue> <attempt> <outDir>
-// Env: GITHUB_TOKEN, GITHUB_REPOSITORY, FACTORY_SIGNING_KEY, FACTORY_AUTH_MODE, GITHUB_OUTPUT.
+//   4. When the caller names the running factory commit (FACTORY_SHA), refuses while the factory is paused or its control
+//      cannot be read, or an installed caller pins another commit: the agent never starts, instead of running for an hour
+//      to be stopped by the publisher's guard. That check only saves the run; the publisher's guard decides.
+// Env: GITHUB_TOKEN, GITHUB_REPOSITORY, FACTORY_SIGNING_KEY, FACTORY_AUTH_MODE, GITHUB_OUTPUT, and optionally FACTORY_SHA,
+// FACTORY_PAUSED and FACTORY_CONTROL_ISSUE.
 
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,6 +16,8 @@ import { stale } from './attempt.ts';
 import { createAuthority } from './authority.ts';
 import { ATTEMPT, branchFor, CONFIG_PATH, RUN_WORKFLOWS, type RunWorkflow } from './config.ts';
 import { buildContext, ciRunId, gatedHead, noteCandidates } from './context.ts';
+import { ControlBlocked, checkControl, checkPins } from './control.ts';
+import { readControl } from './control-record.ts';
 import { branchHead, client, collaboratorRole, commentEditors, defaultBranch, type Gh, listComments, listReviewComments, listReviews, readRepoFile } from './github.ts';
 import type { FactoryState } from './markers.ts';
 import { parseAuthMode, parseRepoConfig, type RepoConfig } from './repo-config.ts';
@@ -104,6 +110,11 @@ async function main(): Promise<void> {
   if (why || !state) throw new Error(`Issue #${issue}: this run may not act: ${why}`);
 
   const ref = await defaultBranch(gh);
+  const factorySha = process.env.FACTORY_SHA ?? '';
+  if (factorySha !== '') {
+    await checkControl({ gh, key, readControl: (g, k) => readControl(g, k, process.env.FACTORY_CONTROL_ISSUE), captured: process.env.FACTORY_PAUSED });
+    await checkPins(gh, ref, factorySha);
+  }
   const text = await readRepoFile(gh, CONFIG_PATH, ref);
   if (text === null) throw new Error(`${CONFIG_PATH} is missing on ${ref}`);
   const config = parseRepoConfig(JSON.parse(text), parseAuthMode(process.env.FACTORY_AUTH_MODE));
@@ -125,7 +136,7 @@ async function main(): Promise<void> {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   main().catch((err: unknown) => {
-    console.error(errorText(err));
+    console.error(err instanceof ControlBlocked ? `::error::${err.message} (${err.reason})` : errorText(err));
     process.exit(1);
   });
 }

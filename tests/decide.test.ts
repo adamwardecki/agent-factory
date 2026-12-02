@@ -10,6 +10,7 @@ import {
   type PullSnapshot,
   type RunSnapshot,
   settle,
+  stopOnly,
   sweep,
 } from '../router/decide.ts';
 import type { FactoryState } from '../router/markers.ts';
@@ -1149,4 +1150,64 @@ test('an issue whose state a newer release wrote still takes its slot, so the ca
   assert.deepEqual(next([busy, queued], { ...withActive(2), reserved: 1 }), []);
   assert.deepEqual(savedStages(next([busy, queued], { ...withActive(3), reserved: 1 })), ['3:planning']);
   assert.deepEqual(savedStages(next([queued], { ...withActive(1), reserved: 0 })), ['3:planning']);
+});
+
+// Pause: only an authorized /stop is processed. Everything the factory would otherwise start stays unwritten.
+const stopAt = (at: string, actor = 'adamwardecki') => ({ at, actor });
+const LATER = '2026-11-09T11:30:00Z';
+
+test('while paused, a /stop persists the blocked state and cancels, and nothing dispatches', () => {
+  const s = snap(st('building'), { lastStop: stopAt(LATER) });
+  const a = stopOnly([s], ctx);
+  assert.deepEqual(stages(a), ['blocked']);
+  assert.equal(saves(a)[0]?.blockedFor, 'stop');
+  assert.deepEqual(a.flatMap((x) => (x.kind === 'cancel' ? [x.workflow] : [])), ['build']);
+  assert.deepEqual(dispatches(a), []);
+  assert.ok(a.every((x) => x.kind === 'save' || x.kind === 'cancel' || x.kind === 'comment'));
+});
+
+test('while paused, /approve, /retry, queueing and run reports start and write nothing', () => {
+  const approval = snap(st('awaiting-approval', { approvalFor: 'plan', brief: 1 }), { lastCommand: { command: 'approve', at: LATER, actor: 'adamwardecki' } });
+  const blocked = snap(st('blocked', { blockedFrom: 'building', blockedFor: 'stop' }), { lastCommand: { command: 'retry', at: LATER, actor: 'adamwardecki' } });
+  const queued = { ...snap(st('queued')), number: 9, labels: ['agent:queued'], queuedBy: { login: 'adamwardecki', at: LATER } };
+  const running = snap(st('building'), { lastRun: run('build') });
+  assert.deepEqual(stopOnly([approval, blocked, queued, running], ctx), []);
+  for (const ev of [
+    { kind: 'command', issue: 7, command: 'approve', actor: 'adamwardecki' },
+    { kind: 'command', issue: 7, command: 'retry', actor: 'adamwardecki' },
+    { kind: 'queued', issue: 9, actor: 'adamwardecki' },
+    { kind: 'run-finished', issue: 7, run: run('build') },
+    { kind: 'changes-requested', issue: 7, actor: 'adamwardecki' },
+    { kind: 'pr-closed', issue: 7, pr: 51 },
+  ] as const) {
+    assert.deepEqual(stopOnly([approval, blocked, queued, running], ctx, ev), [], ev.kind);
+  }
+});
+
+test('while paused, a /stop event is processed even before the snapshot shows its comment', () => {
+  const a = stopOnly([snap(st('building'))], ctx, { kind: 'command', issue: 7, command: 'stop', actor: 'adamwardecki' });
+  assert.deepEqual(stages(a), ['blocked']);
+  assert.deepEqual(dispatches(a), []);
+});
+
+test('while paused, a stop whose comment was missed is reconciled by the sweep, whatever command came after it', () => {
+  const s = snap(st('awaiting-approval', { approvalFor: 'plan', brief: 1 }), { lastStop: stopAt(LATER), lastCommand: { command: 'approve', at: '2026-11-09T11:40:00Z', actor: 'adamwardecki' } });
+  assert.deepEqual(stages(stopOnly([s], ctx)), ['blocked']);
+});
+
+test('a stop from before the stage began, from someone without the role, or on a settled issue changes nothing', () => {
+  const old = snap(st('building'), { lastStop: stopAt('2026-11-09T10:10:00Z') });
+  const stranger = snap(st('building'), { lastStop: stopAt(LATER, 'someone') });
+  const done = snap(st('done'), { lastStop: stopAt(LATER) });
+  const blocked = snap(st('blocked', { blockedFrom: 'ci' }), { lastStop: stopAt(LATER) });
+  const none = snap(null, { lastStop: stopAt(LATER) });
+  assert.deepEqual(stopOnly([old, stranger, done, blocked, none], ctx), []);
+  assert.deepEqual(stopOnly([stranger], ctx, { kind: 'command', issue: 7, command: 'stop', actor: 'someone' }), []);
+});
+
+test('outside a pause the sweep also stops first when a missed /stop is followed by another command', () => {
+  const s = snap(st('awaiting-approval', { approvalFor: 'plan', brief: 1 }), { lastStop: stopAt(LATER), lastCommand: { command: 'approve', at: '2026-11-09T11:40:00Z', actor: 'adamwardecki' } });
+  const a = sweep([s], ctx);
+  assert.deepEqual(stages(a), ['blocked']);
+  assert.deepEqual(dispatches(a), []);
 });

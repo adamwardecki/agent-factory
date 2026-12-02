@@ -30,5 +30,6 @@ jobs:
       interface: 1
       dry_run: $${{ vars.FACTORY_DRY_RUN }}
       paused: $${{ vars.FACTORY_PAUSED }}
+      control_issue: $${{ vars.FACTORY_CONTROL_ISSUE }}
     secrets:
       FACTORY_SIGNING_KEY: $${{ secrets.FACTORY_SIGNING_KEY }}

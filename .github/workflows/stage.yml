@@ -14,6 +14,7 @@ on:
       issue: { type: string, required: true }
       attempt: { type: string, required: true }
       paused: { type: string, required: false, default: '' }
+      control_issue: { type: string, required: false, default: '' }
     secrets:
       FACTORY_SIGNING_KEY: { required: true }
       CLAUDE_CODE_OAUTH_TOKEN: { required: true }
@@ -52,6 +53,10 @@ jobs:
           attempt: ${{ inputs.attempt }}
           signing-key: ${{ secrets.FACTORY_SIGNING_KEY }}
           auth-mode: oauth_token
+          # Refuse before the agent starts when paused; the publish job's guard is the one that decides.
+          paused: ${{ inputs.paused }}
+          control-issue: ${{ inputs.control_issue }}
+          factory-sha: ${{ job.workflow_sha }}
 
   agent:
     needs: prepare
@@ -162,6 +167,8 @@ jobs:
           attempt: ${{ needs.prepare.outputs.attempt }}
           signing-key: ${{ secrets.FACTORY_SIGNING_KEY }}
           paused: ${{ inputs.paused }}
+          control-issue: ${{ inputs.control_issue }}
+          factory-sha: ${{ job.workflow_sha }}
           agent-result: ${{ needs.agent.result }}
           default-branch: ${{ needs.prepare.outputs.default-branch }}
           base-sha: ${{ needs.prepare.outputs.base-sha }}

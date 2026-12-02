@@ -28,6 +28,7 @@ jobs:
       issue: $${{ inputs.issue }}
       attempt: $${{ inputs.attempt }}
       paused: $${{ vars.FACTORY_PAUSED }}
+      control_issue: $${{ vars.FACTORY_CONTROL_ISSUE }}
     secrets:
       FACTORY_SIGNING_KEY: $${{ secrets.FACTORY_SIGNING_KEY }}
       CLAUDE_CODE_OAUTH_TOKEN: $${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

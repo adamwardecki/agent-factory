@@ -6,6 +6,9 @@ inputs:
   attempt: { required: true }
   signing-key: { required: true }
   paused: { required: false, default: '' }
+  control-issue: { required: false, default: '' }
+  # The commit of the reusable workflow that is running (job.workflow_sha), given by the workflow, never by the agent job.
+  factory-sha: { required: true }
   agent-result: { required: true }
   default-branch: { required: true }
   base-sha: { required: true }
@@ -31,6 +34,8 @@ runs:
         GITHUB_TOKEN: ${{ github.token }}
         FACTORY_SIGNING_KEY: ${{ inputs.signing-key }}
         FACTORY_PAUSED: ${{ inputs.paused }}
+        FACTORY_CONTROL_ISSUE: ${{ inputs.control-issue }}
+        FACTORY_SHA: ${{ inputs.factory-sha }}
         OUT_DIR: ${{ github.workspace }}/factory-out
         REPO_DIR: ${{ github.workspace }}/target
         STAGE: ${{ inputs.stage }}

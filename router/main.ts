@@ -1,95 +1,33 @@
 // Router entry, run by agent-factory's reusable router workflow in the target repo. Level-triggered: every run loads
 // the repo's factory.json from the default branch and every issue the factory holds, decides, and applies. The
 // event that woke it only adds what a snapshot can't show (who labelled, which run reported). Any FACTORY_DRY_RUN
-// other than exactly "0" logs the actions and writes nothing; FACTORY_PAUSED stops the router before it reads anything.
-// Env: GITHUB_REPOSITORY, GITHUB_TOKEN, FACTORY_SIGNING_KEY, GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, and optionally
-// FACTORY_DRY_RUN, FACTORY_PAUSED, FACTORY_AUTH_MODE.
+// other than exactly "0" logs the actions and writes nothing.
+// Paused (the signed control record, a retired key, a broken control issue or the FACTORY_PAUSED value the caller
+// captured), or with a control that cannot be read, the router still reads and still processes an authorized /stop,
+// whether its event arrived or not: persisting the stop, its label and the cancellation are the only writes it makes.
+// Every write, in either mode, goes behind a guard that re-reads the control right before it (mutations.ts).
+// Env: GITHUB_REPOSITORY, GITHUB_TOKEN, FACTORY_SIGNING_KEY, FACTORY_SHA (the commit of the reusable workflow that is
+// running), GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, and optionally FACTORY_DRY_RUN, FACTORY_PAUSED,
+// FACTORY_CONTROL_ISSUE, FACTORY_AUTH_MODE.
 
 import { readFileSync } from 'node:fs';
 import { COMMAND_ROLES, createAuthority, holdsAny } from './authority.ts';
-import { ACTIVE_STAGES, CONFIG_PATH, ConfigError, isDryRun, isPaused, issueForBranch, stageLabel } from './config.ts';
-import { type Action, type Ctx, decideEvent, type FactoryEvent, next, settle, sweep } from './decide.ts';
+import { ACTIVE_STAGES, CONFIG_PATH, ConfigError, isDryRun, issueForBranch, stageLabel } from './config.ts';
+import { ControlBlocked, type ControlDeps, checkControl } from './control.ts';
+import { readControl } from './control-record.ts';
+import { type Action, type Ctx, decideEvent, type FactoryEvent, next, settle, stopOnly, sweep } from './decide.ts';
 import { parseEvent } from './events.ts';
-import {
-  cancelRun,
-  client,
-  collaboratorRole,
-  createComment,
-  defaultBranch,
-  dispatchStage,
-  findRun,
-  type Gh,
-  getRun,
-  markReady,
-  openIssuesWithLabel,
-  pullBranch,
-  readRepoFile,
-  removeLabel,
-  requestReview,
-  runJobs,
-  setStageLabel,
-  updateComment,
-} from './github.ts';
-import { dig, num } from './json.ts';
-import { renderState } from './markers.ts';
+import { client, collaboratorRole, defaultBranch, type Gh, getRun, pullBranch, readRepoFile, runJobs } from './github.ts';
+import { type Apply, applyActions, isStopSave, reportConfigError } from './mutations.ts';
 import { parseAuthMode, parseRepoConfig, type RepoConfig } from './repo-config.ts';
 import { checkReport } from './report.ts';
-import { sign } from './sign.ts';
-import { type Loaded, loadAll, type Trust } from './snapshot.ts';
+import { loadAll, type Trust } from './snapshot.ts';
 import { errorText } from './util.ts';
 
 function env(name: string): string {
   const v = process.env[name];
   if (!v) throw new Error(`${name} is not set`);
   return v;
-}
-
-type Apply = { gh: Gh; key: string; ref: string; dry: boolean };
-
-async function apply(a: Apply, loaded: Map<number, Loaded>, actions: readonly Action[]): Promise<void> {
-  for (const x of actions) {
-    console.log(`${a.dry ? '[dry run] ' : ''}${JSON.stringify(x)}`);
-    if (a.dry) continue;
-    const l = loaded.get(x.issue);
-    switch (x.kind) {
-      case 'save': {
-        const body = sign(a.key, x.issue, 'state', renderState(x.state));
-        if (l?.stateCommentId) await updateComment(a.gh, l.stateCommentId, body);
-        else {
-          const id = await createComment(a.gh, x.issue, body);
-          if (l) l.stateCommentId = id;
-        }
-        const labels = await setStageLabel(a.gh, x.issue, l?.snap.labels ?? [], x.state.stage === 'done' ? null : stageLabel(x.state.stage));
-        if (l) l.snap.labels = labels;
-        break;
-      }
-      case 'unlabel': {
-        const have = l?.snap.labels ?? [];
-        for (const label of x.labels) if (have.includes(label)) await removeLabel(a.gh, x.issue, label);
-        if (l) l.snap.labels = have.filter((y) => !x.labels.includes(y));
-        break;
-      }
-      case 'comment':
-        await createComment(a.gh, x.issue, x.body);
-        break;
-      case 'dispatch':
-        // The state naming this attempt was saved just above: the run's prepare job checks for it.
-        await dispatchStage(a.gh, x.workflow, x.issue, x.attempt, a.ref);
-        break;
-      case 'cancel': {
-        const id = num(dig(await findRun(a.gh, x.workflow, x.issue, x.attempt), 'id'));
-        if (id !== null) await cancelRun(a.gh, id);
-        break;
-      }
-      case 'pr-ready': {
-        if (!l?.prNodeId) throw new Error(`PR #${x.pr} of issue #${x.issue} is not in the loaded snapshots`);
-        // A PR back from a fix round on an already-ready PR is not a draft; GitHub refuses to mark it ready again.
-        if (l.snap.pr?.draft) await markReady(a.gh, l.prNodeId);
-        if (x.reviewer) await requestReview(a.gh, x.pr, x.reviewer);
-        break;
-      }
-    }
-  }
 }
 
 async function loadConfig(gh: Gh, ref: string): Promise<RepoConfig> {
@@ -104,37 +42,45 @@ async function loadConfig(gh: Gh, ref: string): Promise<RepoConfig> {
   return parseRepoConfig(raw, parseAuthMode(process.env.FACTORY_AUTH_MODE));
 }
 
-// A broken config stops the factory; tell each queued issue, so whoever queued it sees why nothing happens.
-async function reportConfigError(gh: Gh, err: ConfigError, dry: boolean): Promise<void> {
-  console.error(`Config error: ${err.message}`);
-  if (dry) return;
-  for (const n of await openIssuesWithLabel(gh, stageLabel('queued'))) {
-    await createComment(gh, n, `The factory can't run: ${err.message}`);
-  }
-}
+// Whether a run that was blocked failed: a block that says the guard could not tell (an unreadable control or state, a
+// pin that does not match this release) is a failure for whoever watches the run; a pause or a stop is not.
+const failed = (blocked: readonly ControlBlocked[]) => blocked.some((b) => b.unverified);
 
-async function main(): Promise<void> {
-  if (isPaused(process.env.FACTORY_PAUSED)) {
-    console.log('FACTORY_PAUSED is set: the factory is paused. Nothing read, nothing written.');
-    return;
-  }
+// gh is the client every read and write goes through; the entry point builds the real one, a test passes its own.
+export async function main(gh: Gh = client(env('GITHUB_TOKEN'), env('GITHUB_REPOSITORY'))): Promise<void> {
   const repo = env('GITHUB_REPOSITORY');
-  const gh = client(env('GITHUB_TOKEN'), repo);
   const key = env('FACTORY_SIGNING_KEY');
+  const factorySha = env('FACTORY_SHA');
   const dry = isDryRun(process.env.FACTORY_DRY_RUN);
   const ref = await defaultBranch(gh);
+  // The control record is bound to the FACTORY_CONTROL_ISSUE the caller captured (a workflow cannot read variables through
+  // the API; the variable is static after init). FACTORY_PAUSED, as captured, only ever adds a pause.
+  const controlWith = (roles: ControlDeps['roles']): ControlDeps => ({ gh, key, roles, readControl: (g, k) => readControl(g, k, process.env.FACTORY_CONTROL_ISSUE), captured: process.env.FACTORY_PAUSED });
   let config: RepoConfig;
   try {
     config = await loadConfig(gh, ref);
   } catch (err) {
-    if (err instanceof ConfigError) return reportConfigError(gh, err, dry);
-    throw err;
+    if (!(err instanceof ConfigError)) throw err;
+    // No roles to read from a broken config: only the pause and the pins can guard this write.
+    if (failed(await reportConfigError({ ref, dry, factorySha, control: controlWith({ queue: [], approve: [] }) }, err))) process.exitCode = 1;
+    return;
   }
+  const control = controlWith(config.roles);
+  const ap: Apply = { ref, dry, control, factorySha };
   const authority = createAuthority(config.roles, (login) => collaboratorRole(gh, login));
   const trust: Trust = { key, authority };
   const now = new Date();
   const base: Ctx = { now, risky: config.riskyPaths, limits: config.limits, can: (role, login) => authority.known(role, login), fallbackReviewer: authority.reviewer, defaultBranch: ref, reserved: 0 };
-  const ap: Apply = { gh, key, ref, dry };
+
+  // Paused, or unable to tell: the router still reads, and an authorized /stop still takes effect, but it starts nothing.
+  let held: ControlBlocked | null = null;
+  try {
+    await checkControl(control);
+  } catch (err) {
+    if (!(err instanceof ControlBlocked)) throw err;
+    held = err;
+    console.log(`The factory is not running work (${err.reason}: ${err.message}). Only an authorized /stop is processed.`);
+  }
 
   const parsed = parseEvent(env('GITHUB_EVENT_NAME'), JSON.parse(readFileSync(env('GITHUB_EVENT_PATH'), 'utf8')), repo);
   if (parsed === null) {
@@ -180,14 +126,26 @@ async function main(): Promise<void> {
   }
   const ctx: Ctx = { ...base, reserved };
   const snaps = [...all.values()].map((l) => l.snap);
-  if (event === null) return apply(ap, all, sweep(snaps, ctx));
-  const target = all.get(event.issue);
-  if (!target) return;
-  const settled = settle(snaps, decideEvent(event, target.snap, ctx), ctx);
-  await apply(ap, all, [...settled, ...next(snaps, ctx, settled)]);
+
+  let actions: Action[];
+  if (held) {
+    // The stop itself and its cancellation; the comment that announces it is work, and waits for the resume.
+    actions = stopOnly(snaps, ctx, event ?? undefined).filter((x) => isStopSave(x) || x.kind === 'cancel');
+  } else if (event === null) {
+    actions = sweep(snaps, ctx);
+  } else {
+    const target = all.get(event.issue);
+    if (!target) return;
+    const settled = settle(snaps, decideEvent(event, target.snap, ctx), ctx);
+    actions = [...settled, ...next(snaps, ctx, settled)];
+  }
+  const blocked = await applyActions(ap, all, actions);
+  if (held?.unverified || failed(blocked)) process.exitCode = 1;
 }
 
-main().catch((err: unknown) => {
-  console.error(errorText(err));
-  process.exit(1);
-});
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main().catch((err: unknown) => {
+    console.error(errorText(err));
+    process.exit(1);
+  });
+}

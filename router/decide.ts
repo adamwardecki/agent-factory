@@ -56,6 +56,8 @@ export type IssueSnapshot = {
   pr: PullSnapshot | null;
   review: { blocking: number; at: string; sha: string | null; attempt: string | null } | null; // latest signed review
   lastCommand: { command: Command; at: string; actor: string } | null; // the latest slash command from someone with its role
+  // The latest /stop from someone with the role, whatever came after it: a later /approve or /retry must not hide it.
+  lastStop?: { at: string; actor: string } | null;
   lastChangesRequested: { at: string; actor: string } | null; // the latest changes-requested review from the queue role
   lastRun: RunSnapshot | null; // the current attempt's run, if it exists
 };
@@ -89,7 +91,7 @@ export type Action =
 
 // GitHub's timestamps are whole seconds and since has milliseconds, so a comment from the same second the stage
 // began would otherwise read as older than it.
-const notBefore = (at: string, since: string) => Date.parse(at) >= Math.floor(Date.parse(since) / 1000) * 1000;
+export const notBefore = (at: string, since: string) => Date.parse(at) >= Math.floor(Date.parse(since) / 1000) * 1000;
 
 const mayCommand = (cmd: Command, actor: string, ctx: Ctx) => COMMAND_ROLES[cmd].some((r) => ctx.can(r, actor));
 
@@ -498,6 +500,30 @@ export function next(snaps: readonly IssueSnapshot[], ctx: Ctx, eventActions: re
   return startNext(snaps, eventActions, ctx);
 }
 
+// The stop an issue is owed: its newest authorized /stop came after the current stage began and nothing has blocked
+// the issue since.
+function stopFor(snap: IssueSnapshot, ctx: Ctx): Action[] {
+  const st = snap.state;
+  const stop = snap.lastStop;
+  if (!st || !stop || !notBefore(stop.at, st.since) || !mayCommand('stop', stop.actor, ctx)) return [];
+  return command(snap.number, st, snap, 'stop', ctx);
+}
+
+// What a paused factory may do: only an authorized /stop, from the event that carried it or from a comment no event
+// delivered. No dispatch, no approval, no retry, no queueing, no run report: each of those is work.
+export function stopOnly(snaps: readonly IssueSnapshot[], ctx: Ctx, ev?: FactoryEvent): Action[] {
+  const out: Action[] = [];
+  let handled: number | null = null;
+  if (ev?.kind === 'command' && ev.command === 'stop') {
+    const snap = snaps.find((s) => s.number === ev.issue);
+    const acted = snap ? decideEvent(ev, snap, ctx) : [];
+    if (acted.length > 0) handled = ev.issue;
+    out.push(...acted);
+  }
+  for (const s of snaps) if (s.number !== handled) out.push(...stopFor(s, ctx));
+  return out;
+}
+
 // The sweep. Recovers what the event path can miss (the router's concurrency group can drop pending runs), retries
 // failed stages, blocks stuck ones, then fills free slots.
 export function sweep(snaps: readonly IssueSnapshot[], ctx: Ctx): Action[] {
@@ -531,6 +557,10 @@ function sweepOne(snap: IssueSnapshot, ctx: Ctx): Action[] {
   if (snap.pr && !snap.pr.open && st.stage !== 'done' && snap.pr.number === st.pr) return [...enter(snap.number, st, 'done', ctx), ...cancelRun(snap.number, st)];
   // snapshot.ts already keeps only commands from someone with the role; checked again so a loader change cannot open
   // this up.
+  // A /stop that no event delivered comes first, whatever command followed it: the event path blocks for good, so this
+  // does too.
+  const stopped = stopFor(snap, ctx);
+  if (stopped.length > 0) return stopped;
   const cmd = snap.lastCommand;
   // An /approve must come strictly after the request it answers: whole-second timestamps would otherwise let one
   // written just before the request count as an answer to it.

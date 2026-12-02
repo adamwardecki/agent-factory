@@ -90,6 +90,14 @@ export async function commandFrom(comments: readonly Comment[], edits: Edits, au
   return null;
 }
 
+// The newest /stop from someone who may give it, whatever came after it. A later /approve or /retry must not hide a stop
+// nobody has acted on yet.
+export async function stopFrom(comments: readonly Comment[], edits: Edits, authority: Authority): Promise<{ at: string; actor: string } | null> {
+  const candidates = comments.filter((c) => parseCommand(c.body) === 'stop').sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  for (const c of candidates) if (await trusted(c, COMMAND_ROLES.stop, edits, authority)) return { at: c.at, actor: c.author };
+  return null;
+}
+
 export async function changesRequestedFrom(reviews: readonly Review[], authority: Authority): Promise<IssueSnapshot['lastChangesRequested']> {
   const asked = reviews.filter((r) => r.state === 'CHANGES_REQUESTED').sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   for (const r of asked) if (await authority.check('queue', r.author)) return { at: r.at, actor: r.author };
@@ -143,6 +151,7 @@ export async function load(gh: Gh, issue: number, trust: Trust, now: Date): Prom
         : null,
       review: reviewFrom(reviews, issue, trust.key),
       lastCommand: await commandFrom(all, edits, trust.authority),
+      lastStop: await stopFrom(all, edits, trust.authority),
       lastChangesRequested: await changesRequestedFrom(reviews, trust.authority),
       lastRun: await currentRun(gh, issue, state, now),
     },

@@ -180,12 +180,38 @@ test('the router serialises per repo, and its trigger filter names no login', ()
   assert.match(router, /FACTORY_PAUSED: \$\{\{ inputs\.paused \}\}/);
 });
 
+test('the control issue and the running commit reach only the steps that guard writes, and never the agent job', () => {
+  // The caller's vars.FACTORY_CONTROL_ISSUE (a workflow cannot read variables through the API) and this workflow's own
+  // commit are what the guards compare with the control record and the installed callers.
+  const router = read('.github/workflows/router.yml');
+  assert.match(router, /FACTORY_CONTROL_ISSUE: \$\{\{ inputs\.control_issue \}\}/);
+  assert.match(router, /FACTORY_SHA: \$\{\{ job\.workflow_sha \}\}/);
+  const stage = read('.github/workflows/stage.yml');
+  for (const job of ['prepare', 'publish']) {
+    const text = section(stage, job);
+    assert.match(text, /control-issue: \$\{\{ inputs\.control_issue \}\}/, job);
+    assert.match(text, /factory-sha: \$\{\{ job\.workflow_sha \}\}/, job);
+    assert.match(text, /paused: \$\{\{ inputs\.paused \}\}/, job);
+  }
+  assert.doesNotMatch(section(stage, 'agent'), /control_issue|control-issue|FACTORY_CONTROL|factory-sha|FACTORY_SHA|paused/);
+  // The commit comes from the job context: no input, no output of another job, nothing the agent wrote.
+  assert.doesNotMatch(stage, /factory-sha: \$\{\{ (?!job\.workflow_sha)/);
+  const publish = read('actions/publish/action.yml');
+  assert.match(publish, /FACTORY_SHA: \$\{\{ inputs\.factory-sha \}\}/);
+  assert.match(publish, /FACTORY_CONTROL_ISSUE: \$\{\{ inputs\.control-issue \}\}/);
+  assert.match(publish, /factory-sha: \{ required: true \}/);
+  const prepare = read('actions/prepare/action.yml');
+  assert.match(prepare, /FACTORY_SHA: \$\{\{ inputs\.factory-sha \}\}/);
+  assert.match(prepare, /FACTORY_CONTROL_ISSUE: \$\{\{ inputs\.control-issue \}\}/);
+  assert.doesNotMatch(read('actions/agent-setup/action.yml'), /control|FACTORY_SHA|factory-sha/);
+});
+
 // The caller interface: the names and required flags of each reusable workflow's inputs and secrets. Within one
 // interface version an input may only be added, and only as optional. Changing this snapshot any other way needs a
 // new interface number, a major version, and upgrade notes.
 const INTERFACE_1: Record<string, string[]> = {
-  router: ['interface!', 'dry_run', 'paused', 'FACTORY_SIGNING_KEY!'],
-  stage: ['interface!', 'stage!', 'issue!', 'attempt!', 'paused', 'FACTORY_SIGNING_KEY!', 'CLAUDE_CODE_OAUTH_TOKEN!'],
+  router: ['interface!', 'dry_run', 'paused', 'control_issue', 'FACTORY_SIGNING_KEY!'],
+  stage: ['interface!', 'stage!', 'issue!', 'attempt!', 'paused', 'control_issue', 'FACTORY_SIGNING_KEY!', 'CLAUDE_CODE_OAUTH_TOKEN!'],
   verify: ['interface!', 'issue!', 'attempt!', 'FACTORY_SIGNING_KEY!'],
   control: ['interface!', 'mode!', 'control_issue', 'FACTORY_SIGNING_KEY!'],
 };
@@ -212,6 +238,8 @@ test('the rendered stage caller pins one commit everywhere and passes the attemp
   assert.match(section(stage, 'verify'), /if: inputs\.stage == 'verify'/);
   assert.doesNotMatch(section(stage, 'verify'), /CLAUDE_CODE_OAUTH_TOKEN/, 'verify never gets the Claude credential');
   assert.equal(stage.match(/interface: 1/g)?.length, 2);
+  assert.match(section(stage, 'stage'), /paused: \$\{\{ vars\.FACTORY_PAUSED \}\}\n\s+control_issue: \$\{\{ vars\.FACTORY_CONTROL_ISSUE \}\}/);
+  assert.doesNotMatch(section(stage, 'verify'), /control_issue|FACTORY_PAUSED/, 'verify guards nothing it writes');
   assert.doesNotMatch(stage, /\$\$\{|[^$]\{factory/);
 });
 
@@ -223,6 +251,7 @@ test('the rendered router caller accepts reports, has no workflow_run trigger, a
   assert.match(router, /cron: '\*\/30 \* \* \* \*'/);
   assert.match(router, /router\.yml@a{40}/);
   assert.match(router, /paused: \$\{\{ vars\.FACTORY_PAUSED \}\}/);
+  assert.match(router, /control_issue: \$\{\{ vars\.FACTORY_CONTROL_ISSUE \}\}/);
   assert.doesNotMatch(router, /github\.actor/);
 });
 

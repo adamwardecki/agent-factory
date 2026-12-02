@@ -1,25 +1,30 @@
 // The publish job: the only place a stage's output reaches GitHub. Two steps.
 //   collect  local only: reads and checks every output file and the bundle against the stage's contract, and returns
 //            the writes to make. If anything is wrong, nothing has been written.
-//   publish  makes the writes in order. Immediately before each one it re-reads the signed state and stops if this
-//            run is no longer the current attempt of its stage (a /stop, a block, a newer attempt) or the factory is
-//            paused. Each write is idempotent for the attempt, so running the job again after a partial failure is
-//            safe.
+//   publish  makes the writes in order. Immediately before each REST or GraphQL mutation, after the reads that decided
+//            on it, and before the git push, it asks guardPublication (mutations.ts) to re-read the control record, the
+//            signed state, any /stop nobody has reconciled yet and the installed caller pins, and writes nothing if the
+//            factory is paused, this run is no longer the current attempt of its stage, an authorized /stop is pending,
+//            or a pin moved. A request already sent finishes; nothing is rolled back. Each write is idempotent for the
+//            attempt, so running the job again after a partial failure is safe.
 // Runs agent-factory code only; never the target repo's.
 // Usage: node --no-warnings router/publish.ts
-// Env: GITHUB_TOKEN, GITHUB_REPOSITORY, FACTORY_SIGNING_KEY, FACTORY_PAUSED, OUT_DIR (the agent's .factory/out),
+// Env: GITHUB_TOKEN, GITHUB_REPOSITORY, FACTORY_SIGNING_KEY, FACTORY_PAUSED and FACTORY_CONTROL_ISSUE (what the caller
+// captured), FACTORY_SHA (the commit of the reusable workflow that is running), OUT_DIR (the agent's .factory/out),
 // REPO_DIR (a full clone of the target repo), and the prepare job's outputs: STAGE, ISSUE, ATTEMPT, BASE_SHA,
 // BRANCH_SHA, GATED_SHA, PR, FIX_REASON, DEFAULT_BRANCH.
 
 import { lstatSync, readFileSync, type Stats } from 'node:fs';
 import { join } from 'node:path';
-import { stale } from './attempt.ts';
-import { ATTEMPT, branchFor, isPaused, ROUTER_LOGIN, STAGE_WORKFLOWS, type StageWorkflow } from './config.ts';
+import { ATTEMPT, branchFor, ROUTER_LOGIN, STAGE_WORKFLOWS, type StageWorkflow } from './config.ts';
 import { ContractError, checkBundle, checkPlan, checkReview, checkText, type Git, gitIn, inert, MAX_BUNDLE_BYTES, MAX_TEXT, splitPr } from './contract.ts';
-import { addLabel, client, createComment, createPull, findOpenPull, type Gh, listComments, listReviews, postReview, updatePull } from './github.ts';
+import { ControlBlocked, type ControlDeps } from './control.ts';
+import { loadControlRoles } from './control-main.ts';
+import { readControl } from './control-record.ts';
+import { addLabel, client, createComment, createPull, findOpenPull, listComments, listReviews, postReview, updatePull } from './github.ts';
 import { attemptOf, FIX_REASONS, type FixReason, parseReview, stampReview, withAttempt } from './markers.ts';
+import { guardedGh, guardPublication, type MutationGuard } from './mutations.ts';
 import { type SigKind, sign, verify } from './sign.ts';
-import { stateFrom } from './snapshot.ts';
 import { errorText, oneOf } from './util.ts';
 
 // What the prepare job fixed before the agent ran. They arrive as job outputs, which the agent job can't change.
@@ -33,6 +38,9 @@ export type PublishInput = {
   pr: number | null;
   fixReason: FixReason | null;
   defaultBranch: string;
+  // The commit of the reusable workflow that is running, from the job's own context (never from the agent's output): every
+  // installed caller must pin it, or the guard refuses until they are reconciled.
+  factorySha: string;
 };
 
 // The agent's output directory.
@@ -121,52 +129,61 @@ export function collect(i: PublishInput, key: string, files: Files, git: Git): W
   }
 }
 
-export type Deps = { gh: Gh; git: Git; key: string; paused: boolean; log: (line: string) => void };
+// control carries the raw client and the signing key; every write goes through a guarded client built from it.
+export type Deps = { git: Git; control: ControlDeps; log: (line: string) => void };
 
-async function execute(w: Write, i: PublishInput, d: Deps): Promise<void> {
-  const mine = (body: string, kind: SigKind) => verify(d.key, i.issue, kind, body);
+async function execute(w: Write, i: PublishInput, d: Deps, guard: MutationGuard): Promise<void> {
+  const gh = guardedGh(d.control.gh, guard);
+  const mine = (body: string, kind: SigKind) => verify(d.control.key, i.issue, kind, body);
   switch (w.kind) {
     case 'comment': {
-      const have = await listComments(d.gh, w.on);
+      const have = await listComments(gh, w.on);
       if (have.some((c) => c.author === ROUTER_LOGIN && attemptOf(c.body) === i.attempt && mine(c.body, w.sig))) return d.log(`comment on #${w.on} already posted`);
-      await createComment(d.gh, w.on, w.body);
+      await createComment(gh, w.on, w.body);
       return;
     }
     case 'label':
-      await addLabel(d.gh, i.issue, w.label);
+      await addLabel(gh, i.issue, w.label);
       return;
     case 'push': {
       const remote = d.git(['ls-remote', 'origin', `refs/heads/${w.branch}`]).split(/\s/)[0] ?? '';
       if (remote === w.tip) return d.log(`${w.branch} is already at ${w.tip}`);
+      // After the remote read that decided on it, immediately before the push.
+      await guard();
       // An empty expected value means the branch must not exist.
       d.git(['push', '-q', `--force-with-lease=refs/heads/${w.branch}:${w.expect ?? ''}`, 'origin', `${w.tip}:refs/heads/${w.branch}`]);
       return;
     }
     case 'pull': {
-      const open = await findOpenPull(d.gh, i.issue);
-      if (open === null) await createPull(d.gh, w);
-      else await updatePull(d.gh, open, { title: w.title, body: w.body });
+      const open = await findOpenPull(gh, i.issue);
+      if (open === null) await createPull(gh, w);
+      else await updatePull(gh, open, { title: w.title, body: w.body });
       return;
     }
     case 'review': {
-      const have = await listReviews(d.gh, w.pr);
+      const have = await listReviews(gh, w.pr);
       if (have.some((r) => r.author === ROUTER_LOGIN && parseReview(r.body)?.attempt === i.attempt && mine(r.body, 'review'))) return d.log(`review on #${w.pr} already posted`);
-      await postReview(d.gh, w.pr, w.body, w.sha);
+      await postReview(gh, w.pr, w.body, w.sha);
       return;
     }
   }
 }
 
-// 'stopped' when the run lost its authority part-way: what was written before stays, and is inert (it names an
-// attempt the router no longer accepts).
+// 'stopped' when the run lost its authority part-way (a pause, a /stop, a block, a newer attempt): what was written
+// before stays, and is inert (it names an attempt the router no longer accepts). A guard that could not tell (the
+// control or the state unreadable, a caller pin that does not match this release) throws instead, so the job fails and
+// says so; either way the write it guarded was never sent.
 export async function publish(i: PublishInput, writes: readonly Write[], d: Deps): Promise<'done' | 'stopped'> {
+  const guard = () => guardPublication(i, d.control);
   for (const w of writes) {
-    const why = d.paused ? 'the factory is paused' : stale(stateFrom(await listComments(d.gh, i.issue), i.issue, d.key).found?.state ?? null, i.stage, i.attempt);
-    if (why) {
-      d.log(`Not writing (${w.kind}): ${why}.`);
+    try {
+      await execute(w, i, d, guard);
+    } catch (err) {
+      if (!(err instanceof ControlBlocked)) throw err;
+      d.log(`Not writing (${w.kind}): ${err.message} (${err.reason}).`);
+      if (err.unverified) throw err;
       return 'stopped';
     }
-    await execute(w, i, d);
   }
   return 'done';
 }
@@ -202,6 +219,7 @@ export function inputFromEnv(env: NodeJS.ProcessEnv): PublishInput {
     pr,
     fixReason: oneOf(FIX_REASONS, fixReason) ? fixReason : null,
     defaultBranch: env.DEFAULT_BRANCH,
+    factorySha: sha('FACTORY_SHA', true) ?? '',
   };
 }
 
@@ -212,13 +230,19 @@ async function main(): Promise<void> {
   const files = fsFiles(out);
   const git = gitIn(need('REPO_DIR'));
   const writes = collect(input, key, files, git);
-  const d: Deps = { gh: client(need('GITHUB_TOKEN'), need('GITHUB_REPOSITORY')), git, key, paused: isPaused(process.env.FACTORY_PAUSED), log: (line) => console.log(line) };
+  const gh = client(need('GITHUB_TOKEN'), need('GITHUB_REPOSITORY'));
+  // Who may /stop comes from factory.json on the default branch; with no roles a stop cannot be recognised, so nothing is
+  // published.
+  const roles = await loadControlRoles(gh, input.defaultBranch, process.env.FACTORY_AUTH_MODE ?? '');
+  if ('error' in roles) throw new Error(`the roles that authorise a /stop could not be loaded, so nothing is published: ${roles.error}`);
+  const control: ControlDeps = { gh, key, roles: roles.roles, readControl: (g, k) => readControl(g, k, process.env.FACTORY_CONTROL_ISSUE), captured: process.env.FACTORY_PAUSED };
+  const d: Deps = { git, control, log: (line) => console.log(line) };
   console.log(`${input.stage} #${input.issue} ${input.attempt}: ${await publish(input, writes, d)}`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   main().catch((err: unknown) => {
-    console.error(err instanceof ContractError ? `Contract: ${err.message}` : errorText(err));
+    console.error(err instanceof ContractError ? `Contract: ${err.message}` : err instanceof ControlBlocked ? `::error::${err.message} (${err.reason})` : errorText(err));
     process.exit(1);
   });
 }
