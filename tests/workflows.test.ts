@@ -510,6 +510,21 @@ test('CI lints every workflow with actionlint, including control', () => {
   for (const f of WORKFLOWS) assert.ok(args.includes(f), `${f} is in the actionlint invocation`);
 });
 
+test('CI runs the installer terminal tests in a job that fails when the harness cannot run', () => {
+  const ci = read('.github/workflows/ci.yml');
+  const job = section(ci, 'installer-pty');
+  assert.match(job, /runs-on: ubuntu-latest/);
+  assert.match(job, /FACTORY_PTY_REQUIRED: '1'/);
+  assert.match(job, /python3 -I -c 'import os, pty, select, termios/);
+  assert.match(job, /run: node --no-warnings --test tests\/installer-pty\.test\.ts\s*$/);
+  assert.match(job, /timeout-minutes: \d+/);
+  assert.doesNotMatch(job, /continue-on-error|if: always\(\)/);
+  // The ordinary test job runs the same file, and also must not skip it silently.
+  assert.match(section(ci, 'test'), /FACTORY_PTY_REQUIRED: '1'/);
+  // Nothing in the harness or its fakes reaches for a credential or the network.
+  for (const f of ['tests/fixtures/installer-pty.py', 'tests/fixtures/pty-bin/gh', 'tests/fixtures/pty-bin/git']) assert.doesNotMatch(read(f), /GH_TOKEN|GITHUB_TOKEN|curl |https?:\/\/api\./, f);
+});
+
 test('every step the router classifies a failed run by exists, under that name, in the job it reads', () => {
   // router/failure.ts reads the jobs API: a composite action is one step there, and a step it does not know is an
   // unclassified failure. These names are the contract between the two sides; renaming one without the other turns a

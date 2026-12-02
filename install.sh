@@ -38,7 +38,7 @@ HELP
   if [ "$factory_doctor" = 0 ]; then
     # curl owns stdin. Prompts and child authentication tools must read from the terminal instead.
     if ! { exec 3<>/dev/tty; } 2>/dev/null; then
-      echo 'Interactive setup needs a terminal. Run this command from your terminal, or use cli/factory.ts init with flags.' >&2
+      echo 'Interactive setup needs a terminal. Run this command from your terminal, or use cli/factory.ts init --plan, then init --yes, with flags.' >&2
       return 1
     fi
   fi

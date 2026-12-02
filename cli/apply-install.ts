@@ -41,6 +41,9 @@ export type ApplyDeps = {
   lockWaitMs?: number;
   lockPollMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  // Aborting stops the run at the next boundary (before the next operation, or during a wait for the lock): it finishes
+  // the write it is in, releases a lock it owns and returns `failed` with what was completed. Nothing is rolled back.
+  signal?: AbortSignal;
 };
 
 export type ApplyResult = {
@@ -72,7 +75,7 @@ class Stop extends Error {
 
 type Verdict = { kind: 'satisfied'; line?: string; pr?: number } | { kind: 'apply' } | { kind: 'conflict'; why: string };
 
-const DEFAULT_LOCK_WAIT_MS = 30_000;
+export const DEFAULT_LOCK_WAIT_MS = 30_000;
 const DEFAULT_LOCK_POLL_MS = 1_000;
 const short = (sha: string | null) => (sha === null ? 'nothing' : sha.slice(0, 7));
 const LOCK_NAME = LOCK_REF.replace(/^refs\//, '');
@@ -117,6 +120,11 @@ export async function applyInstall(h: Host, plan: InstallPlan, deps: ApplyDeps =
 
   // ---- the lock ----
 
+  // Checked between operations and while waiting, never in the middle of one: a write that has begun is finished.
+  const interrupted = () => {
+    if (deps.signal?.aborted) throw new Stop('failed', 'interrupted: stopped before the next operation. What was done is kept and a lock held here is released; run init again to finish');
+  };
+
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const waitMs = deps.lockWaitMs ?? DEFAULT_LOCK_WAIT_MS;
   const pollMs = Math.max(1, deps.lockPollMs ?? DEFAULT_LOCK_POLL_MS);
@@ -135,6 +143,7 @@ export async function applyInstall(h: Host, plan: InstallPlan, deps: ApplyDeps =
     const nonce = randomBytes(16).toString('hex');
     let commit: string | null = null;
     for (let waited = 0; ; waited += pollMs) {
+      interrupted();
       const held = await refTarget(h.gh, LOCK_REF);
       if (held === null) {
         if (commit === null) {
@@ -363,6 +372,7 @@ export async function applyInstall(h: Host, plan: InstallPlan, deps: ApplyDeps =
       if (v.kind === 'conflict') throw new Stop('replan', v.why);
     }
     for (const op of ops) {
+      interrupted();
       let v = await inspect(op);
       if (v.kind === 'apply') {
         if (lock === null) {

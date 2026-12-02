@@ -212,12 +212,13 @@ async function defaultBranchRules(h: Host, base: string): Promise<Finding[]> {
   return out;
 }
 
-async function running(h: Host): Promise<Finding[]> {
+// `ready`: the checks found no error. Only then does it say how to go live: with an error, nothing says the factory is ready.
+async function running(h: Host, ready: boolean): Promise<Finding[]> {
   const dry = await getVariable(h.gh, 'FACTORY_DRY_RUN');
   const paused = await getVariable(h.gh, 'FACTORY_PAUSED');
   const flight = await issuesInFlight(h.gh);
   return [
-    { level: 'info', check: 'mode', message: isDryRun(dry ?? undefined) ? `dry run (FACTORY_DRY_RUN ${dry === null ? 'unset' : `is ${JSON.stringify(dry)}`}); go live with \`gh variable set FACTORY_DRY_RUN --body 0 --repo ${h.gh.repo}\`` : 'live (FACTORY_DRY_RUN=0)' },
+    { level: 'info', check: 'mode', message: isDryRun(dry ?? undefined) ? `dry run (FACTORY_DRY_RUN ${dry === null ? 'unset' : `is ${JSON.stringify(dry)}`})${ready ? `; go live with \`gh variable set FACTORY_DRY_RUN --body 0 --repo ${h.gh.repo}\`` : ''}` : 'live (FACTORY_DRY_RUN=0)' },
     ...(isPaused(paused ?? undefined) ? [{ level: 'info' as const, check: 'mode', message: `paused (FACTORY_PAUSED is ${JSON.stringify(paused)})` }] : []),
     { level: 'info', check: 'issues', message: flight.length === 0 ? 'no issues in flight' : `in flight: ${flight.map((n) => `#${n}`).join(', ')}` },
   ];
@@ -235,15 +236,15 @@ export async function doctor(h: Host): Promise<Finding[]> {
   const base = await defaultBranch(h.gh);
   const first = await access(h);
   if (hasErrors(first)) return first;
-  return [
+  const checks = [
     ...first,
     ...(await actions(h)),
     ...(await pullRequestSetting(h, false)),
     ...(await branchRules(h)),
     ...(await contract(h, base)),
     ...(await defaultBranchRules(h, base)),
-    ...(await running(h)),
   ];
+  return [...checks, ...(await running(h, !hasErrors(checks)))];
 }
 
 const ORDER: Record<Level, number> = { error: 0, warning: 1, info: 2 };

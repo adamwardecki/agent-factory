@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -79,3 +79,18 @@ test('unsupported Node stops before any download', () => {
     assert.doesNotMatch(result.stderr, /Downloading/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// The bootstrap runs the CLI from a temporary directory, and on macOS $TMPDIR is under a symlink (/var -> /private/var).
+// Node resolves the script's real path for import.meta.url but leaves argv[1] as it was given, so a main-module check
+// that compares them runs nothing at all and exits 0.
+for (const entry of ['factory.ts', 'wizard-main.ts']) {
+  test(`${entry} runs when its directory is reached through a symlink`, () => {
+    const dir = mkdtempSync(join(tmpdir(), 'factory-link-'));
+    try {
+      const link = join(dir, 'a link');
+      symlinkSync(resolve('.'), link);
+      const result = spawnSync(process.execPath, ['--no-warnings', join(link, 'cli', entry), '--help'], { encoding: 'utf8' });
+      assert.match(result.stdout, /usage|Usage/i, `${entry} printed nothing: ${result.stderr}`);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+}

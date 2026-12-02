@@ -61,12 +61,19 @@ without `npm install` or a build step. Its current commit must exist on GitHub.
 ```bash
 git clone https://github.com/adamwardecki/agent-factory
 cd agent-factory
-node --no-warnings cli/factory.ts init --repo OWNER/REPO --queue YOUR_LOGIN --node 24.x --install 'npm ci' --test 'npm test'
+node --no-warnings cli/factory.ts init --plan --repo OWNER/REPO --queue YOUR_LOGIN --node 24.x --install 'npm ci' --test 'npm test'
+node --no-warnings cli/factory.ts init --yes --repo OWNER/REPO --queue YOUR_LOGIN --node 24.x --install 'npm ci' --test 'npm test'
 ```
 
 Adjust the runtime and commands for your project. A new configuration requires `--queue` and `--test`; optional flags
 include `--install`, `--lint`, `--typecheck`, `--node` and `--python`. Existing `.github/factory.json` files are preserved.
-The CLI prints the remaining setup steps, including the Claude secret and dry-run activation.
+`init` shows the plan (what it would change on the repository, and what blocks it) and changes nothing until you pass
+`--yes`; `--plan --json` prints that plan as one JSON document. With `--yes` it applies only the plan your flags fully
+specify, and exits 2 naming the flag when one is missing or the repository is ambiguous (for example two package
+managers' lockfiles and no `--install`). An open installation PR is reported as `incomplete` (exit 0): nothing is
+installed until it is merged. When everything is on the default branch, `init --yes` runs the doctor checks; an error
+exits 1 and no instruction to go live is printed. Otherwise the CLI prints the remaining setup steps, including the
+Claude secret and dry-run activation.
 
 The other commands:
 

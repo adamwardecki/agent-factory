@@ -1,20 +1,22 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { CALLERS } from '../scripts/render-callers.ts';
 import { realControlEnv } from './control.ts';
+import { isEntryPoint } from './entry.ts';
 import { repoFromRemote } from './host.ts';
 import { runWizard } from './wizard.ts';
 import { defaultsForRepository } from './wizard-project.ts';
 import { Cancelled, clean, terminalUI } from './wizard-ui.ts';
 
-export async function wizardMain(argv: string[]): Promise<void> {
+// Returns the exit code: see runWizard. A cancelled setup throws `Cancelled`.
+export async function wizardMain(argv: string[]): Promise<number> {
   const { values } = parseArgs({ args: argv, options: { repo: { type: 'string' }, project: { type: 'string' }, ref: { type: 'string' }, help: { type: 'boolean' } } });
   if (values.help) {
     console.log('Usage: node cli/wizard-main.ts [--project <directory>] [--repo <owner/name>] [--ref <published commit>]');
-    return;
+    return 0;
   }
-  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('The wizard needs an interactive terminal. Use install.sh, or run cli/factory.ts init with explicit flags.');
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('The wizard needs an interactive terminal. Use install.sh, or run cli/factory.ts init --plan, then init --yes, with explicit flags.');
   const ui = terminalUI();
   const inherited = (file: string, args: string[]) => {
     const r = spawnSync(file, args, { stdio: 'inherit' });
@@ -24,7 +26,7 @@ export async function wizardMain(argv: string[]): Promise<void> {
   };
   if (spawnSync('gh', ['auth', 'status', '--hostname', 'github.com'], { stdio: 'ignore' }).status !== 0) {
     ui.line('Sign in to GitHub to configure your repository.');
-    if (!(await ui.confirm('Run gh auth login now?'))) return;
+    if (!(await ui.confirm('Run gh auth login now?'))) return 0;
     if (!inherited('gh', ['auth', 'login', '--hostname', 'github.com', '--scopes', 'repo,workflow'])) throw new Error('GitHub login did not finish. Run gh auth login and try again.');
   }
   const read = (file: string, args: string[]) => execFileSync(file, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -37,7 +39,7 @@ export async function wizardMain(argv: string[]): Promise<void> {
   const git = (...args: string[]) => read('git', ['-C', factoryDir, ...args]);
   const factoryRef = git('rev-parse', '--verify', `${values.ref ?? 'HEAD'}^{commit}`);
   const templates = Object.fromEntries(CALLERS.map((name) => [name, `${git('show', `${factoryRef}:templates/${name}`)}\n`]));
-  await runWizard({
+  return runWizard({
     repo,
     login: read('gh', ['api', '--hostname', 'github.com', 'user', '--jq', '.login']),
     factoryRepo: repoFromRemote(git('remote', 'get-url', 'origin')),
@@ -55,8 +57,8 @@ export async function wizardMain(argv: string[]): Promise<void> {
   }, ui);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  wizardMain(process.argv.slice(2)).catch((err: unknown) => {
+if (isEntryPoint(import.meta.url)) {
+  wizardMain(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err: unknown) => {
     console.error(clean(err instanceof Error ? err.message : String(err)));
     process.exitCode = err instanceof Cancelled ? 130 : 1;
   });

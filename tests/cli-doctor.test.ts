@@ -97,3 +97,12 @@ test('the report lists errors first, then warnings, then the rest', () => {
   ]);
   assert.deepEqual(text.split('\n').map((l) => l.split(' ').pop()), ['one', 'two', 'three']);
 });
+
+test('doctor says how to go live only when it found no error', async () => {
+  const clean = await doctor(installed().host);
+  assert.match(messages(clean, 'info'), /go live with `gh variable set FACTORY_DRY_RUN --body 0/);
+  const broken = await doctor(installed((r) => { r.secrets.delete('CLAUDE_CODE_OAUTH_TOKEN'); }).host);
+  assert.match(messages(broken, 'error'), /CLAUDE_CODE_OAUTH_TOKEN/);
+  assert.match(messages(broken, 'info'), /dry run \(FACTORY_DRY_RUN is "1"\)/);
+  assert.doesNotMatch(report(broken), /go live|--body 0/);
+});

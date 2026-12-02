@@ -561,3 +561,35 @@ test('control init failing does not fail the install: it is a next step, and the
   assert.equal(w.f.repo.variables.has('FACTORY_CONTROL_ISSUE'), false);
   assert.equal(w.f.repo.refs.size, 0);
 });
+
+test('an aborted run stops before the next operation, releases the lock it owns and keeps what it did', async () => {
+  const f = fresh();
+  const plan = await planFor(f);
+  const stop = new AbortController();
+  before(f, (m, p) => {
+    if (m === 'POST' && p.endsWith('/labels') && !stop.signal.aborted) stop.abort();
+  });
+  const r = await applyInstall(f.host, plan, { ...patient, signal: stop.signal });
+  assert.equal(r.status, 'failed');
+  assert.match(r.error ?? '', /interrupted/);
+  assert.equal(f.repo.refs.has(LOCK_REF), false);
+  assert.ok(r.completed.length > 0 && r.pending.length > 0);
+  assert.equal(f.repo.pulls.length, 0);
+  assert.equal(f.writes.filter((w) => w.startsWith('POST') && w.endsWith('/labels')).length, 1, 'the write that had begun finished; no other started');
+  // Nothing was done twice by finishing: the rest completes.
+  const again = await applyInstall(f.host, await planFor(f), patient);
+  assert.equal(again.status, 'done');
+  assert.equal(f.repo.pulls.length, 1);
+});
+
+test('an abort while waiting for another install leaves that install\'s lock alone', async () => {
+  const f = fresh();
+  f.repo.madeCommits.set('c0ffee', '{}');
+  f.repo.refs.set(LOCK_REF, 'c0ffee');
+  const stop = new AbortController();
+  const r = await applyInstall(f.host, await planFor(f), { lockWaitMs: 60_000, lockPollMs: 1, sleep: async () => stop.abort(), signal: stop.signal });
+  assert.equal(r.status, 'failed');
+  assert.match(r.error ?? '', /interrupted/);
+  assert.equal(f.repo.refs.get(LOCK_REF), 'c0ffee');
+  assert.equal(f.writes.filter((w) => !w.includes('/git/')).length, 0);
+});

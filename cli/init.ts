@@ -9,9 +9,9 @@
 import { type ApplyDeps, applyInstall } from './apply-install.ts';
 import type { ControlEnv } from './control.ts';
 import type { Host } from './host.ts';
-import { inspectRepository } from './inspect.ts';
-import { planInstall } from './install-plan.ts';
-import { releaseAtPin } from './release.ts';
+import { inspectRepository, type RepositoryInspection } from './inspect.ts';
+import { type InstallPlan, planInstall } from './install-plan.ts';
+import { type ResolvedRelease, releaseAtPin } from './release.ts';
 
 export { firstConfig, withFactoryIgnored } from './install-plan.ts';
 
@@ -36,9 +36,17 @@ export type InitOptions = {
 
 export type InitResult = { done: string[]; next: string[]; pr: number | null };
 
+// Inspect and plan, and nothing else: no write. Every way in (the wizard, `init --plan`, `init --yes`) plans through here,
+// so what is shown, what is confirmed and what is applied are the same plan.
+// The release is resolved once: pass it back in to plan again (a replan) against the same release, not whatever the ref means now.
+export async function planInit(h: Host, o: InitOptions, resolved?: ResolvedRelease): Promise<{ plan: InstallPlan; snapshot: RepositoryInspection; release: ResolvedRelease }> {
+  const release = resolved ?? (await releaseAtPin(h, o.factoryRef, o.templates));
+  const snapshot = await inspectRepository(h);
+  return { plan: planInstall(snapshot, o, release), snapshot, release };
+}
+
 export async function init(h: Host, o: InitOptions): Promise<InitResult> {
-  const release = await releaseAtPin(h, o.factoryRef, o.templates);
-  const plan = planInstall(await inspectRepository(h), o, release);
+  const { plan } = await planInit(h, o);
   // Nothing has been written: a blocker stops init before it changes anything.
   if (plan.blockers.length > 0) throw new Error(`init stopped before changing anything:\n${plan.blockers.map((b) => b.message).join('\n')}`);
   const r = await applyInstall(h, plan, { ...o.lock, control: o.control });

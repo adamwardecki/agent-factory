@@ -285,3 +285,42 @@ export function planInstall(s: RepositoryInspection, o: InitOptions, release: Re
   if (dryRun !== '0') step('go-live', `when a dry run looks right, go live: \`gh variable set ${DRY_RUN_VARIABLE} --body 0 --repo ${s.repo}\``);
   return done(operations);
 }
+
+// ---- showing a plan ---------------------------------------------------------------------------------------------------
+
+// Blockers a person clears by giving a different value (a flag, or an answer in the wizard). The others (no access, a
+// label in another case, a release this CLI cannot read) need something done to the repository or the CLI first.
+const INPUT_BLOCKERS = new Set(['config', 'ambiguous-lockfiles', 'missing-script:test']);
+export const isInputBlocker = (n: Notice) => INPUT_BLOCKERS.has(n.code);
+export const inputBlockers = (plan: InstallPlan): Notice[] => plan.blockers.filter(isInputBlocker);
+
+const indent = (lines: string[], by: string) => lines.map((l) => `${by}${l}`);
+
+// The plan in words, for a person to confirm: what would change, what is wrong, what is left to do. No secret values (the
+// plan has none). The step that says how to go live is left out: it is shown only once the installation is checked.
+export function describePlan(plan: InstallPlan): string[] {
+  const lines = [`Repository: ${plan.repo} (default branch ${plan.base.branch} at ${plan.base.sha.slice(0, 7)})`, `Factory: ${plan.release.repo}@${plan.release.sha} (release ${plan.release.version})`];
+  if (plan.blockers.length === 0) {
+    if (plan.operations.length === 0) lines.push('Nothing to change: everything the factory needs is already in place.');
+    else {
+      lines.push('This will:');
+      for (const op of plan.operations) {
+        lines.push(`  - ${op.summary}`);
+        if (op.kind !== 'files') continue;
+        for (const f of op.files) {
+          lines.push(`      ${f.path}`);
+          if (f.path === CONFIG_PATH) lines.push(...indent(f.content.trimEnd().split('\n'), '        '));
+        }
+      }
+    }
+  }
+  if (plan.warnings.length > 0) lines.push('Warnings:', ...plan.warnings.map((w) => `  ! ${w.message}`));
+  if (plan.blockers.length > 0) lines.push('Cannot install yet; nothing has been changed:', ...plan.blockers.map((b) => `  x ${b.message}`));
+  const steps = plan.nextSteps.filter((n) => n.key !== 'go-live');
+  if (steps.length > 0) lines.push('Then:', ...steps.map((n) => `  > ${n.text}`));
+  return lines;
+}
+
+// `init --plan --json`: one value. `status` says whether it could be applied as it is.
+export type PlanDocument = { version: 1; status: 'ready' | 'blocked'; plan: InstallPlan };
+export const planDocument = (plan: InstallPlan): PlanDocument => ({ version: 1, status: plan.blockers.length > 0 ? 'blocked' : 'ready', plan });

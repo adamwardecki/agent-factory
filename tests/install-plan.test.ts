@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { CONTROL_WORKFLOW_PATH } from '../cli/control.ts';
 import { type InitOptions, init } from '../cli/init.ts';
 import { inspectRepository, type RepositoryInspection } from '../cli/inspect.ts';
-import { CONTROL_PATH, type FilesOperation, type InstallPlan, type Operation, planInstall } from '../cli/install-plan.ts';
+import { CONTROL_PATH, describePlan, type FilesOperation, type InstallPlan, inputBlockers, type Operation, planDocument, planInstall } from '../cli/install-plan.ts';
 import { FACTORY_LABELS } from '../cli/repo.ts';
 import { factoryWith, installed, NEXT, PIN, resolvedRelease, templates } from './cli-fixtures.ts';
 import { type Fake, fake, fakeRepo } from './fake-github.ts';
@@ -313,4 +313,33 @@ test('a reused install PR that lacks the control caller does not promise it will
   f.repo.branches.get('factory/install')?.delete('.github/workflows/factory-control.yml');
   const control = (await planFor(f)).operations.find((op) => op.kind === 'control-init');
   assert.equal(control?.kind === 'control-init' && control.when, 'after-upgrade');
+});
+
+test('a plan is described for confirmation and survives JSON, with no secret and no way to go live', async () => {
+  const f = fake(fakeRepo(), factoryWith());
+  const plan = await planFor(f);
+  const text = describePlan(plan).join('\n');
+  assert.match(text, /^Repository: o\/app/m);
+  assert.match(text, /This will:/);
+  for (const op of plan.operations) assert.ok(text.includes(op.summary), op.summary);
+  assert.match(text, /\.github\/factory\.json/);
+  assert.match(text, /"test": "npm test"/);
+  assert.doesNotMatch(text, /go live:|--body 0/);
+  const doc = planDocument(plan);
+  assert.equal(doc.status, 'ready');
+  assert.deepEqual(JSON.parse(JSON.stringify(doc)), JSON.parse(JSON.stringify({ version: 1, status: 'ready', plan })));
+  assert.doesNotMatch(JSON.stringify(doc), /[0-9a-f]{64}/);
+  assert.equal(f.writes.length, 0);
+});
+
+test('a blocked plan is described by its blockers alone, and says which ones a different answer would clear', async () => {
+  const noTest = await planFor(fake(fakeRepo(), factoryWith()), opts({ test: null }));
+  const text = describePlan(noTest).join('\n');
+  assert.match(text, /Cannot install yet; nothing has been changed:/);
+  assert.match(text, /--test/);
+  assert.doesNotMatch(text, /This will:/);
+  assert.equal(planDocument(noTest).status, 'blocked');
+  assert.equal(inputBlockers(noTest).length, noTest.blockers.length);
+  const noAccess = await planFor(fake(fakeRepo({ admin: false }), factoryWith()));
+  assert.equal(inputBlockers(noAccess).length, 0, 'no flag gives admin access');
 });
