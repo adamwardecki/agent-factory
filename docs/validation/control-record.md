@@ -117,7 +117,7 @@ This uses the probe, because the guards (Task 1.2) do not exist yet.
 
 1. Run the probe with `reads=12 interval_seconds=5` on a short thread (gate 1) and on the long thread (gate 4).
 2. Record `graphql_requests` per read and the `graphql_used_delta` line (GraphQL points used by the token over the whole probe).
-3. Expected: one request per read on a short thread. A guard before each mutation is one read, so multiply by the largest number of mutations in a stage. Compare with the token's GraphQL allowance (shared with `commentEditors`) and record whether it is comfortable.
+3. Every guard reads the full thread, up to ten pages, because the chain is verified back to rev 1: a thread of N comments costs ceil(N/100) GraphQL requests per guard. Expected: one request per read on a short thread. A guard before each mutation is one read, so multiply by the largest number of mutations in a stage. Compare with the token's GraphQL allowance (shared with `commentEditors`) and record whether it is comfortable.
 
 ## Gate A: authority metadata
 
@@ -146,6 +146,10 @@ The probe in gate 3 already depends on it: a healthy chain read as `flags none` 
 
 1. Dispatch `mode=pause` and, within a second or two, `mode=resume` as an approver.
 2. Expected: the runs queue under `factory-control-<repo>` (the second shows as pending, not cancelled), both conclude, the pause is `rev N+1` and the resume `rev N+2`, in that order. Record the order and revisions from the summaries.
+
+## Break-glass: an unreadable control
+
+If the control record is unreadable, or the thread exceeds the page bound, `pause` cannot compute `rev` and `prev` and fails (see "Unreadable control and `pause`" above). Guards fail closed on the same errors, so the factory is already stopped; the CLI keeps `FACTORY_PAUSED` set and reports the pause as variable-only. Once gate 2 passes (and only if the Actions token can still comment on a locked issue), `init` should lock the control issue to remove the comment-flood route to this state; until then it stays unlocked. Operator recovery is to repair or recreate the control issue: unset `FACTORY_CONTROL_ISSUE`, run `init` (a fresh issue and a rev-1 record), set the variable to the new number, and only then remove `FACTORY_PAUSED`.
 
 ## Acceptance (from the spec)
 

@@ -29,6 +29,13 @@ function repoWith(thread: FakeComment[], extra: { author?: string; number?: numb
 }
 const read = (thread: FakeComment[], variable: string | undefined = String(ISSUE), key = KEY) => readControl(repoWith(thread).host.gh, key, variable);
 
+test('a login with an underscore (Enterprise Managed Users) is a valid actor; the timestamp has exactly three fractional digits', () => {
+  const r = rec(1, null, false, 'octo_corp');
+  assert.deepEqual(parseControlBody(renderControlBody(r)), r);
+  assert.equal(parseControlBody(renderControlBody(rec(1, null, false, '_corp'))), null, 'a login does not start with an underscore');
+  for (const at of ['2026-12-02T10:00:00Z', '2026-12-02T10:00:00.1Z', '2026-12-02T10:00:00.1234Z']) assert.equal(parseControlBody(renderControlBody({ ...r, at })), null, at);
+});
+
 test('a record renders as a marker, a human line and one JSON object, and parses back only exactly', () => {
   const r = rec(2, 'a'.repeat(64), true, 'alice');
   const body = renderControlBody(r);
@@ -101,22 +108,32 @@ test('forged control comments never change state', async () => {
   }
 });
 
-test('a replayed old body is ignored, including an old paused:false', async () => {
+test('a replayed old body changes nothing and is listed once; a body whose prev does not chain is ignored', async () => {
   const [r1, r2] = chain([false, true]);
-  // Newest by position, signed and from the bot, but its prev is not the hash of the record before it.
+  // r1 chains (it is rev 1), so the chain check does not reject it: it is the same record as comment 1, which stands.
+  // It cannot reach the highest rev, so the paused rev 2 stays in force, and it is not listed a second time.
   const state = await read([bot(r1 ?? ''), bot(r2 ?? ''), bot(r1 ?? '')]);
   assert.equal(state.record?.rev, 2);
   assert.equal(state.record?.paused, true);
   assert.equal(state.hash, recordHash(r2 ?? ''));
+  assert.equal(state.commentId, 2);
+  assert.deepEqual(state.records?.map((x) => [x.rev, x.commentId]), [[1, 1], [2, 2]]);
   // A replayed pause cannot undo a later resume either.
   const [a, b, c] = chain([false, true, false]);
   const resumed = await read([bot(a ?? ''), bot(b ?? ''), bot(c ?? ''), bot(b ?? '')]);
   assert.equal(resumed.record?.rev, 3);
   assert.equal(isPausedNow(resumed, undefined), false);
-  // A record with a rev ahead of the chain and an unknown prev (a gap, or a forged jump) never counts.
+  assert.deepEqual(resumed.records?.map((x) => x.commentId), [1, 2, 3]);
+  // The chain check itself: a signed record whose prev names a record that is not in the thread (a gap, a forged jump,
+  // or the tail of a divergent history) never counts, even with a higher rev and paused:false.
   const jump = signed(rec(9, 'f'.repeat(64), false));
   const jumped = await read([bot(r1 ?? ''), bot(r2 ?? ''), bot(jump)]);
   assert.equal(jumped.record?.rev, 2);
+  assert.equal(jumped.record?.paused, true);
+  const elsewhere = signed(rec(2, recordHash(signed(rec(1, null, false, 'zed'))), false));
+  const divergent = await read([bot(r1 ?? ''), bot(r2 ?? ''), bot(signed(rec(3, recordHash(elsewhere), false)))]);
+  assert.equal(divergent.record?.rev, 2);
+  assert.equal(divergent.record?.paused, true);
 });
 
 test('a chain that does not reach rev 1 is no chain, and an issue with no valid record is paused', async () => {
@@ -217,7 +234,7 @@ test('structure fails closed: a set variable with a bad number, a missing issue 
   assert.ok(ghost.broken, 'a deleted author is not the bot');
 });
 
-test('state is read newest first across pages, so a long thread of comments costs one page and an old chain is still found', async () => {
+test('a 252-comment thread is read in three newest-first pages and the old chain at its start is still found', async () => {
   const bodies = chain([false, true]).map(bot);
   const chatter = (n: number): FakeComment[] => Array.from({ length: n }, (_, i) => ({ author: 'someone', body: `comment ${i}` }));
   const f = repoWith([...bodies, ...chatter(250)]);

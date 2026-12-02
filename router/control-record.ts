@@ -43,9 +43,10 @@ export type ControlState = {
 // A comment as the control reader sees it: oldest first, the author in the REST form ("github-actions[bot]").
 export type ControlComment = { id: number | null; author: string; body: string };
 
-const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+// Underscore: Enterprise Managed User logins carry one (octocat_corp).
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})$/;
 const HASH = /^[0-9a-f]{64}$/;
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const FENCE = '```';
 
 // The text that is signed: marker, a line for people, and the one JSON object in a fixed key order. Parsing accepts
@@ -105,6 +106,8 @@ export function analyseControl(comments: readonly ControlComment[], issue: numbe
     }
     if (sig !== 'ok') return;
     const hash = recordHash(c.body);
+    // A replay of a body already seen is the same record: the first comment stands, so a run summary lists it once.
+    if (parsed.has(hash)) return;
     const linked = r.rev === 1 ? r.prev === null : r.prev !== null && byRev.get(r.rev - 1)?.has(r.prev) === true;
     if (!linked) return;
     const entry: ControlEntry = { rev: r.rev, paused: r.paused, commentId: c.id, hash };
