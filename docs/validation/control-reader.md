@@ -2,17 +2,30 @@
 
 Task 1.1 of the control plan (`docs/superpowers/plans/2026-12-01-factory-adoption-1-control.md`) asks one question before anything else in the slice is built on it: **can the identity a factory workflow runs as freshly read the `FACTORY_PAUSED` repository variable, with only the permissions we intend to grant?** The CLI's administrator access proves nothing about this. Every guard in task 1.2 and the status workflow in task 1.3 depend on the answer.
 
-## Gate status: PENDING
+## Gate status: FAILED (2026-12-02)
 
-**The live gate has not been run. Nothing here claims it passed.** No disposable sandbox repository has been designated, and no live GitHub call, repository mutation or paid model use was made while building this fixture. Unit tests prove the reader's behavior against fakes (`tests/control-reader.test.ts`); they cannot prove what GitHub allows a workflow token to do, so they cannot pass this gate.
+**A workflow's own `GITHUB_TOKEN` cannot read the `FACTORY_PAUSED` repository variable through the REST API.** The direct-variable design (`readPause` inside factory workflows) is blocked, so this slice stops here and the signed-control-record follow-up applies (see "Failing result and stop condition" below).
 
 | Item | Value |
 | --- | --- |
-| Designated sandbox repository | _not designated_ |
-| Factory commit SHA under test | _pending_ |
-| Run URL | _pending_ |
-| Run date and operator | _pending_ |
-| Result | **PENDING** |
+| Designated sandbox repository | `adamwardecki/agent-factory-sandbox` (private) |
+| Code under test | `scripts/probe-control.ts` + `router/{config,control,github,json,util}.ts` at factory commit `a6e8ff7`, copied into the sandbox under `probe/` (the sandbox's token could have checked out the public factory repo, but the commit was unpushed) |
+| Workflow permissions | `contents: read`, `actions: read`, job token only |
+| Run URL | https://github.com/adamwardecki/agent-factory-sandbox/actions/runs/46970127886 |
+| Run date and operator | 2026-12-02, operator-driven by the implementing agent with the repository owner's authorization |
+| Result | **FAILED** |
+
+Observed (variable existed and was changed by the operator at +22s, +67s, +111s after the step started: `1`, `0`, deleted):
+
+```
+read1: status 403, paused null
+read2: status 403, paused null
+read3: status 403, paused null
+read4: status 403, paused null
+context_paused: false
+```
+
+Every read was refused, so freshness could not be assessed. An earlier run (46969717496) failed only because `router/util.ts` was not copied into the probe; it says nothing about the gate. The sandbox was restored afterwards: the probe workflow and files removed, and `FACTORY_PAUSED` deleted (it did not exist before). Manual interventions: none beyond the scripted variable changes.
 
 ## What was built
 
