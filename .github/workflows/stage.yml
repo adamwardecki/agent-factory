@@ -160,7 +160,8 @@ jobs:
       # The clone the bundle is imported into and pushed from. Nothing in it is ever run or checked out again.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { path: target, fetch-depth: 0 }
-      - uses: ./.factory-src/actions/publish
+      - id: publish
+        uses: ./.factory-src/actions/publish
         with:
           stage: ${{ inputs.stage }}
           issue: ${{ inputs.issue }}
@@ -176,3 +177,10 @@ jobs:
           gated-sha: ${{ needs.prepare.outputs.gated-sha }}
           pr: ${{ needs.prepare.outputs.pr }}
           fix-reason: ${{ needs.prepare.outputs.fix-reason }}
+      # A publish that stopped (a pause, a /stop, a newer attempt) did nothing wrong: this step fails so that the router
+      # reads the run as stopped (router/report.ts) and spends no attempt. The name is a contract (STOPPED_STEP).
+      - name: Publish stopped before it finished
+        if: ${{ !cancelled() && steps.publish.outputs.stopped == 'true' }}
+        run: |
+          echo "::notice::The publish stopped before it finished writing (paused, stopped or superseded); no attempt is spent."
+          exit 1

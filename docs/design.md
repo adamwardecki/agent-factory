@@ -281,7 +281,8 @@ It runs after `agent` (`needs: agent`, `if: always()`).
   2. **Write:** each write runs in turn. Immediately before each one, publish re-reads the signed state and stops
      if the issue is no longer at this stage and attempt, an authorized `/stop` is pending, an installed caller pin is
      not the running release, or the factory is paused (the signed control record, or `FACTORY_PAUSED`). A publish that
-     stopped fails its job, so the stage is reported as failed, not as a success.
+     stopped fails a named step (`Publish stopped before it finished`), which the router reads as `stopped`: no attempt is
+     spent, and the sweep starts the stage again after the usual delay.
 - **Writes are idempotent per attempt,** so a retry after a partial failure is safe:
   - a comment or review that already carries this attempt isn't posted twice;
   - the factory's open PR is updated rather than duplicated;

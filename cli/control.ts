@@ -8,14 +8,14 @@
 import { randomBytes } from 'node:crypto';
 import { isPaused, ROUTER_LOGIN } from '../router/config.ts';
 import { PAUSE_VARIABLE } from '../router/control.ts';
-import { CONTROL_ISSUE_VARIABLE, CONTROL_MARKER, fetchThread } from '../router/control-record.ts';
+import { CONTROL_ISSUE_VARIABLE, CONTROL_MARKER, fetchThread, parseControlBody } from '../router/control-record.ts';
 import { activeStageRuns, type ControlIssue, type ControlReport, type Mode, parseControlReport, REPORT_ARTIFACT, REPORT_FILE } from '../router/control-report.ts';
 import { cancelRun, defaultBranch, GitHubError, readRepoFile } from '../router/github.ts';
 import { dig, num, rows, str } from '../router/json.ts';
 import { errorText } from '../router/util.ts';
 import { CONTROL_CALLER } from '../scripts/render-callers.ts';
 import { type Host, MAX_ARTIFACT_BYTES } from './host.ts';
-import { CALLER_PATHS, deleteVariable, getVariable, parsePin, SIGNING_SECRET, secretNames, setVariable } from './repo.ts';
+import { CALLER_PATHS, createVariable, deleteVariable, getVariable, parsePin, SIGNING_SECRET, secretNames, setVariable } from './repo.ts';
 import { readZipFile } from './zip.ts';
 
 export const CONTROL_WORKFLOW_PATH = `.github/workflows/${CONTROL_CALLER}`;
@@ -62,6 +62,14 @@ export type ControlResult = { report: ControlReport; run: { id: number; url: str
 const workflowUrl = (h: Host) => `https://github.com/${h.gh.repo}/actions/workflows/${CONTROL_CALLER}`;
 // A little slack for the difference between GitHub's clock and this machine's; the nonce is the real binding.
 const CLOCK_SKEW_MS = 5 * 60_000;
+
+// A report is usable when it is at most maxReportAgeMs old. An age below zero is a completion time in the future, which a
+// real run cannot have; a minute of it is allowed for the difference between GitHub's clock and this machine's.
+const FUTURE_SLACK_MS = 60_000;
+const fresh = (completedAt: string, env: ControlEnv): boolean => {
+  const age = env.now().getTime() - Date.parse(completedAt);
+  return !Number.isNaN(age) && age >= -FUTURE_SLACK_MS && age <= env.maxReportAgeMs;
+};
 
 // Whether a run is the one this invocation dispatched, from the run's own metadata. Returns what is wrong, or null.
 function wrongRun(run: unknown, h: Host, base: string, login: string, title: string, since: Date): string | null {
@@ -123,7 +131,7 @@ export async function fetchControlReport(h: Host, nonce: string, mode: Mode, env
   const conclusion = str(dig(run, 'conclusion'));
   if (conclusion !== 'success') throw new ControlRunError('not-success', `the run concluded ${JSON.stringify(conclusion)}, which is not a confirmation`, url);
   const completedAt = str(dig(run, 'updated_at'));
-  if (Number.isNaN(Date.parse(completedAt)) || env.now().getTime() - Date.parse(completedAt) > env.maxReportAgeMs) throw new ControlRunError('stale', 'the run finished more than five minutes ago', url);
+  if (Number.isNaN(Date.parse(completedAt)) || !fresh(completedAt, env)) throw new ControlRunError('stale', 'the run finished more than five minutes ago, or at a time that has not come', url);
 
   // 3. The one artifact it uploaded, bound to this run.
   const artifacts = rows(dig(await h.gh.call('GET', `/repos/${h.gh.repo}/actions/runs/${id}/artifacts`), 'artifacts'));
@@ -166,22 +174,35 @@ const confirms = (r: ControlReport, paused: boolean): boolean => r.control.rev !
 const why = (err: unknown): string => (err instanceof ControlRunError ? err.message : errorText(err).split('\n')[0] ?? 'unknown error');
 const where = (err: unknown): string[] => (err instanceof ControlRunError && err.runUrl ? [`run: ${err.runUrl}`] : []);
 
-// The newest comment the factory's identity wrote on the control issue, read with the CLI's own credential. Only its id
-// is used (to say whether the record moved since the report); its content is never shown, the signature cannot be checked here.
-async function newestControlComment(h: Host, issue: number): Promise<number | null> {
+// The newest comment the factory's identity wrote on the control issue, read with the CLI's own credential. The CLI cannot
+// check its signature, so what it reads is a hint that the record moved, never a state to trust or to show: its id, and the
+// rev and paused flag its body claims.
+async function newestControlComment(h: Host, issue: number): Promise<{ id: number | null; rev: number | null; paused: boolean | null } | null> {
   const thread = await fetchThread(h.gh, issue);
   const hit = thread?.comments.findLast((c) => c.author === ROUTER_LOGIN && c.body.trimStart().startsWith(CONTROL_MARKER));
-  return hit?.id ?? null;
+  if (!hit) return null;
+  const record = parseControlBody(hit.body);
+  return { id: hit.id, rev: record?.rev ?? null, paused: record?.paused ?? null };
 }
 
-// The live variable, and what changed in the record since the report (by the id of its newest comment only).
+// The live variable, and what changed in the record since the report. Never throws: a read that fails here is a note, and
+// must not hide that the command it follows already succeeded (or failed) for its own reasons.
 async function drift(h: Host, r: ControlReport): Promise<{ variable: string | null; notes: string[] }> {
-  const variable = await getVariable(h.gh, PAUSE_VARIABLE);
   const notes: string[] = [];
+  let variable: string | null = null;
+  try {
+    variable = await getVariable(h.gh, PAUSE_VARIABLE);
+  } catch (err) {
+    notes.push(`could not read ${PAUSE_VARIABLE}: ${why(err)}`);
+  }
   if (r.control.issue !== null) {
     try {
       const newest = await newestControlComment(h, r.control.issue);
-      if (newest !== r.control.commentId) notes.push(`changed since the report: the newest control comment is ${newest ?? 'gone'}, the report confirmed ${r.control.commentId ?? 'none'}; run status again`);
+      const was = `comment ${r.control.commentId ?? 'none'}, rev ${r.control.rev ?? 'none'}, ${r.control.paused ? 'paused' : 'not paused'}`;
+      if (newest === null) notes.push(`changed since the report: the control record is gone; the report confirmed ${was}; run status again`);
+      else if (newest.id !== r.control.commentId || newest.rev !== r.control.rev || newest.paused !== r.control.paused) {
+        notes.push(`changed since the report: the newest control comment is ${newest.id ?? 'none'}, rev ${newest.rev ?? 'unreadable'}, ${newest.paused === null ? 'unreadable' : newest.paused ? 'paused' : 'not paused'} (unverified here); the report confirmed ${was}; run status again`);
+      }
     } catch (err) {
       notes.push(`could not re-read the control issue: ${why(err)}`);
     }
@@ -222,12 +243,23 @@ export async function pauseFactory(h: Host, o: { cancelActive?: boolean } = {}, 
   // The variable first: it stops every job that starts from now on, whatever the workflow does.
   await setVariable(h.gh, PAUSE_VARIABLE, '1');
   const lines = [`${PAUSE_VARIABLE}=1 is set: a job that starts now stops at its first guard`];
+  // Then the cancellation, before the wait: the control run can queue behind others for minutes, and what the person asked
+  // to stop should stop now. Whatever happens to the confirmation below, this has run.
+  let cancelFailed = false;
+  if (o.cancelActive) {
+    const cancelled = await cancelActive(h);
+    lines.push(...cancelled);
+    // Cancellation trouble is a fact about the runs, kept apart from whether the pause is confirmed.
+    cancelFailed = cancelled.some((l) => l.startsWith('cancel failed') || l.includes('could not list'));
+  }
   let confirmed = false;
-  const control = await getVariable(h.gh, CONTROL_ISSUE_VARIABLE);
-  if (control === null || control === '') {
-    lines.push(`variable only: control is not initialised (${CONTROL_ISSUE_VARIABLE} is unset), so there is no signed record; running jobs may continue; run init once the callers are merged`);
-  } else {
-    try {
+  // Any failure of the wait (a 5xx from /user, the runs or the artifacts, a network error) leaves the variable set and says
+  // so; it never turns into a crash that hides what was done.
+  try {
+    const control = await getVariable(h.gh, CONTROL_ISSUE_VARIABLE);
+    if (control === null || control === '') {
+      lines.push(`variable only: control is not initialised (${CONTROL_ISSUE_VARIABLE} is unset), so there is no signed record; running jobs may continue; run init once the callers are merged`);
+    } else {
       const { report, run } = await fetchControlReport(h, env.nonce(), 'pause', env);
       confirmed = confirms(report, true);
       lines.push(
@@ -236,19 +268,11 @@ export async function pauseFactory(h: Host, o: { cancelActive?: boolean } = {}, 
           : `variable only: the control workflow did not confirm a paused record (rev ${report.control.rev ?? 'none'}, ${report.control.result}); running jobs may continue until it is`,
         `run: ${run.url}`,
       );
-    } catch (err) {
-      if (!(err instanceof ControlRunError)) throw err;
-      lines.push(`variable only: the record is not confirmed (${err.message}); running jobs may continue until it is`, ...where(err));
     }
+  } catch (err) {
+    lines.push(`variable only: the record is not confirmed (${why(err)}); running jobs may continue until it is`, ...where(err));
   }
-  let code = confirmed ? 0 : 1;
-  if (o.cancelActive) {
-    const cancelled = await cancelActive(h);
-    lines.push(...cancelled);
-    // Cancellation trouble is a fact about the runs, kept apart from whether the pause is confirmed.
-    if (cancelled.some((l) => l.startsWith('cancel failed') || l.includes('could not list'))) code = 1;
-  }
-  return { code, lines };
+  return { code: confirmed && !cancelFailed ? 0 : 1, lines };
 }
 
 // ---- resume ---------------------------------------------------------------------------------------------------------
@@ -280,6 +304,12 @@ async function installedPins(h: Host, base: string): Promise<{ path: string; sha
   return out;
 }
 
+// Why a report can no longer be used to remove the pause, or null: checked right before the variable is deleted.
+function tooOld(env: ControlEnv, ...results: ControlResult[]): string | null {
+  for (const r of results) if (!fresh(r.run.completedAt, env)) return `the ${r.report.control.mode} report is older than ${Math.round(env.maxReportAgeMs / 60_000)} minutes`;
+  return null;
+}
+
 export async function resumeFactory(h: Host, env: ControlEnv = realControlEnv()): Promise<Outcome> {
   const control = await getVariable(h.gh, CONTROL_ISSUE_VARIABLE);
   const initialised = control !== null && control !== '';
@@ -304,6 +334,8 @@ export async function resumeFactory(h: Host, env: ControlEnv = realControlEnv())
 
   // Nothing was ever recorded: after the same checks the variable is the only pause there is.
   if (!initialised) {
+    const old = tooOld(env, inspected);
+    if (old) return { code: 1, lines: [`not resumed: ${old}; ${PAUSE_VARIABLE} stays set`] };
     await deleteVariable(h.gh, PAUSE_VARIABLE);
     return { code: 0, lines: [`${PAUSE_VARIABLE} removed after a verified status; control is not initialised (${CONTROL_ISSUE_VARIABLE} is unset), so there was no signed record to resume`, `status run: ${inspected.run.url}`] };
   }
@@ -320,7 +352,10 @@ export async function resumeFactory(h: Host, env: ControlEnv = realControlEnv())
     return { code: 1, lines: [`not resumed: the control workflow did not confirm an unpaused record (rev ${resumed.report.control.rev ?? 'none'}, ${resumed.report.control.result}); ${PAUSE_VARIABLE} stays set`, `run: ${resumed.run.url}`] };
   }
 
-  // 3. Only now the variable goes.
+  // 3. Only now the variable goes, and only on reports that are still fresh: a wait in a queue must not turn a five-minute
+  // rule into an hour-old look at the issues.
+  const old = tooOld(env, inspected, resumed);
+  if (old) return { code: 1, lines: [`not resumed: ${old}; ${PAUSE_VARIABLE} stays set (the record is unpaused, so run resume again)`] };
   await deleteVariable(h.gh, PAUSE_VARIABLE);
   return {
     code: 0,
@@ -385,12 +420,32 @@ export async function controlInit(h: Host, env: ControlEnv = realControlEnv()): 
   const { report, run } = await fetchControlReport(h, env.nonce(), 'init', env);
   const c = report.control;
   if (c.issue === null || c.rev !== 1 || c.paused || c.result !== 'written') throw new Error(`the control workflow did not report a new, unpaused first record (${c.result}, rev ${c.rev ?? 'none'}); ${CONTROL_ISSUE_VARIABLE} was not set (${run.url})`);
-  // The workflow cannot set variables. Before this one is set, check with the CLI's own credential that the issue is what the report says: the factory's own.
+  // The workflow cannot set variables. Before this one is set, check with the CLI's own credential that the issue is what
+  // the report says: the factory's own.
   const issue = await h.gh.call('GET', `/repos/${h.gh.repo}/issues/${c.issue}`);
   if (str(dig(issue, 'user', 'login')) !== ROUTER_LOGIN || dig(issue, 'pull_request') !== undefined) throw new Error(`issue #${c.issue} is not an issue created by ${ROUTER_LOGIN}; ${CONTROL_ISSUE_VARIABLE} was not set (${run.url})`);
-  // Two inits at once, or a retry after a crash between the run and here, each create an issue; the first variable wins.
-  const raced = await getVariable(h.gh, CONTROL_ISSUE_VARIABLE);
-  if (raced !== null && raced !== '') throw new Error(`${CONTROL_ISSUE_VARIABLE} became ${JSON.stringify(raced)} while this init ran; the control issue #${c.issue} it created is not used and can be closed (${run.url})`);
-  await setVariable(h.gh, CONTROL_ISSUE_VARIABLE, String(c.issue));
+  // From here the issue is verified as the one this run created: if the variable cannot be made to name it, it is an
+  // orphan, and it is closed (a closed control issue reads the same: the reader takes every state).
+  try {
+    // POST only, never PATCH: an existing variable (another init got there first) answers 409 and is left alone.
+    if (!(await createVariable(h.gh, CONTROL_ISSUE_VARIABLE, String(c.issue)))) {
+      throw new Error(`${CONTROL_ISSUE_VARIABLE} was set by another init while this one ran; the control issue #${c.issue} it created is not used (${run.url})`);
+    }
+  } catch (err) {
+    throw new Error(`${errorText(err).split('\n')[0]}${await closeOrphan(h, c.issue)}`);
+  }
   return [`created control issue #${c.issue} (record rev 1, verified by the control workflow: ${run.url}) and set ${CONTROL_ISSUE_VARIABLE}=${c.issue}`];
+}
+
+// Closes the control issue an init created and could not use. A failure that might have set the variable (a 5xx) is
+// followed by a re-read first: the issue the variable names is never closed. Returns what happened, for the message.
+async function closeOrphan(h: Host, issue: number): Promise<string> {
+  try {
+    const named = await getVariable(h.gh, CONTROL_ISSUE_VARIABLE);
+    if (named === String(issue)) return `; ${CONTROL_ISSUE_VARIABLE} does name #${issue}, so it was left open`;
+    await h.gh.call('PATCH', `/repos/${h.gh.repo}/issues/${issue}`, { state: 'closed', state_reason: 'not_planned' });
+    return `; closed the unused control issue #${issue}`;
+  } catch (err) {
+    return `; could not close the unused control issue #${issue} (${why(err)}), close it by hand`;
+  }
 }

@@ -47,6 +47,10 @@ export function parseRunTitle(title: string): { workflow: RunWorkflow; issue: nu
 export const CREDENTIAL_STEP = 'Claude refused the credential';
 // The step after it, which fails only when the subscription's usage window had run out before the first model call.
 export const LIMIT_STEP = 'Claude hit the usage limit';
+// The publish job's step that fails only when the publish stopped before its writes were done (a pause, a /stop, a newer
+// attempt): the factory doing what it was told, not a failed attempt. Like the two above, the router reads it from the
+// jobs API, which a dispatched report can't fake.
+export const STOPPED_STEP = 'Publish stopped before it finished';
 
 export const LABEL_PREFIX = 'agent:';
 export const stageLabel = (s: Stage) => `${LABEL_PREFIX}${s}`;

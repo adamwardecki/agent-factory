@@ -13,7 +13,7 @@ import type { ControlState } from '../router/control-record.ts';
 import { type Gh, GitHubError } from '../router/github.ts';
 import { dig, str } from '../router/json.ts';
 import { type FactoryState, renderState } from '../router/markers.ts';
-import { collect, type Deps, exitCodeFor, type Files, fsFiles, inputFromEnv, type PublishInput, publish, type Write } from '../router/publish.ts';
+import { collect, type Deps, type Files, fsFiles, inputFromEnv, type PublishInput, publish, stoppedOutput, type Write } from '../router/publish.ts';
 import { sign, verify } from '../router/sign.ts';
 import { controlCaller, NOT_PAUSED, PAUSED, routerCaller, stageCaller } from './guard-fixtures.ts';
 
@@ -405,10 +405,12 @@ test('the job inputs must be well-formed', () => {
   assert.throws(() => inputFromEnv({ ...env, GATED_SHA: 'HEAD' }), /GATED_SHA/);
 });
 
-test('a publish that stopped fails its job, so the stage is not reported as a success', () => {
-  assert.equal(exitCodeFor('done'), 0);
-  assert.equal(exitCodeFor('stopped'), 1);
-  // The action reports `failure` for a failed publish step (and the sweep reads the failed job): one answer for both.
+test('a publish that stopped says so in an output instead of failing, and sends no report', () => {
+  assert.equal(stoppedOutput('done'), '');
+  assert.equal(stoppedOutput('stopped'), 'stopped=true\n');
   const action = readFileSync(new URL('../actions/publish/action.yml', import.meta.url), 'utf8');
-  assert.match(action, /steps\.publish\.outcome == 'success' && 'success' \|\| 'failure'/);
+  assert.match(action, /value: \$\{\{ steps\.publish\.outputs\.stopped \}\}/);
+  // The report that wakes the router is skipped for it: the run is read from its failed STOPPED_STEP when it ends, and an
+  // early report could otherwise be counted as a failed attempt before that.
+  assert.match(action, /- if: \$\{\{ always\(\) && steps\.publish\.outputs\.stopped != 'true' \}\}/);
 });

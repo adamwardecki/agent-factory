@@ -170,7 +170,7 @@ test('pause with no control record says variable only and does not dispatch', as
   assert.deepEqual(w.dispatches, []);
 });
 
-test('pause --cancel-active cancels the factory\'s own runs only, and reports failures apart from the pause', async () => {
+test('pause --cancel-active cancels the factory\'s own runs only, before the wait, and reports failures apart from the pause', async () => {
   const w = controlWorld();
   w.stageRuns.push(
     stageRun(100, `factory-build #7 ${ATTEMPT}`),
@@ -187,11 +187,33 @@ test('pause --cancel-active cancels the factory\'s own runs only, and reports fa
   assert.match(text(out), /^cancel: asked GitHub to cancel 1 factory run: 100/m);
   assert.match(text(out), /^cancel failed: 102 \(verify #8\)/m);
   assert.equal(out.code, 1, 'a cancellation that failed is not a clean exit');
+  assert.deepEqual(w.events, ['set FACTORY_PAUSED', 'cancel 100', 'dispatch pause'], 'the variable, then the cancellations, then the wait');
   // Without the flag nothing is cancelled.
   const plain = controlWorld();
   plain.stageRuns.push(stageRun(100, `factory-build #7 ${ATTEMPT}`));
   await pauseFactory(plain.host, {}, plain.env);
   assert.deepEqual(plain.cancelled, []);
+});
+
+test('pause survives any failure of the confirmation wait: variable only, the error named, and the cancellations still done', async () => {
+  for (const failing of [/GET \/user/, /\/actions\/workflows\/factory-control\.yml\/runs/, /\/artifacts$/, /GET \/repos\/o\/app\/actions\/runs\/\d+$/, /dispatches/]) {
+    const w = controlWorld({ plan: () => ({ polls: 3 }) });
+    w.stageRuns.push(stageRun(100, `factory-build #7 ${ATTEMPT}`));
+    w.fail.push(failing);
+    const out = await pauseFactory(w.host, { cancelActive: true }, w.env);
+    assert.equal(out.code, 1, String(failing));
+    assert.match(text(out), /^variable only: the record is not confirmed \(.*failed with 500\)/m, String(failing));
+    assert.match(text(out), /^cancel: asked GitHub to cancel 1 factory run: 100/m, String(failing));
+    assert.deepEqual(w.cancelled, [100], String(failing));
+    assert.equal(paused(w), '1', String(failing));
+  }
+  // Even the control variable read failing does not skip the cancellation, or crash.
+  const w = controlWorld();
+  w.stageRuns.push(stageRun(100, `factory-build #7 ${ATTEMPT}`));
+  w.fail.push(/GET \/repos\/o\/app\/actions\/variables\/FACTORY_CONTROL_ISSUE/);
+  const out = await pauseFactory(w.host, { cancelActive: true }, w.env);
+  assert.match(text(out), /variable only/);
+  assert.deepEqual(w.cancelled, [100]);
 });
 
 // ---- resume ---------------------------------------------------------------------------------------------------------
@@ -283,10 +305,50 @@ test('resume with no control record still takes a verified status first, and the
   assert.deepEqual(legacy.dispatches, []);
 });
 
-test('after a resume, a record that moved since the report is reported, not hidden', async () => {
-  const w = controlWorld({ change: pausedVar, plan: (d) => (d.mode === 'resume' ? { facts: { commentId: 1 } } : {}) });
+test('after a resume, a record that moved since the report is reported, not hidden: its id, its rev and its paused flag', async () => {
+  const id = controlWorld({ change: pausedVar, plan: (d) => (d.mode === 'resume' ? { facts: { commentId: 1 } } : {}) });
+  assert.match(text(await resumeFactory(id.host, id.env)), /changed since the report: the newest control comment is 2, rev 2, not paused \(unverified here\); the report confirmed comment 1, rev 2/);
+  // The same comment id, but a different rev or paused flag than the workflow confirmed.
+  const rev = controlWorld({ change: pausedVar, plan: (d) => (d.mode === 'resume' ? { facts: { rev: 9 } } : {}) });
+  assert.match(text(await resumeFactory(rev.host, rev.env)), /changed since the report.*rev 2.*the report confirmed comment 2, rev 9/);
+  const flag = controlWorld({ change: pausedVar });
+  const first = await resumeFactory(flag.host, flag.env);
+  assert.doesNotMatch(text(first), /changed since/, 'a record as confirmed is not drift');
+  // A drift that cannot be read does not hide a resume that succeeded.
+  const broken = controlWorld({ change: pausedVar });
+  broken.fail.push(/POST \/graphql/, /GET \/repos\/o\/app\/actions\/variables\/FACTORY_PAUSED/);
+  const out = await resumeFactory(broken.host, broken.env);
+  assert.equal(out.code, 0, text(out));
+  assert.match(text(out), /^resumed: /m);
+  assert.match(text(out), /could not re-read the control issue/);
+  assert.equal(paused(broken), undefined);
+});
+
+test('a report that has gone stale by the time the variable would be deleted keeps the pause', async () => {
+  // The resume request queues for ten minutes: the status report it relied on is by now too old.
+  const w = controlWorld({
+    change: pausedVar,
+    plan: (d) => {
+      if (d.mode === 'resume') w.clock.t += 10 * 60_000;
+      return {};
+    },
+  });
   const out = await resumeFactory(w.host, w.env);
-  assert.match(text(out), /changed since the report: the newest control comment is 2, the report confirmed 1/);
+  assert.equal(out.code, 1);
+  assert.match(text(out), /the status report is older than 5 minutes; FACTORY_PAUSED stays set/);
+  assert.equal(paused(w), '1');
+  assert.ok(!w.events.includes('delete FACTORY_PAUSED'));
+  // Also on the path without a record.
+  const bare = controlWorld({
+    change: all(noControlVar, pausedVar),
+    plan: () => {
+      bare.clock.t += 0;
+      return { facts: { issue: null, rev: null, commentId: null, paused: false }, run: { updated_at: new Date(bare.clock.t + 50_000).toISOString() } };
+    },
+  });
+  assert.equal((await resumeFactory(bare.host, bare.env)).code, 0, 'a completion time a few seconds ahead is clock slack, not staleness');
+  const future = controlWorld({ plan: () => ({ run: { updated_at: '2026-12-02T12:30:00.000Z' } }) });
+  assert.equal((await rejection(fetchControlReport(future.host, future.env.nonce(), 'status', future.env))).kind, 'stale', 'a completion time that has not come is refused');
 });
 
 // ---- status ---------------------------------------------------------------------------------------------------------
@@ -364,7 +426,7 @@ test('control init refuses when it is already initialised, not installed yet, un
   await assert.rejects(controlInit(badReport.host, badReport.env), /did not report a new, unpaused first record/);
 });
 
-test('control init does not set the variable when another init set it while this one ran, and names the orphan issue', async () => {
+test('control init creates the variable with POST only: losing the race to another init closes its own orphan issue', async () => {
   // The plan runs at dispatch time, after w is assigned.
   let w: ControlWorld;
   w = controlWorld({
@@ -374,8 +436,40 @@ test('control init does not set the variable when another init set it while this
       return {};
     },
   });
-  await assert.rejects(controlInit(w.host, w.env), /became "9" while this init ran; the control issue #4 it created is not used/);
-  assert.equal(w.f.repo.variables.get('FACTORY_CONTROL_ISSUE'), '9');
+  await assert.rejects(controlInit(w.host, w.env), /set by another init while this one ran; the control issue #4 it created is not used.*closed the unused control issue #4/);
+  assert.equal(w.f.repo.variables.get('FACTORY_CONTROL_ISSUE'), '9', 'the other init\'s variable is untouched');
+  assert.deepEqual(w.closed, [4]);
+  assert.ok(!w.events.some((e) => e === 'set FACTORY_CONTROL_ISSUE'), 'never an overwrite');
+});
+
+test('control init closes its issue when the variable cannot be set after the run, but never the issue the variable names', async () => {
+  const crash = controlWorld({ change: noControlVar });
+  crash.fail.push(/POST \/repos\/o\/app\/actions\/variables$/);
+  await assert.rejects(controlInit(crash.host, crash.env), /failed with 500; closed the unused control issue #4/);
+  assert.deepEqual(crash.closed, [4]);
+  assert.equal(crash.f.repo.variables.has('FACTORY_CONTROL_ISSUE'), false);
+  // A 5xx that did set the variable (the answer was lost): the issue it names stays open.
+  const lost = controlWorld({ change: noControlVar });
+  lost.fail.push(/POST \/repos\/o\/app\/actions\/variables$/);
+  const post = lost.host.gh.call;
+  lost.host.gh.call = async (m, p, b) => {
+    if (m === 'POST' && /actions\/variables$/.test(p)) lost.f.repo.variables.set('FACTORY_CONTROL_ISSUE', '4');
+    return post(m, p, b);
+  };
+  await assert.rejects(controlInit(lost.host, lost.env), /does name #4, so it was left open/);
+  assert.deepEqual(lost.closed, []);
+  // An issue that is not the factory's is not ours to close.
+  const foreign = controlWorld({ change: noControlVar });
+  const issue = (n: number) => foreign.f.repo.issues.find((i) => i.number === n);
+  const call = foreign.host.gh.call;
+  foreign.host.gh.call = async (m, p, b) => {
+    const r = await call(m, p, b);
+    const created = issue(4);
+    if (created) created.author = 'mallory';
+    return r;
+  };
+  await assert.rejects(controlInit(foreign.host, foreign.env), /not an issue created by/);
+  assert.deepEqual(foreign.closed, []);
 });
 
 test('init creates the control record once the callers are merged, and says what to do before', async () => {

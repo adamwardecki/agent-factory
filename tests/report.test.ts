@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CREDENTIAL_STEP, LIMIT_STEP } from '../router/config.ts';
+import { CREDENTIAL_STEP, LIMIT_STEP, STOPPED_STEP } from '../router/config.ts';
 import { checkReport, conclude, runSnapshot } from '../router/report.ts';
 
 const run = {
@@ -122,4 +122,18 @@ test('an agent job whose usage-limit step failed reads as a usage limit, not as 
   assert.equal(conclude('plan', agent([{ name: LIMIT_STEP, conclusion: 'failure' }])), 'usage-limit');
   assert.equal(conclude('plan', agent([{ name: LIMIT_STEP, conclusion: 'success' }])), 'failure');
   assert.equal(conclude('plan', agent([{ name: CREDENTIAL_STEP, conclusion: 'failure' }, { name: LIMIT_STEP, conclusion: 'skipped' }])), 'credential');
+});
+
+test('a publish job whose stopped step failed reads as stopped, and only when prepare and agent succeeded', () => {
+  const run = (publish: { name: string; conclusion: string | null }[], agent = 'success') => [
+    { name: 'stage / prepare', conclusion: 'success', status: 'completed' },
+    { name: 'stage / agent', conclusion: agent, status: 'completed' },
+    { name: 'stage / publish', conclusion: 'failure', status: 'completed', steps: publish },
+  ];
+  assert.equal(conclude('build', run([{ name: STOPPED_STEP, conclusion: 'failure' }])), 'stopped');
+  assert.equal(conclude('build', run([{ name: STOPPED_STEP, conclusion: 'skipped' }])), 'failure');
+  assert.equal(conclude('build', run([{ name: 'Other step', conclusion: 'failure' }])), 'failure');
+  assert.equal(conclude('build', run([{ name: STOPPED_STEP, conclusion: 'failure' }], 'failure')), 'failure', 'an agent that failed is a failure');
+  // A forged early report cannot make a run stopped: the conclusion comes from the jobs.
+  assert.equal(conclude('build', run([]), 'success'), 'failure');
 });

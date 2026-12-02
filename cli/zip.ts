@@ -44,8 +44,20 @@ export function readZipFile(zip: Uint8Array, name: string, max: number): Buffer 
   if (flags & 1) return bad('an encrypted entry');
   if (size > max || compressed > max) return bad(`the entry is larger than ${max} bytes`);
   if (local + 30 > zip.length || u32(zip, local) !== 0x04034b50) return bad('a damaged local header');
-  const start = local + 30 + u16(zip, local + 26) + u16(zip, local + 28);
+  // The local header must say the same as the directory: its name, and its sizes (zeros when a data descriptor follows
+  // the data, and then the descriptor must say what the directory says).
+  const localName = u16(zip, local + 26);
+  const start = local + 30 + localName + u16(zip, local + 28);
+  if (local + 30 + localName > zip.length || Buffer.from(zip.subarray(local + 30, local + 30 + localName)).toString('utf8') !== entry) return bad('the local header names another file than the directory');
   if (start + compressed > dirAt) return bad('an entry that runs past its place');
+  if (flags & 8) {
+    // A data descriptor: optional signature, then crc, compressed and uncompressed sizes.
+    let at = start + compressed;
+    if (u32(zip, at) === 0x08074b50) at += 4;
+    if (at + 12 > dirAt || u32(zip, at) !== crc || u32(zip, at + 4) !== compressed || u32(zip, at + 8) !== size) return bad('the data descriptor disagrees with the directory');
+  } else if (u32(zip, local + 14) !== crc || u32(zip, local + 18) !== compressed || u32(zip, local + 22) !== size) {
+    return bad('the local header disagrees with the directory about the entry\'s size');
+  }
   const data = zip.subarray(start, start + compressed);
   let out: Buffer;
   if (method === 0) {

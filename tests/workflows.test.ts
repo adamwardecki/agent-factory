@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { CALLER_INTERFACE, CREDENTIAL_STEP, LIMIT_STEP } from '../router/config.ts';
+import { CALLER_INTERFACE, CREDENTIAL_STEP, LIMIT_STEP, STOPPED_STEP } from '../router/config.ts';
 import { parseRepoConfig } from '../router/repo-config.ts';
 import { allowedTools } from '../router/tools.ts';
 import { CALLERS, CONTROL_CALLER, callerVars, render } from '../scripts/render-callers.ts';
@@ -385,6 +385,17 @@ test('the reusable workflows and the templates speak the interface the CLI reads
     const lines = [...read(f).matchAll(/^\s+interface: (\d+)$/gm)].map((m) => Number(m[1]));
     assert.ok(lines.length > 0 && lines.every((n) => n === CALLER_INTERFACE), f);
   }
+});
+
+test('the publish job fails a named step when the publish stopped, which the router reads from the jobs API', () => {
+  const stage = read('.github/workflows/stage.yml');
+  const publish = section(stage, 'publish');
+  assert.match(publish, /- id: publish\n\s+uses: \.\/\.factory-src\/actions\/publish/);
+  const at = publish.indexOf(`- name: ${STOPPED_STEP}\n`);
+  assert.ok(at > publish.indexOf('uses: ./.factory-src/actions/publish'), 'after the publish action');
+  const step = publish.slice(at);
+  assert.match(step, /if: \$\{\{ !cancelled\(\) && steps\.publish\.outputs\.stopped == 'true' \}\}/);
+  assert.match(step, /exit 1/);
 });
 
 test('the agent job says when Claude hit the subscription\'s usage limit, right after the credential step', () => {

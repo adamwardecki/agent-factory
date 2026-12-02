@@ -14,7 +14,7 @@
 // REPO_DIR (a full clone of the target repo), and the prepare job's outputs: STAGE, ISSUE, ATTEMPT, BASE_SHA,
 // BRANCH_SHA, GATED_SHA, PR, FIX_REASON, DEFAULT_BRANCH.
 
-import { lstatSync, readFileSync, type Stats } from 'node:fs';
+import { appendFileSync, lstatSync, readFileSync, type Stats } from 'node:fs';
 import { join } from 'node:path';
 import { ATTEMPT, branchFor, ROUTER_LOGIN, STAGE_WORKFLOWS, type StageWorkflow } from './config.ts';
 import { ContractError, checkBundle, checkPlan, checkReview, checkText, type Git, gitIn, inert, MAX_BUNDLE_BYTES, MAX_TEXT, splitPr } from './contract.ts';
@@ -188,12 +188,11 @@ export async function publish(i: PublishInput, writes: readonly Write[], d: Deps
   return 'done';
 }
 
-// A publish that stopped did not make its stage's writes, so the stage did not succeed. The job fails, and the router
-// hears `failure` the same way for the early report and for the run's final conclusion (report.ts reads the job). Before
-// this the job succeeded and the router found the output missing and spent an attempt anyway; failing says so honestly.
-// A stage that lost its authority (a pause, a /stop, a newer attempt) is ignored or reconciled by the router; one the
-// router still owns is retried.
-export const exitCodeFor = (result: 'done' | 'stopped'): number => (result === 'done' ? 0 : 1);
+// A publish that stopped did not make its stage's writes. The job still succeeds (nothing failed), but says so in the
+// action's `stopped` output; the stage workflow then runs a step named STOPPED_STEP that fails, which the router reads
+// from the jobs API as the conclusion `stopped`: no attempt is spent, and the stage starts again after the usual delay.
+// A guard that could not tell (unreadable control or state, a moved pin) throws instead, and that is a failed job.
+export const stoppedOutput = (result: 'done' | 'stopped'): string => (result === 'stopped' ? 'stopped=true\n' : '');
 
 function need(name: string): string {
   const v = process.env[name];
@@ -246,8 +245,8 @@ async function main(): Promise<void> {
   const d: Deps = { git, control, log: (line) => console.log(line) };
   const result = await publish(input, writes, d);
   console.log(`${input.stage} #${input.issue} ${input.attempt}: ${result}`);
-  if (result === 'stopped') console.log(`::warning::${input.stage} #${input.issue} ${input.attempt} stopped before it finished writing; the stage is reported as failed.`);
-  process.exitCode = exitCodeFor(result);
+  if (result === 'stopped') console.log(`::warning::${input.stage} #${input.issue} ${input.attempt} stopped before it finished writing; no attempt is spent.`);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, stoppedOutput(result));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

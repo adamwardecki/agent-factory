@@ -191,6 +191,26 @@ test('a usage limit waits for the retry without spending an attempt, even on the
   }
 });
 
+test('a publish that stopped spends no attempt, and after resume the sweep starts the stage again with the same count', () => {
+  for (const [stage, workflow] of [['planning', 'plan'], ['building', 'build'], ['fixing', 'fix']] as const) {
+    const a = finished(snap(st(stage, { pr: 51, headSha: 'sha-0', attempts: 1 }), { pr: pr() }), run(workflow, 'stopped'));
+    assert.deepEqual(stages(a), [stage], stage);
+    assert.equal(saves(a)[0]?.attempts, 1, 'no attempt spent, even on the last one');
+    assert.equal(saves(a)[0]?.failedAt, NOW.toISOString());
+    assert.equal(saves(a)[0]?.runs.length, 1, 'the run is recorded, so it is not judged again');
+    assert.deepEqual(comments(a), []);
+  }
+  // Resume, an hour later: the sweep dispatches the stage again, and the count is the one it had.
+  const saved = saves(finished(snap(st('building', { attempts: 1 })), run('build', 'stopped')))[0];
+  assert.ok(saved);
+  const later = new Date(NOW.getTime() + 61 * 60 * 1000);
+  const retried = sweep([snap(saved)], { ...ctx, now: later });
+  assert.deepEqual(dispatches(retried), ['build']);
+  assert.equal(saves(retried)[0]?.attempts, 1);
+  // A failed run, by contrast, spends one.
+  assert.equal(saves(finished(snap(st('building', { attempts: 0 })), run('build', 'failure')))[0]?.attempts, 1);
+});
+
 test('a build that opened a signed PR goes to verify on its head', () => {
   const a = finished(snap(st('building'), { pr: pr() }), run('build'));
   assert.deepEqual(stages(a), ['ci']);

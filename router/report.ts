@@ -4,7 +4,7 @@
 // the run it names is this repo's stage run for that stage, issue and attempt. A forged "success" still can't move
 // an issue on: decide.ts then checks the stage's real output (a signed brief, PR or review).
 
-import { CREDENTIAL_STEP, LIMIT_STEP, parseRunTitle, type RunWorkflow } from './config.ts';
+import { CREDENTIAL_STEP, LIMIT_STEP, parseRunTitle, type RunWorkflow, STOPPED_STEP } from './config.ts';
 import type { RunSnapshot } from './decide.ts';
 import type { Report } from './events.ts';
 import type { Job } from './github.ts';
@@ -29,6 +29,8 @@ export function conclude(workflow: RunWorkflow, jobs: readonly Job[], reported?:
     return c === 'success' || c === 'failure' ? c : 'startup_failure';
   }
   const publish = job(jobs, 'publish');
+  // The publish job stopped because the factory was paused or stopped, or the attempt moved on: not a failed attempt.
+  if (ok('prepare') && ok('agent') && publish?.steps?.some((s) => s.name === STOPPED_STEP && s.conclusion === 'failure')) return 'stopped';
   const published = publish?.conclusion === 'success' || (publish !== undefined && publish.conclusion === null && reported === 'success');
   return ok('prepare') && ok('agent') && published ? 'success' : 'failure';
 }

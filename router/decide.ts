@@ -273,7 +273,9 @@ function runFinished(issue: number, st: FactoryState, snap: IssueSnapshot, run: 
   // The subscription's window ran out before Claude did anything. That isn't the stage failing: the sweep tries
   // again after the usual delay, and no attempt is spent (sandbox trial: two runs in one 5-hour window would
   // otherwise have blocked the issue).
-  if (run.conclusion === 'usage-limit') return [{ kind: 'save', issue, state: { ...seen, failedAt: ctx.now.toISOString() } }];
+  // A publish that stopped (a pause, a /stop, a newer attempt) did not fail: it did what it was told. Same path as the
+  // usage limit: no attempt spent, and the sweep starts the stage again after the usual delay (after resume).
+  if (run.conclusion === 'usage-limit' || run.conclusion === 'stopped') return [{ kind: 'save', issue, state: { ...seen, failedAt: ctx.now.toISOString() } }];
   if (run.conclusion !== 'success') return fail(issue, seen, `the ${expected} run ended with "${run.conclusion}"`, ctx);
   switch (expected) {
     case 'plan':

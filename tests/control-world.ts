@@ -6,13 +6,16 @@
 import type { ControlEnv } from '../cli/control.ts';
 import type { Host } from '../cli/host.ts';
 import { ROUTER_LOGIN, STAGE_WORKFLOW_PATH } from '../router/config.ts';
-import { CONTROL_MARKER } from '../router/control-record.ts';
+import { renderControlBody } from '../router/control-record.ts';
 import { baseReport, type ControlFacts, type ControlReport, inspectControl, type Mode } from '../router/control-report.ts';
 import { GitHubError } from '../router/github.ts';
 import { installed, PIN } from './cli-fixtures.ts';
 import type { Fake } from './fake-github.ts';
 import { ATTEMPT, KEY, state, stateComment } from './guard-fixtures.ts';
 import { zipOf } from './zip-fixture.ts';
+
+// A control comment as the factory's workflow writes it, without a signature (the CLI never checks one).
+export const controlBody = (rev: number, paused: boolean): string => renderControlBody({ version: 1, rev, prev: null, paused, actor: 'alice', at: '2026-12-02T10:00:00.000Z' });
 
 export const HEAD = 'c'.repeat(40);
 export const CONTROL_ISSUE = 3;
@@ -48,6 +51,10 @@ export type ControlWorld = {
   stageRuns: RunApi[];
   plan: (d: { mode: Mode; nonce: string }) => Plan;
   failCancel: Set<number>;
+  // Requests whose `METHOD path` matches any of these answer 500.
+  fail: RegExp[];
+  // Issues closed through PATCH /issues/{n}.
+  closed: number[];
   sleeps: number;
 };
 
@@ -55,7 +62,7 @@ const iso = (t: number) => new Date(t).toISOString();
 
 export function controlWorld(opts: { plan?: ControlWorld['plan']; change?: (f: Fake) => void } = {}): ControlWorld {
   const f = installed((r) => {
-    r.issues.push({ number: CONTROL_ISSUE, labels: [], author: ROUTER_LOGIN, thread: [{ author: ROUTER_LOGIN, body: `${CONTROL_MARKER}\nrecord 1` }] });
+    r.issues.push({ number: CONTROL_ISSUE, labels: [], author: ROUTER_LOGIN, thread: [{ author: ROUTER_LOGIN, body: controlBody(1, false) }] });
   });
   f.repo.branches.set(HEAD, new Map(f.repo.branches.get('main') ?? []));
   opts.change?.(f);
@@ -83,6 +90,8 @@ export function controlWorld(opts: { plan?: ControlWorld['plan']; change?: (f: F
     stageRuns: [],
     plan: opts.plan ?? (() => ({})),
     failCancel: new Set(),
+    fail: [],
+    closed: [],
     sleeps: 0,
   };
   const raw = f.host.gh;
@@ -109,7 +118,7 @@ export function controlWorld(opts: { plan?: ControlWorld['plan']; change?: (f: F
       status: { mode: 'status', result: 'unchanged', issue: CONTROL_ISSUE, rev: thread.length, commentId: thread.length, paused: false },
     };
     const facts: ControlFacts = { ...defaults[inputs.mode], ...plan.facts };
-    if ((inputs.mode === 'pause' || inputs.mode === 'resume') && facts.result === 'written' && plan.conclusion !== 'failure' && plan.conclusion !== 'cancelled') thread.push({ author: ROUTER_LOGIN, body: `${CONTROL_MARKER}\nrecord ${thread.length + 1}` });
+    if ((inputs.mode === 'pause' || inputs.mode === 'resume') && facts.result === 'written' && plan.conclusion !== 'failure' && plan.conclusion !== 'cancelled') thread.push({ author: ROUTER_LOGIN, body: controlBody(thread.length + 1, inputs.mode === 'pause') });
     if (inputs.mode === 'init') f.repo.issues.push({ number: 4, labels: [], author: ROUTER_LOGIN, thread: [] });
     const ctx = { factorySha: PIN, sourceSha: HEAD, runId: id, runAttempt: 1, facts };
     let report: ControlReport | null = null;
@@ -143,6 +152,7 @@ export function controlWorld(opts: { plan?: ControlWorld['plan']; change?: (f: F
 
   const call = async (method: string, path: string, body?: unknown): Promise<unknown> => {
     const [route = ''] = path.split('?');
+    if (w.fail.some((re) => re.test(`${method} ${path}`))) throw new GitHubError(`GitHub ${method} ${path} failed with 500`, 500);
     if (route === '/user') return { login: 'alice' };
     if (method === 'POST' && route === '/repos/o/app/actions/workflows/factory-control.yml/dispatches') {
       if (!f.repo.branches.get('main')?.has(CONTROL_PATH)) throw new GitHubError('not found', 404);
@@ -175,6 +185,11 @@ export function controlWorld(opts: { plan?: ControlWorld['plan']; change?: (f: F
       return { workflow_runs: w.stageRuns.filter((r) => (status === 'in_progress') === (r.status === 'in_progress')) };
     }
     m = /^\/repos\/o\/app\/issues\/(\d+)$/.exec(route);
+    if (method === 'PATCH' && m) {
+      w.closed.push(Number(m[1]));
+      w.events.push(`close #${m[1]}`);
+      return {};
+    }
     if (method === 'GET' && m) {
       const issue = f.repo.issues.find((i) => i.number === Number(m?.[1]));
       if (!issue) throw new GitHubError('not found', 404);

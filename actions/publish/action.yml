@@ -16,6 +16,12 @@ inputs:
   gated-sha: { required: false, default: '' }
   pr: { required: false, default: '' }
   fix-reason: { required: false, default: '' }
+outputs:
+  # 'true' when the publish stopped before its writes were done (a pause, a /stop, a newer attempt). The workflow then fails
+  # a named step so the router reads the run as stopped, not as a failed attempt; no report is sent for it.
+  stopped:
+    description: 'true when the publish stopped'
+    value: ${{ steps.publish.outputs.stopped }}
 runs:
   using: composite
   steps:
@@ -48,8 +54,9 @@ runs:
         PR: ${{ inputs.pr }}
         FIX_REASON: ${{ inputs.fix-reason }}
       run: node --no-warnings .factory-src/router/publish.ts
-    # Always report, so the router hears about failures as well as successes without waiting for the sweep.
-    - if: always()
+    # Always report, so the router hears about failures as well as successes without waiting for the sweep. Not for a
+    # publish that stopped: that run is read from its failed STOPPED_STEP when it ends, and the sweep picks it up.
+    - if: ${{ always() && steps.publish.outputs.stopped != 'true' }}
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}

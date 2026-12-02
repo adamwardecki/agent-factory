@@ -65,6 +65,18 @@ export async function setVariable(gh: Gh, name: string, value: string): Promise<
   }
 }
 
+// Creates a variable only if there is none: true when it was created, false when it already exists (409, or 422 for a
+// name that is taken). Never overwrites.
+export async function createVariable(gh: Gh, name: string, value: string): Promise<boolean> {
+  try {
+    await gh.call('POST', `/repos/${gh.repo}/actions/variables`, { name, value });
+    return true;
+  } catch (err) {
+    if (err instanceof GitHubError && (err.status === 409 || err.status === 422)) return false;
+    throw err;
+  }
+}
+
 export async function deleteVariable(gh: Gh, name: string): Promise<void> {
   try {
     await gh.call('DELETE', `/repos/${gh.repo}/actions/variables/${name}`);
