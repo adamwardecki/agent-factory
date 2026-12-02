@@ -4,7 +4,7 @@
 
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
-export type SigKind = 'state' | 'brief' | 'note' | 'review' | 'pr' | 'fix';
+export type SigKind = 'state' | 'brief' | 'note' | 'review' | 'pr' | 'fix' | 'control';
 // ok: signed with this key. retired-key: well-formed, but signed with another key (FACTORY_SIGNING_KEY was rotated).
 // bad: the text was changed, or the signature belongs to another issue or kind. unsigned: no signature line.
 export type SigStatus = 'ok' | 'retired-key' | 'bad' | 'unsigned';

@@ -8,13 +8,13 @@ import { test } from 'node:test';
 import { CALLER_INTERFACE, CREDENTIAL_STEP, LIMIT_STEP } from '../router/config.ts';
 import { parseRepoConfig } from '../router/repo-config.ts';
 import { allowedTools } from '../router/tools.ts';
-import { CALLERS, callerVars, render } from '../scripts/render-callers.ts';
+import { CALLERS, CONTROL_CALLER, callerVars, render } from '../scripts/render-callers.ts';
 
 const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 const WORKFLOWS = readdirSync(new URL('../.github/workflows', import.meta.url)).map((f) => `.github/workflows/${f}`);
 const ACTIONS = ['prepare', 'agent-setup', 'publish'].map((a) => `actions/${a}/action.yml`);
 const SKILLS = ['plan', 'build', 'review', 'fix'].map((s) => `skills/factory-${s}/SKILL.md`);
-const REUSABLE = ['router', 'stage', 'verify'].map((w) => `.github/workflows/${w}.yml`);
+const REUSABLE = ['router', 'stage', 'verify', 'control'].map((w) => `.github/workflows/${w}.yml`);
 
 // One job's block in a workflow: from "  <name>:" to the next job at the same indent.
 function section(yml: string, name: string): string {
@@ -100,6 +100,7 @@ test('the reusable workflows check out their own pinned commit from the job cont
   assert.equal(selfCheckouts('.github/workflows/router.yml'), 1);
   assert.equal(selfCheckouts('.github/workflows/stage.yml'), 3);
   assert.equal(selfCheckouts('.github/workflows/verify.yml'), 2);
+  assert.equal(selfCheckouts('.github/workflows/control.yml'), 1);
 });
 
 test('git is set up for the agent with the bot identity and no interactive editor', () => {
@@ -159,7 +160,7 @@ test('the report job can only read and dispatch', () => {
 // OIDC token. It is not reusable, no caller references it, and it holds no secret.
 test('no factory workflow asks for an OIDC token in this release', () => {
   const factory = WORKFLOWS.filter((f) => f !== '.github/workflows/pages.yml');
-  for (const f of [...factory, ...ACTIONS, ...CALLERS.map((c) => `templates/${c}`)]) assert.doesNotMatch(read(f), /id-token/, f);
+  for (const f of [...factory, ...ACTIONS, ...[...CALLERS, CONTROL_CALLER].map((c) => `templates/${c}`)]) assert.doesNotMatch(read(f), /id-token/, f);
 });
 
 test('only the Pages deploy job holds id-token, and it runs no repo code', () => {
@@ -186,6 +187,7 @@ const INTERFACE_1: Record<string, string[]> = {
   router: ['interface!', 'dry_run', 'paused', 'FACTORY_SIGNING_KEY!'],
   stage: ['interface!', 'stage!', 'issue!', 'attempt!', 'paused', 'FACTORY_SIGNING_KEY!', 'CLAUDE_CODE_OAUTH_TOKEN!'],
   verify: ['interface!', 'issue!', 'attempt!', 'FACTORY_SIGNING_KEY!'],
+  control: ['interface!', 'mode!', 'control_issue', 'FACTORY_SIGNING_KEY!'],
 };
 
 test('the reusable workflows keep caller interface 1', () => {
@@ -321,7 +323,7 @@ test('Claude Code adds no co-author trailer to the agent\'s commits, and the ski
 });
 
 test('no plain YAML value in a workflow holds ": " (sandbox trial: GitHub refused stage.yml for one)', () => {
-  for (const f of [...WORKFLOWS, ...ACTIONS, 'templates/factory-router.yml', 'templates/factory-stage.yml']) {
+  for (const f of [...WORKFLOWS, ...ACTIONS, 'templates/factory-router.yml', 'templates/factory-stage.yml', 'templates/factory-control.yml']) {
     read(f).split('\n').forEach((line, n) => {
       const m = /^\s*(?:- )?[\w-]+: (\$\{\{.*)$/.exec(line);
       if (m?.[1]) assert.ok(!m[1].includes(': '), `${f}:${n + 1}: quote it or fold it`);
@@ -347,10 +349,10 @@ test('the agent job says when Claude refused the credential, in a step the route
 
 test('the reusable workflows and the templates speak the interface the CLI reads from a release', () => {
   // upgrade reads CALLER_INTERFACE from a release's router/config.ts; the workflows' own check has to agree with it.
-  for (const f of ['.github/workflows/router.yml', '.github/workflows/stage.yml', '.github/workflows/verify.yml']) {
+  for (const f of ['.github/workflows/router.yml', '.github/workflows/stage.yml', '.github/workflows/verify.yml', '.github/workflows/control.yml']) {
     assert.match(read(f), new RegExp(`\\[\\[ "\\$INTERFACE" == "${CALLER_INTERFACE}" \\]\\]`), f);
   }
-  for (const f of ['templates/factory-router.yml', 'templates/factory-stage.yml']) {
+  for (const f of ['templates/factory-router.yml', 'templates/factory-stage.yml', 'templates/factory-control.yml']) {
     const lines = [...read(f).matchAll(/^\s+interface: (\d+)$/gm)].map((m) => Number(m[1]));
     assert.ok(lines.length > 0 && lines.every((n) => n === CALLER_INTERFACE), f);
   }
@@ -382,4 +384,72 @@ test('guarded files: the planner lists agent instructions and manifest edits for
     assert.match(text, /only if the brief's Touches list (it|them)/, skill);
     assert.match(text, /never add, remove or change a dependency/i, skill);
   }
+});
+
+// The control workflow writes the signed pause record. It is factory code with one narrow write, and the checks that
+// decide who may use it are in router/control-main.ts, driven by this run's own metadata.
+test('the control workflow holds issues: write and nothing else, and runs factory code only', () => {
+  const yml = read('.github/workflows/control.yml');
+  const job = section(yml, 'control');
+  assert.match(job, /permissions: \{ contents: read, issues: write \}/);
+  assert.doesNotMatch(job, /pull-requests|actions: write|contents: write|id-token/);
+  const checkouts = [...job.matchAll(/uses: actions\/checkout@[^\n]*\n\s+with: ([^\n]*)/g)].map((m) => m[1] ?? '');
+  assert.equal(checkouts.length, 1, 'one checkout');
+  assert.match(checkouts[0] ?? '', /repository: '\$\{\{ job\.workflow_repository \}\}'/, 'the factory repo, never the target');
+  assert.match(checkouts[0] ?? '', /persist-credentials: false/);
+  const code = yml.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n');
+  assert.doesNotMatch(code, /claude|CLAUDE|anthropic|npm |pip |apt-get|setup-python|\.factory-src|workflow_run/i, 'no model, no installs, no target code');
+  assert.deepEqual([...code.matchAll(/secrets\.(\w+)/g)].map((m) => m[1]), ['FACTORY_SIGNING_KEY']);
+  assert.deepEqual([...yml.matchAll(/^ {2}(\w+):\n {4}runs-on/gm)].map((m) => m[1]), ['control'], 'one job');
+});
+
+test('the control workflow serialises per repo and keeps every waiting request', () => {
+  assert.match(read('.github/workflows/control.yml'), /concurrency: \{ group: 'factory-control-\$\{\{ github\.repository \}\}', cancel-in-progress: false, queue: max \}/);
+});
+
+test('the control workflow takes who and what only from run metadata, and never puts an input in a script', () => {
+  const yml = read('.github/workflows/control.yml');
+  const step = yml.slice(yml.indexOf('- name: Run the control request'));
+  for (const [name, value] of [
+    ['FACTORY_EVENT_NAME', 'github.event_name'],
+    ['FACTORY_REF', 'github.ref'],
+    ['FACTORY_RUN_ATTEMPT', 'github.run_attempt'],
+    ['FACTORY_ACTOR', 'github.actor'],
+    ['FACTORY_TRIGGERING_ACTOR', 'github.triggering_actor'],
+    ['FACTORY_CONTROL_MODE', 'inputs.mode'],
+    ['FACTORY_CONTROL_ISSUE', 'inputs.control_issue'],
+  ]) {
+    assert.match(step, new RegExp(`${name}: \\$\\{\\{ ${(value ?? '').replace('.', '\\.')} \\}\\}`), name);
+  }
+  assert.match(step, /run: node --no-warnings router\/control-main\.ts/);
+  // An input is data in an environment variable, never text the shell or a script parses.
+  for (const m of yml.matchAll(/^\s+run: (.*)$/gm)) assert.doesNotMatch(m[1] ?? '', /\$\{\{ *(inputs|github)\./, `run: ${m[1]}`);
+  assert.doesNotMatch(yml, /inputs\.factory_(repo|ref)/);
+});
+
+test('the rendered control caller is dispatch-only, pinned once, and takes the issue number from vars, not an input', () => {
+  const caller = render(read(`templates/${CONTROL_CALLER}`), vars);
+  const on = caller.slice(caller.indexOf('\non:'), caller.indexOf('\npermissions:'));
+  assert.match(on, /^\s{2}workflow_dispatch:$/m);
+  assert.deepEqual([...on.matchAll(/^ {2}(\w+):/gm)].map((m) => m[1]), ['workflow_dispatch'], 'no other trigger');
+  assert.match(caller, /^permissions:\n {2}contents: read\n {2}issues: write\n\njobs:/m, 'a reusable workflow gets at most what its caller grants');
+  assert.equal(caller.match(/a{40}/g)?.length, 1);
+  assert.match(caller, /control\.yml@a{40}/);
+  assert.match(caller, /control_issue: \$\{\{ vars\.FACTORY_CONTROL_ISSUE \}\}/);
+  assert.match(caller, /mode: \{ type: choice, options: \[init, pause, resume, status\], required: true \}/);
+  assert.match(caller, /run-name: 'factory-control \$\{\{ inputs\.mode \}\} \$\{\{ inputs\.nonce \}\}'/);
+  assert.equal(caller.match(/interface: 1/g)?.length, 1);
+  assert.doesNotMatch(caller, /dispatch.*control_issue|inputs\.control_issue|github\.actor|id-token|\$\$\{/);
+  assert.doesNotMatch(caller, /[^$]\{factory/);
+  assert.match(caller, /FACTORY_SIGNING_KEY: \$\{\{ secrets\.FACTORY_SIGNING_KEY \}\}/);
+});
+
+test('control is rendered by the script but not yet part of the installed inventory (task 1.3 wires it)', () => {
+  assert.ok(!(CALLERS as readonly string[]).includes(CONTROL_CALLER));
+  assert.equal(CONTROL_CALLER, 'factory-control.yml');
+});
+
+test('CI lints every workflow with actionlint, including control', () => {
+  const args = read('.github/workflows/ci.yml').split('\n').find((l) => l.includes('args: -color')) ?? '';
+  for (const f of WORKFLOWS) assert.ok(args.includes(f), `${f} is in the actionlint invocation`);
 });

@@ -4,6 +4,8 @@
 import type { Host } from '../cli/host.ts';
 import { GitHubError } from '../router/github.ts';
 
+export type FakeComment = { author: string; body: string };
+
 export type FakeRepo = {
   admin: boolean;
   orgOwned: boolean;
@@ -21,7 +23,11 @@ export type FakeRepo = {
   labels: Set<string>;
   secrets: Map<string, string>;
   variables: Map<string, string>;
-  issues: { number: number; labels: string[]; comments?: string[] }[];
+  // comments: bodies from the bot, for the REST listing. thread: comments with an author, for the control-record tests
+  // (REST login style: a bot is "github-actions[bot]"); author is the issue's own author, the bot by default.
+  issues: { number: number; labels: string[]; comments?: string[]; author?: string; thread?: FakeComment[] }[];
+  // login -> GitHub role, for GET /collaborators/{login}/permission; a login not listed answers 404.
+  collaborators?: Map<string, string>;
   pulls: { number: number; head: string; base: string; title: string; body: string; state: 'open' | 'closed' }[];
   scopes: string[] | null;
 };
@@ -66,12 +72,43 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
   let nextPr = 100;
   const R = `/repos/${name}`;
 
+  // The control issue's comments as GraphQL returns them: `comments(last: 100, before: $before)` is the newest page
+  // first, each page oldest to newest, with pageInfo { hasPreviousPage startCursor }. A bot is a Bot actor whose login
+  // has no "[bot]" suffix. A cursor is the index of a page's first comment.
+  function graphql(b: Record<string, unknown>): unknown {
+    const vars = (b.variables ?? {}) as Record<string, unknown>;
+    const query = String(b.query);
+    if (!query.includes('comments(last: 100, before: $before)')) throw new Error(`the fake GitHub has no GraphQL query ${query.slice(0, 40)}`);
+    const issue = repo.issues.find((i) => i.number === vars.number && `${vars.owner}/${vars.name}` === name);
+    if (!issue) return { data: { repository: { issue: null } }, errors: [{ type: 'NOT_FOUND', path: ['repository', 'issue'], message: `Could not resolve to an Issue with the number of ${String(vars.number)}.` }] };
+    const actor = (login: string) => (login === '' ? null : login.endsWith('[bot]') ? { login: login.slice(0, -5), __typename: 'Bot' } : { login, __typename: 'User' });
+    const all = [...(issue.comments ?? []).map((body) => ({ author: 'github-actions[bot]', body })), ...(issue.thread ?? [])];
+    const end = typeof vars.before === 'string' ? Number(vars.before.replace(/^c/, '')) : all.length;
+    const start = Math.max(0, end - 100);
+    return {
+      data: {
+        repository: {
+          issue: {
+            number: issue.number,
+            author: actor(issue.author ?? 'github-actions[bot]'),
+            comments: {
+              pageInfo: { hasPreviousPage: start > 0, startCursor: `c${start}` },
+              nodes: all.slice(start, end).map((c, i) => ({ databaseId: start + i + 1, author: actor(c.author), body: c.body })),
+            },
+          },
+        },
+      },
+    };
+  }
+
   async function call(method: string, path: string, body?: unknown): Promise<unknown> {
     const what = `${method} ${path}`;
-    if (method !== 'GET') writes.push(what);
     const [route = '', query = ''] = path.split('?');
     const q = new URLSearchParams(query);
     const b = (body ?? {}) as Record<string, unknown>;
+    // A GraphQL query is a read; only a mutation is a write.
+    if (method !== 'GET' && !(route === '/graphql' && !String(b.query).includes('mutation'))) writes.push(what);
+    if (route === '/graphql') return graphql(b);
     if (route === R) return { permissions: { admin: repo.admin }, owner: { type: repo.orgOwned ? 'Organization' : 'User' }, default_branch: 'main' };
     // Actions settings, secrets and variables need Administration access; GitHub answers 403 without it.
     if (!repo.admin && route.startsWith(`${R}/actions/`)) return fail(403, what);
@@ -134,9 +171,25 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
     }
     m = new RegExp(`^${R}/issues/(\\d+)/comments$`).exec(route);
     if (m?.[1]) {
-      if (Number(q.get('page') ?? '1') > 1) return [];
       const issue = repo.issues.find((i) => i.number === Number(m?.[1]));
-      return (issue?.comments ?? []).map((body, i) => ({ id: i + 1, node_id: `C_${i}`, user: { login: 'github-actions[bot]' }, body, created_at: '2026-11-14T00:00:00Z' }));
+      if (method === 'POST') {
+        if (!issue) return fail(404, what);
+        issue.thread = [...(issue.thread ?? []), { author: 'github-actions[bot]', body: String(b.body) }];
+        return { id: (issue.comments?.length ?? 0) + issue.thread.length };
+      }
+      if (Number(q.get('page') ?? '1') > 1) return [];
+      const rest = (issue?.comments ?? []).map((body, i) => ({ id: i + 1, node_id: `C_${i}`, user: { login: 'github-actions[bot]' }, body, created_at: '2026-11-14T00:00:00Z' }));
+      return [...rest, ...(issue?.thread ?? []).map((c, i) => ({ id: i + 1, node_id: `T_${i}`, user: { login: c.author }, body: c.body, created_at: '2026-11-14T00:00:00Z' }))];
+    }
+    if (route === `${R}/issues` && method === 'POST') {
+      const number = Math.max(0, ...repo.issues.map((i) => i.number)) + 1;
+      repo.issues.push({ number, labels: [], author: 'github-actions[bot]', thread: [] });
+      return { number };
+    }
+    m = new RegExp(`^${R}/collaborators/([^/]+)/permission$`).exec(route);
+    if (m?.[1]) {
+      const role = repo.collaborators?.get(decodeURIComponent(m[1]));
+      return role === undefined ? fail(404, what) : { role_name: role };
     }
     if (route === `${R}/issues`) {
       if (Number(q.get('page') ?? '1') > 1) return [];

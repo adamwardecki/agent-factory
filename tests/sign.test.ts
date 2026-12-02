@@ -37,3 +37,11 @@ test('unsigned and malformed bodies fail', () => {
   assert.throws(() => sign('short', 7, 'brief', 'x'), /FACTORY_SIGNING_KEY/);
   assert.equal(check('short', 7, 'brief', sign(KEY, 7, 'brief', 'x')), 'bad', 'a key that is too short never verifies');
 });
+
+test('the control kind is signed for its own issue and cannot be replayed as another kind', () => {
+  const body = sign(KEY, 3, 'control', '<!-- factory:control -->\npaused');
+  assert.equal(check(KEY, 3, 'control', body), 'ok');
+  assert.equal(check(KEY, 4, 'control', body), 'bad', 'another issue');
+  for (const kind of ['state', 'brief', 'note', 'review', 'pr', 'fix'] as const) assert.equal(check(KEY, 3, kind, body), 'bad', kind);
+  assert.equal(check(KEY, 3, 'control', sign(KEY, 3, 'state', '<!-- factory:control -->\npaused')), 'bad', 'a state signature is not a control one');
+});

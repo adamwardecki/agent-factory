@@ -1,0 +1,158 @@
+# Validation: the signed control record
+
+Task 1.1b of the control plan (`docs/superpowers/plans/2026-12-01-factory-adoption-1-control.md`) implements [the signed control record](../superpowers/specs/2026-12-02-signed-control-record-design.md): pause and resume as hash-chained, signed comments on a control issue, written only by the factory control workflow and read fresh by every guard. It exists because a workflow's own token cannot read the `FACTORY_PAUSED` variable (`docs/validation/control-reader.md`, gate FAILED).
+
+## Gate status: PENDING (nothing here has been run live)
+
+Unit tests cover the format, the reader and the control workflow's decisions against an in-memory GitHub (`tests/control-record.test.ts`, `tests/control-main.test.ts`, `tests/control-record-probe.test.ts`, `tests/workflows.test.ts`). They cannot show how the real platform behaves. **No live gate below has been run.** Each row stays PENDING until an operator runs it on the designated sandbox repository and fills in the evidence. A PENDING gate is not a pass: do not ship the guards of Task 1.2, or the CLI of Task 1.3, on an assumption listed here.
+
+| # | Gate | Status |
+| --- | --- | --- |
+| 1 | `GITHUB_TOKEN` with `issues: write` creates the control issue and its comments; the variable is set only by the CLI | PENDING |
+| 2 | Whether the Actions token can comment on a locked issue, and lock one | PENDING |
+| 3 | A running job observes a pause record within one workflow run | PENDING |
+| 4 | GraphQL `comments(last:100, before:)` paging on a real issue with more than 100 comments | PENDING |
+| 5 | Comment-listing rate use per guard | PENDING |
+| A | Authority metadata in a dispatched reusable workflow is what `router/control-main.ts` assumes | PENDING |
+| B | The collaborator permission lookup works at `contents: read, issues: write` (the pause fallback) | PENDING |
+| C | GraphQL returns the bot's author as `github-actions` / `Bot` under the Actions token | PENDING |
+| D | A refused or failed request concludes the run `failure`, and a rerun is refused | PENDING |
+| E | Two quick dispatches are serialised and their revisions strictly increase | PENDING |
+
+Evidence to record per gate (no secrets, no tokens, no signing key, no comment bodies): sandbox repository, factory commit SHA, run URLs, timestamps, expected and observed outcome, manual interventions.
+
+| Item | Value |
+| --- | --- |
+| Designated sandbox repository | `adamwardecki/agent-factory-sandbox` (private), as for the earlier probe; confirm it is still the designated one |
+| Factory commit under test | PENDING: the full SHA of the commit that contains this task, pushed to a repository the sandbox's job token can check out |
+| Run date and operator | PENDING |
+
+## What was built
+
+| File | Purpose |
+| --- | --- |
+| `router/control-record.ts` | The record (`{version, rev, prev, paused, actor, at}`), its exact rendering and strict parsing, `recordHash`, the chain/rotation analysis, and `readControl(gh, key, variable)` over GraphQL, newest page first, bounded at `CONTROL_MAX_PAGES` (10 pages of 100). |
+| `router/control.ts` | `isPausedNow(state, captured)`. The older `readPause` and `readPauseValue` read the variable with the CLI's credential only. |
+| `router/control-main.ts` | The control workflow's entry: authorisation from run metadata, then `init`, `pause`, `resume` or `status`. |
+| `.github/workflows/control.yml` | The reusable control workflow: `permissions: { contents: read, issues: write }`, factory checkout only, one secret, `queue: max` concurrency. |
+| `templates/factory-control.yml` | The caller: `workflow_dispatch` only, `mode` choice, `nonce` in the run name, the issue number from `vars.FACTORY_CONTROL_ISSUE`. |
+| `scripts/probe-control-record.ts`, `tests/fixtures/control-record-probe.yml` | A read-only probe workflow for gates 3 to 5 and C. |
+
+The run summary's first line is the contract the CLI (Task 1.3) will read from a run that concluded `success`:
+
+```
+factory-control: mode=<init|pause|resume|status> result=<written|unchanged> issue=<n|none> rev=<n|none> comment=<id|none> paused=<true|false>
+```
+
+Records follow, one per line: `record: rev=<n> comment=<id> paused=<bool>`, so a record deleted to roll the control back is visible. `rev=none` with `paused=true` means the control is paused for a structural reason and no record was written. A refused or failed request exits non-zero, so the run concludes `failure`.
+
+## Interpretation choices (read these before reviewing)
+
+- **Chain rule.** A record is chain-valid if it is rev 1 with `prev: null`, or its `prev` is the hash of an older chain-valid record with the previous rev. The effective record is the chain-valid one with the highest rev; two with the same rev (a retried write) resolve to `paused: true`. This is the spec's "nearest older valid record" rule restated so that a retried write, which leaves two records with the same `prev`, does not invalidate the second. A replayed old body can never reach the highest rev, so it cannot change the state.
+- **Key rotation.** After the key is rotated every old record is `retired-key`. The first record written with the new key restarts the chain at rev 1 (`prev: null`) and supersedes the retired ones, so `resume` is the recovery path. A retired-key record newer than every chain-valid one keeps the factory paused.
+- **`readControl` takes the variable's value** as a third argument (`vars.FACTORY_CONTROL_ISSUE` as the caller captured it). Unset or empty means "no control record": not paused by the record. A set value that is not a positive whole number, an issue that is missing or not authored by the factory, or an issue with no chain-valid record, is a structural failure and is paused. API, GraphQL, malformed-page, cursor and page-bound failures throw.
+- **Actor rules.** The run must be a `workflow_dispatch` on `refs/heads/<default branch>` with `run_attempt` 1. `actor` and `triggering_actor` must be equal (case-insensitively) and both must hold the role. Roles come from `version` and `roles` of `.github/factory.json` on the default branch only; any other field is not read, so an unrelated config error cannot block a pause. If the roles cannot be loaded (the file is missing or invalid, or the contents API fails), only `pause` is possible, and only for `admin` and `maintain` permission holders.
+- **Unreadable control and `pause`.** Authorisation runs before any read of the record, so a broken or oversized control issue never decides who may pause. But a `pause` cannot append a chain-linked record it cannot read, so with an API error, a malformed page or an exceeded page bound it fails the run (no record, `could not read` in the summary) rather than guess a `rev`. Guards fail closed on the same errors, so the factory is already stopped; the CLI keeps `FACTORY_PAUSED` set and reports the pause as variable-only.
+- **No locking.** `init` does not lock the control issue. Gate 2 decides whether it may.
+- **`init` and a rotated key.** `init` with the variable set and no record that counts with the current key (a rotation) refuses and writes nothing; `resume` is the recovery path, and a rev-1 record then starts the new chain.
+- **`status` mode** here reads and prints the summary only. Task 1.3 adds the validated report artifact on top.
+
+## Known limits (stated, not defended)
+
+- **Page bound.** Anyone who can comment on an unlocked control issue can push the chain past ten pages. That makes every guard throw, which stops the factory (fail closed). It is a denial of service, not a way to unpause. Locking (gate 2) or a higher bound are the mitigations; neither is assumed.
+- **Rollback.** Deleting or editing the newest record (needs maintainer rights over bot comments) rolls control back to the previous valid record. The run summaries list every record's rev and comment id so it is visible; it is not prevented.
+- **Named logins.** A login named in `factory.json` is authorised without a permission lookup (`createAuthority.check`), so a removed collaborator who is still named stays authorised until the config is edited.
+- **Writers.** Holders of `write` can push a branch whose workflow reads `secrets.FACTORY_SIGNING_KEY`. The record protects against everyone below `write` and against tampering, not against a malicious writer.
+
+## Setup (once, for every gate)
+
+1. On the factory repository, push the commit under test. Note its full SHA as `<factory-sha>`.
+2. Render the callers and copy the control caller to the sandbox's default branch (the control caller is not part of the installed inventory until Task 1.3):
+   ```
+   node --no-warnings scripts/render-callers.ts <factory owner>/agent-factory <factory-sha> '*/30 * * * *' /tmp/callers
+   ```
+   Add `/tmp/callers/factory-control.yml` as `.github/workflows/factory-control.yml` on the sandbox's default branch.
+3. The sandbox needs the secret `FACTORY_SIGNING_KEY` (at least 32 characters) and `.github/factory.json` on the default branch whose roles name the operator's login in `queue` and `approve`. A minimal valid file is `{"version":1,"roles":{"queue":["<operator>"]},"commands":{"test":"true"}}`.
+4. Record `<sandbox>` as `adamwardecki/agent-factory-sandbox` unless another repository was designated.
+
+## Gate 1: the Actions token creates the issue and comments
+
+1. `gh workflow run factory-control.yml -R <sandbox> -f mode=init -f nonce=g1`, then `gh run watch -R <sandbox>`.
+2. Expected: the run succeeds and the summary's first line is `factory-control: mode=init result=written issue=<N> rev=1 comment=1 paused=false`, followed by `next: set the repository variable FACTORY_CONTROL_ISSUE to <N>`.
+3. `gh api repos/<sandbox>/issues/<N> --jq .user.login` prints `github-actions[bot]`, and `gh api repos/<sandbox>/issues/<N>/comments --jq '.[].user.login'` prints it for the record.
+4. Set the variable with the operator's own credential, as the CLI will: `gh variable set FACTORY_CONTROL_ISSUE --body <N> -R <sandbox>`.
+5. Dispatch `-f mode=status -f nonce=g1s`: expected `result=unchanged issue=<N> rev=1 ... paused=false`.
+6. Failure signs: HTTP 403 creating the issue or the comment (the token lacks `issues: write` here, for example because the repository's default workflow permissions are restrictive and the caller's `permissions` block is not honoured); an issue not authored by `github-actions[bot]`.
+7. Confirm the workflow never writes the variable: the run's log contains no variable call and `grep -n "actions/variables" router/control-main.ts router/control-record.ts` finds nothing.
+
+## Gate 2: locked issues
+
+Do this on the issue from gate 1, then undo it.
+
+1. As an administrator, lock it: `gh issue lock <N> -R <sandbox>`.
+2. Dispatch `-f mode=pause -f nonce=g2a`. Record whether the run succeeded (the Actions token can comment on a locked issue) or failed with 403/422 (it cannot).
+3. Also record whether the Actions token can lock an issue at all: in a throwaway workflow step with `permissions: { issues: write }`, run `gh api -X PUT repos/$GITHUB_REPOSITORY/issues/<N>/lock -f lock_reason=resolved` with `GH_TOKEN: ${{ github.token }}`. Record the status.
+4. Unlock (`gh issue unlock <N> -R <sandbox>`) and dispatch `-f mode=resume -f nonce=g2b` to leave the record unpaused.
+5. Decision: if the token cannot comment on a locked issue, the control issue must stay unlocked (init already does not lock it). If it can, locking becomes an optional hardening against the page-bound denial of service; it is still not required for correctness.
+
+## Gate 3: a running job observes a pause within one workflow run
+
+This uses the probe, because the guards (Task 1.2) do not exist yet.
+
+1. Copy `tests/fixtures/control-record-probe.yml` to `.github/workflows/control-record-probe.yml` on the sandbox's default branch; replace `OWNER/agent-factory` and the commit SHA.
+2. Make sure the control is unpaused (`mode=resume` if needed) and `FACTORY_PAUSED` is unset.
+3. `gh workflow run control-record-probe.yml -R <sandbox> -f reads=12 -f interval_seconds=15`.
+4. After `read2` appears in the log (`gh run watch`), dispatch `gh workflow run factory-control.yml -R <sandbox> -f mode=pause -f nonce=g3`. Note the time the pause run concluded.
+5. Expected: the probe's reads switch from `paused_now false, rev N` to `paused_now true, rev N+1` at a read that starts after the pause run concluded, while the captured `CONTEXT_PAUSED` stays what it was at job start. The gap between the pause record and the first read that sees it is the latency. The spec's expectation is that a job sees the record within one workflow run (tens of seconds); record the observed number.
+6. Dispatch `-f mode=resume -f nonce=g3r` afterwards and remove the probe workflow when all gates are done.
+
+## Gate 4: GraphQL paging beyond 100 comments
+
+1. Create a scratch control issue (a second `init` with the variable temporarily unset, or use the gate 1 issue) and post 130 comments as the operator: `for i in $(seq 1 130); do gh issue comment <N> -R <sandbox> -b "noise $i"; done`.
+2. Run the probe with `reads=1`. Expected: `graphql_requests 2` (two pages), the correct `rev` and `flags none`; the record written before the noise is found.
+3. Optional: continue to more than 1000 comments and run again. Expected: the read fails with the page-bound message and the probe run fails, not "unpaused". Do not do this against a thread you need afterwards.
+4. Confirm the order assumption on the real API: newest page first, nodes in a page oldest to newest. If the probe reports `rev none` or `flags broken` with a healthy chain, the page order or `startCursor` semantics differ from the fake and `router/control-record.ts` must change before shipping.
+
+## Gate 5: rate use per guard
+
+1. Run the probe with `reads=12 interval_seconds=5` on a short thread (gate 1) and on the long thread (gate 4).
+2. Record `graphql_requests` per read and the `graphql_used_delta` line (GraphQL points used by the token over the whole probe).
+3. Expected: one request per read on a short thread. A guard before each mutation is one read, so multiply by the largest number of mutations in a stage. Compare with the token's GraphQL allowance (shared with `commentEditors`) and record whether it is comfortable.
+
+## Gate A: authority metadata
+
+1. `gh workflow run` the caller from the default branch as the operator and confirm the pause run succeeds: `github.event_name` is `workflow_dispatch`, `github.ref` equals `refs/heads/<default>`, `github.run_attempt` is `1`, and `github.actor` equals `github.triggering_actor`, as seen by the reusable workflow.
+2. From a non-default branch that has the caller file: `gh workflow run factory-control.yml -R <sandbox> --ref <branch> -f mode=pause`. Expected: the run fails with "not the default branch" and no new record.
+3. As a collaborator who is not named in `factory.json` (and holds no level there): dispatch `pause`. Expected: failure, "does not hold the queue or approve role", no new record.
+4. As a `queue`-only login: `resume` fails, `pause` succeeds.
+
+## Gate B: the permission lookup at `contents: read, issues: write`
+
+1. Temporarily break `.github/factory.json` on the sandbox's default branch (for example `{"version": 2}`).
+2. As an administrator, dispatch `mode=pause`. Expected: success; the run used `GET /repos/<sandbox>/collaborators/<login>/permission` with the Actions token. As a `write`-only collaborator, expected: failure.
+3. Dispatch `mode=resume`. Expected: failure ("the roles could not be loaded").
+4. Restore `factory.json`. If the permission lookup returns 403 for the Actions token, the fallback does not work and `pause` while the config is broken is refused for everyone: record that, and the CLI's variable-first step is then the only pause path.
+
+## Gate C: the bot author shape
+
+The probe in gate 3 already depends on it: a healthy chain read as `flags none` with a `rev` and `comment` proves GraphQL returned the author `github-actions` with type `Bot` and the reader normalised it. If the probe reports `broken(... no valid control record)` with comments present, record the actual author shape (`gh api graphql` on the issue's comments) and fix the normalisation.
+
+## Gate D: failure conclusion and reruns
+
+1. Dispatch as the unauthorised collaborator from gate A. Expected: the run `conclusion` is `failure`, not `success` and not `skipped`.
+2. Re-run a finished `pause` run (`gh run rerun <id> -R <sandbox>`). Expected: attempt 2 fails with "run attempt \"2\" is not 1", and no record is written.
+
+## Gate E: serialisation
+
+1. Dispatch `mode=pause` and, within a second or two, `mode=resume` as an approver.
+2. Expected: the runs queue under `factory-control-<repo>` (the second shows as pending, not cancelled), both conclude, the pause is `rev N+1` and the resume `rev N+2`, in that order. Record the order and revisions from the summaries.
+
+## Acceptance (from the spec)
+
+| # | Criterion | Unit tests | Live |
+| --- | --- | --- | --- |
+| 1 | A pause record between two mutations stops the second; an unreadable control stops it too | Task 1.2 | gate 3 |
+| 2 | Forged, unsigned, wrong-issue, non-bot and replayed-old-body comments never change state; missing, closed or foreign issues and a retired-key bot record yield paused | `tests/control-record.test.ts` | gate C |
+| 3 | A non-role actor writes nothing; revisions strictly increase under concurrent dispatches | `tests/control-main.test.ts`, `tests/workflows.test.ts` | gates A, E |
+| 4 | A failed, cancelled or rerun resume leaves the variable set and writes nothing | workflow side: `tests/control-main.test.ts`; variable side: Task 1.3 | gate D |
+| 5 | A live trial shows a running job observing a pause record within one workflow run | n/a | gate 3 |
