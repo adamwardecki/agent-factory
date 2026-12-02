@@ -210,10 +210,42 @@ Three files. None of them contains factory logic.
   `docs/superpowers/specs/2026-12-02-signed-control-record-design.md`), plus the `FACTORY_PAUSED` value a run captured
   when it started, which can only add protection. Immediately before every write the router and the publish job
   re-read the record; paused (or unreadable) they write nothing, except that an authorized `/stop` still persists its
-  blocked state and cancels. A job that starts after `pause` stops at its first guard; a running job stops at its next
-  guard once the record is readable (normally one workflow run); a request already sent can finish and nothing is rolled
-  back. After `resume`, the sweep treats a stage that finished meanwhile as a failed attempt and retries it under the
-  normal limits.
+  blocked state and cancels.
+  - **What is guaranteed.** After a guard observes the pause, that operation starts no further work write. A job that
+    starts after `pause` stops at its first guard (the variable is set first, so this is immediate); a running job
+    stops at its next guard once the record is readable, normally within one workflow run.
+  - **What is not.** A request already sent when the pause lands can finish, and nothing is rolled back. So a pause that
+    arrives between two writes of one operation (the brief comment and its label, a push and the PR update) stops the
+    second and leaves the first in place. The CLI does not promise zero writes after `pause` returns: it says
+    **confirmed** (the signed record is written and verified, so running jobs stop at their next guard) or **variable
+    only** (new jobs stop; running ones may continue until the record is confirmed).
+  - **Partial writes** are reconciled, not undone. State is signed and bound to an attempt, so a half-finished stage
+    is recognised by its attempt and SHA: the publish job's step that fails on a pause is classified as
+    `publish-stopped` (and a prepare that refused as `prepare-refused`), so after `resume` the sweep runs the stage
+    again under a new attempt without spending one, and an old artifact is never published under it. A comment or label
+    the first write left behind is idempotent for the second run.
+  - **`/stop` while paused** is persisted (the blocked state, its label and the cancellation); `/approve`, `/retry` and
+    every dispatch write nothing. Resume does not unblock a stopped issue.
+  - **`pause --cancel-active`** cancels the factory's own queued and running stage runs, and reports a failed
+    cancellation apart from the pause. While paused the router writes nothing, so each cancelled issue is blocked as
+    `cancelled` only after `resume`, when the sweep reads the cancelled run. **Resuming the factory does not restart
+    it: each cancelled issue needs its own `/retry`** (its comment says so).
+- **Issue status.** The one signed state comment is also the status page: under the hidden machine state it shows what
+  the factory is doing and since when, the latest result that did not pass (or the pass the stage and `verifiedSha`
+  record), why it is waiting or failed, what a person should do and which configured role may do it, and links to the
+  plan, the latest failed run and the last runs. `router/status.ts` projects it (`projectStatus`, `renderStatus`) and
+  `factory status` shows the same projection of the verified state, so the issue and the CLI never disagree.
+  - Every sentence is the factory's. Only a failed step's name, a failure summary and a result code come out of a state,
+    reduced to plain letters, digits and light punctuation; no log, agent text or person's name or mention is shown, and
+    nothing in a state can produce a factory marker. A recovery step is one of the allowlisted `RECOVERY_TEXT` sentences,
+    chosen by identifier. The configured install command is not shown: the state does not hold it, and a failed step is
+    named instead.
+  - "Factory checks passed" is said only for a named commit and only while the pull request's head is that commit. The
+    comment names the commit its state records; `factory status` compares it with the live head, so a push makes the
+    old claim disappear from the CLI at once and the comment names the commit it covered. Repository merge requirements
+    (required checks, branch protection, human review) are never assessed, and the status says so.
+  - The projection is not stored. The machine state, its versions and its signature are as before; a state that holds no
+    failure and a bridge-readable block reason is still written as version 1.
 - **Dry run** logs the actions and writes nothing, as today.
 - **Versioned interfaces:**
   - The caller passes `interface: 1`. The reusable workflows refuse a number they don't know, with an error
@@ -568,9 +600,34 @@ repo and acts on what it finds, so running it twice is safe: the second run writ
   are not confirmed, and the variable stays set. `resume` first takes a fresh `status` report (refused when an issue's
   signature is not `ok`, a state is from a newer release, an active run belongs to no issue's current attempt, or the
   installed callers are not one release), then dispatches `resume`, and deletes the variable only after that is
-  confirmed. `status` shows only what a verified run reported. `pause --cancel-active` cancels the factory's own stage
+  confirmed. `status [--issue N] [--json]` shows only what a verified run reported: for each in-flight issue the
+  projection of its verified state (what it is doing, why, the next action and the role that may take it, links),
+  judged against the PR head the run read, plus the live pause variable. An issue whose signature is not `ok` is
+  listed as not trusted, with no state. `--json` adds the projection per issue. `pause --cancel-active` cancels the factory's own stage
   runs and reports cancellation failures apart from the pause. `init` creates the control issue the first time it
   runs with the callers merged. `gh variable set FACTORY_PAUSED --body 1` still pauses new jobs by itself.
+
+### Upgrading through the bridge
+
+A release that writes state version 2 (failures, the latest result and the `environment`, `cancelled` and `unclassified`
+block reasons) can only be installed from a **bridge** release: one whose `release.json` declares the `fresh-control`
+capability and keeps interface, state and output at 1 (tasks 1.1 to 1.3). The bridge's guards read the newest signed
+state and refuse to write on one they cannot read, so old publishers never run against new state.
+
+1. **Move to the bridge.** `upgrade <bridge-sha>`, merge the PR, then `init` again if `FACTORY_CONTROL_ISSUE` is unset (it
+   creates the control issue and its first record). `doctor` should show the three callers on one pin.
+2. **Settle.** `pause --cancel-active`; wait for **confirmed**. Stop or cancel what is running and wait until `status`
+   shows no active run that an issue's current attempt does not own.
+3. **Move to the new release.** `upgrade <new-sha>`. It refuses a pin whose manifest lacks `fresh-control` ("upgrade to a
+   bridge release first"), a step of more than one state or interface version, and an issue still holding a state older
+   than the pinned release reads. Merge the PR.
+4. **Resume.** `resume` takes a fresh `status` and refuses an unreadable signature, a newer state or callers that are not
+   one release; then it writes the unpaused record and removes the variable. Issues cancelled in step 2 are blocked by the
+   next sweep and each needs its own `/retry`.
+5. **Rolling back** to the bridge is safe for any issue whose state is still version 1 (an issue going well). A version-2
+   comment is left alone by the bridge's router (one warning, and it holds its slot) and its publisher's guard refuses to
+   write on it, so roll back only after those issues are stopped or finished. This path has not been run against a real
+   repository (gate X, and the stop-between-writes trial, gate Y, in `docs/validation/control-record.md`, are PENDING).
 
 ## Terraform module `factory-repo` (optional)
 

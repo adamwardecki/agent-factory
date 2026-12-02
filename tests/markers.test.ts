@@ -47,7 +47,10 @@ test('a state whose since is not a time is rejected; an unreadable failedAt is d
 
 test('state comments round-trip', () => {
   const body = renderState(STATE);
-  assert.match(body, /Factory: \*\*fixing\*\* · PR #51 · fix round 2/);
+  assert.match(body, /^\*\*Fixing\*\* · since 2026-11-09 11:00 UTC$/m);
+  assert.match(body, /fix round 2/);
+  // The machine state is the record; the words under it are only a projection of it.
+  assert.match(body, /^<!-- factory:state \{.*\} -->\n\*\*Fixing\*\*/s);
   assert.deepEqual(parseState(body), STATE);
 });
 

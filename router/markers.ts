@@ -3,6 +3,7 @@
 
 import { ATTEMPT, RUN_WORKFLOWS, type RunWorkflow, STAGES, STATE_VERSION, type Stage } from './config.ts';
 import { type LatestResult, parseFailure, parseLatestResult, type StageFailure } from './failure.ts';
+import { projectStatus, renderStatus } from './status.ts';
 import { isRecord, oneOf } from './util.ts';
 
 export const FIX_REASONS = ['ci', 'review', 'maintainer', 'rebase'] as const;
@@ -75,12 +76,14 @@ export function versionFor(s: FactoryState): number {
   return s.failure !== undefined || s.latestResult !== undefined || (s.blockedFor !== undefined && !BRIDGE_BLOCK_REASONS.includes(s.blockedFor)) ? 2 : 1;
 }
 
+// The comment is the machine state (the marker, which is what the router reads back and what the signature covers) and
+// under it the projection of that state (status.ts). The projection is judged against the commit the state itself records,
+// since a comment cannot know the pull request's head later: it names that commit, and `factory status` judges it against
+// the live head.
 export function renderState(s: FactoryState): string {
-  const pr = s.pr ? ` · PR #${s.pr}` : '';
-  const runs = s.runs.length ? `\n\nRuns: ${s.runs.map((u, i) => `[${i + 1}](${u})`).join(' ')}` : '';
   // Escape < and > so a field holding `-->` cannot end the comment early and leave the rest as visible text.
   const data = JSON.stringify({ v: versionFor(s), ...s }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
-  return `<!-- factory:state ${data} -->\nFactory: **${s.stage}**${pr} · fix round ${s.round}${runs}`;
+  return `<!-- factory:state ${data} -->\n${renderStatus(projectStatus(s, s.verifiedSha ?? null))}`;
 }
 
 // Counters and ids are whole numbers; a fractional or negative one means the comment was not written by renderState.

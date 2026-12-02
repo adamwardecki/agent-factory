@@ -12,6 +12,7 @@ import { CONTROL_ISSUE_VARIABLE, CONTROL_MARKER, fetchThread, parseControlBody }
 import { activeStageRuns, type ControlIssue, type ControlReport, type Mode, parseControlReport, REPORT_ARTIFACT, REPORT_FILE } from '../router/control-report.ts';
 import { cancelRun, defaultBranch, GitHubError, readRepoFile } from '../router/github.ts';
 import { dig, num, rows, str } from '../router/json.ts';
+import { projectStatus, renderStatus, type StatusView } from '../router/status.ts';
 import { errorText } from '../router/util.ts';
 import { CONTROL_CALLER } from '../scripts/render-callers.ts';
 import { type Host, MAX_ARTIFACT_BYTES } from './host.ts';
@@ -370,10 +371,25 @@ export async function resumeFactory(h: Host, env: ControlEnv = realControlEnv())
 
 // ---- status ---------------------------------------------------------------------------------------------------------
 
+// What the issue's own comment says, from the same projection (router/status.ts), judged against the PR head the report read
+// live: a pass is claimed only for that commit. A link that is a fragment of the issue is made whole with the issue's URL. The
+// state is the signed one the control workflow verified, never an unsigned copy.
+export function statusOf(i: ControlIssue): StatusView | null {
+  if (i.signature !== 'ok' || !i.state) return null;
+  const view = projectStatus(i.state, i.prHead);
+  const issueUrl = i.links.find((l) => l.name === 'issue')?.url;
+  const prUrl = i.links.find((l) => l.name === 'pull request')?.url;
+  const links = view.links.map((l) => (l.url.startsWith('#') && issueUrl ? { ...l, url: `${issueUrl}${l.url}` } : l)).filter((l) => !l.url.startsWith('#'));
+  if (prUrl && !links.some((l) => l.url === prUrl)) links.unshift({ name: 'pull request', url: prUrl });
+  return { ...view, links };
+}
+
 function renderIssue(i: ControlIssue): string {
   if (i.signature !== 'ok' || !i.state) return `#${i.number}  state not trusted (${i.newer ? 'written by a newer release' : `signature ${i.signature}`})`;
   const s = i.state;
-  return `#${i.number}  ${s.stage}${s.attempt ? ` (attempt ${s.attempt})` : ''}  fix round ${s.round}, ${s.attempts} failed run${s.attempts === 1 ? '' : 's'}${s.blockedFor ? `, blocked: ${s.blockedFor}` : ''}${i.pr !== null ? `  PR #${i.pr}${i.prHead ? ` at ${i.prHead.slice(0, 7)}` : ''}` : ''}${i.runId !== null ? `  running: ${i.links.find((l) => l.name === 'active run')?.url ?? i.runId}` : ''}`;
+  const header = `#${i.number}  ${s.stage}${s.attempt ? ` (attempt ${s.attempt})` : ''}  fix round ${s.round}, ${s.attempts} failed run${s.attempts === 1 ? '' : 's'}${s.blockedFor ? `, blocked: ${s.blockedFor}` : ''}${i.pr !== null ? `  PR #${i.pr}${i.prHead ? ` at ${i.prHead.slice(0, 7)}` : ''}` : ''}${i.runId !== null ? `  running: ${i.links.find((l) => l.name === 'active run')?.url ?? i.runId}` : ''}`;
+  const view = statusOf(i);
+  return view ? `${header}\n${renderStatus(view, 'text').replace(/^/gm, '    ')}` : header;
 }
 
 export async function statusFactory(h: Host, o: { issue?: number; json?: boolean } = {}, env: ControlEnv = realControlEnv()): Promise<Outcome> {
@@ -389,7 +405,12 @@ export async function statusFactory(h: Host, o: { issue?: number; json?: boolean
   const issues = o.issue === undefined ? report.issues : report.issues.filter((i) => i.number === o.issue);
   const live = await drift(h, report);
   if (o.json) {
-    return { code: 0, lines: [JSON.stringify({ report: { ...report, issues, activeRunIds: o.issue === undefined ? report.activeRunIds : issues.flatMap((i) => (i.runId === null ? [] : [i.runId])) }, run, variable: { [PAUSE_VARIABLE]: live.variable }, notes: live.notes }, null, 2)] };
+    // `status` is the projection of each verified state, by issue number; an issue whose state is not trusted has none.
+    const status = Object.fromEntries(issues.flatMap((i) => {
+      const view = statusOf(i);
+      return view ? [[String(i.number), view]] : [];
+    }));
+    return { code: 0, lines: [JSON.stringify({ report: { ...report, issues, activeRunIds: o.issue === undefined ? report.activeRunIds : issues.flatMap((i) => (i.runId === null ? [] : [i.runId])) }, status, run, variable: { [PAUSE_VARIABLE]: live.variable }, notes: live.notes }, null, 2)] };
   }
   const c = report.control;
   const paused = c.paused || isPaused(live.variable ?? undefined);

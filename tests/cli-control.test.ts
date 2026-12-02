@@ -256,7 +256,7 @@ test('resume refuses an unknown signature, a newer state, a run no issue owns, a
     return w;
   };
   const labelled = (n: number, thread: ReturnType<typeof stateComment>[]) => (f: ControlWorld['f']) => f.repo.issues.push({ number: n, labels: ['agent:building'], author: 'alice', thread });
-  const tampered = { ...stateComment(state('building'), 7), body: stateComment(state('building'), 7).body.replace('Factory: **building**', 'Factory: **ready**') };
+  const tampered = { ...stateComment(state('building'), 7), body: stateComment(state('building'), 7).body.replace('**Building**', '**Ready for review**') };
   const cases: [string, ControlWorld, RegExp][] = [
     ['a bad signature', run(() => {}, labelled(7, [tampered])), /#7: its state is signed "bad"/],
     ['an unsigned state', run(() => {}, labelled(7, [{ author: ROUTER_LOGIN, body: renderState(state('building')) }])), /signed "unsigned"/],
@@ -290,7 +290,7 @@ test('resume with no control record still takes a verified status first, and the
   assert.equal(paused(w), undefined);
   assert.deepEqual(w.dispatches.map((d) => d.mode), ['status'], 'no resume record exists to write');
   // The same checks apply: an issue whose state is not trusted keeps the pause.
-  const tampered = { ...stateComment(state('building'), 7), body: stateComment(state('building'), 7).body.replace('Factory: **building**', 'Factory: **ready**') };
+  const tampered = { ...stateComment(state('building'), 7), body: stateComment(state('building'), 7).body.replace('**Building**', '**Ready for review**') };
   const blocked = controlWorld({ change: all(noControlVar, pausedVar, (f) => f.repo.issues.push({ number: 7, labels: ['agent:building'], author: 'alice', thread: [tampered] })), plan: () => uninitialised });
   const refused = await resumeFactory(blocked.host, blocked.env);
   assert.equal(refused.code, 1);
@@ -354,7 +354,7 @@ test('a report that has gone stale by the time the variable would be deleted kee
 // ---- status ---------------------------------------------------------------------------------------------------------
 
 test('status shows what the verified report says, never an unsigned issue\'s state', async () => {
-  const tampered = { ...stateComment(state('building', { pr: 51 }), 8), body: stateComment(state('building'), 8).body.replace('Factory: **building**', 'Factory: **ready**') };
+  const tampered = { ...stateComment(state('building', { pr: 51 }), 8), body: stateComment(state('building'), 8).body.replace('**Building**', '**Ready for review**') };
   const w = controlWorld({
     change: (f) =>
       f.repo.issues.push(
@@ -369,6 +369,46 @@ test('status shows what the verified report says, never an unsigned issue\'s sta
   assert.doesNotMatch(text(out), /#8.*ready/);
   assert.match(text(out), /control: record rev 1 on #3, not paused \(verified by the control workflow: https:\/\/github\.com\/o\/app\/actions\/runs\/5000\)/);
   assert.match(text(out), /now: running \(FACTORY_PAUSED is not set\)/);
+});
+
+test('status explains each issue with the same projection as the issue comment, judged against the live PR head', async () => {
+  const head = 'head-of-factory/issue-7';
+  const onBranch = (n: number) => (f: ControlWorld['f']) => f.repo.branches.set(`factory/issue-${n}`, new Map());
+  const issue = (n: number, label: string, s: ReturnType<typeof state>) => (f: ControlWorld['f']) => f.repo.issues.push({ number: n, labels: [label], author: 'alice', thread: [stateComment(s, n)] });
+  const w = controlWorld({
+    change: all(
+      onBranch(7),
+      onBranch(8),
+      onBranch(9),
+      issue(7, 'agent:ready', state('ready', { pr: 51, verifiedSha: head })),
+      issue(8, 'agent:ready', state('ready', { pr: 52, verifiedSha: 'an-older-commit' })),
+      issue(9, 'agent:blocked', state('blocked', { blockedFrom: 'building', blockedFor: 'cancelled' })),
+    ),
+  });
+  const out = text(await statusFactory(w.host, {}, w.env));
+  const part = (n: number) => out.slice(out.indexOf(`#${n}  `), out.indexOf(`#${n + 1}  `) > 0 ? out.indexOf(`#${n + 1}  `) : undefined);
+  assert.match(part(7), /Factory checks passed \(since/);
+  assert.match(part(7), /merge requirements.*not assessed/);
+  assert.match(part(7), /pull request https:\/\/github\.com\/o\/app\/pull\/51/);
+  // Another head: the claim is gone, the old commit is named.
+  assert.doesNotMatch(part(8), /checks passed/i);
+  assert.match(part(8), /verification ran on commit `anolder`; the head is now `headoff`/i);
+  // A cancelled issue needs its own /retry, even though the factory resumed.
+  assert.match(part(9), /own `\/retry`/);
+  assert.match(part(9), /`queue` role holders/);
+  const json = JSON.parse(text(await statusFactory(w.host, { json: true }, w.env)));
+  assert.equal(json.status['7'].title, 'Factory checks passed');
+  assert.equal(json.status['8'].title, 'Ready for review');
+  assert.equal(json.status['9'].actorRole, 'queue');
+});
+
+test('an untrusted state gets no projection, in the text or in the json', async () => {
+  const tampered = { ...stateComment(state('ready', { pr: 51, verifiedSha: 'x' }), 8), body: stateComment(state('ready', { pr: 51, verifiedSha: 'x' }), 8).body.replace('**Factory checks passed**', '**Done**') };
+  const w = controlWorld({ change: (f) => f.repo.issues.push({ number: 8, labels: ['agent:ready'], author: 'alice', thread: [tampered] }) });
+  const out = text(await statusFactory(w.host, {}, w.env));
+  assert.match(out, /#8 {2}state not trusted \(signature bad\)/);
+  assert.doesNotMatch(out, /checks passed|Done/i);
+  assert.deepEqual(JSON.parse(text(await statusFactory(w.host, { json: true }, w.env))).status, {});
 });
 
 test('status --issue filters, --json is the validated report plus the live variable, and a paused variable shows', async () => {
