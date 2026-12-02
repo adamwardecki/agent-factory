@@ -1,6 +1,7 @@
 // An in-memory GitHub for the CLI tests: the endpoints the CLI calls, with the status codes the real API returns.
 // Every call other than a GET is recorded in `writes`, so a test can assert that a second run changed nothing.
 
+import { createHash } from 'node:crypto';
 import type { Host } from '../cli/host.ts';
 import { GitHubError } from '../router/github.ts';
 
@@ -30,6 +31,10 @@ export type FakeRepo = {
   // login -> GitHub role, for GET /collaborators/{login}/permission; a login not listed answers 404.
   collaborators?: Map<string, string>;
   pulls: { number: number; head: string; base: string; title: string; body: string; state: 'open' | 'closed' }[];
+  // Refs outside refs/heads (full name -> the object they point at), such as the install lock, and the commits created
+  // through the API (sha -> message), which are what such a ref can point at.
+  refs: Map<string, string>;
+  madeCommits: Map<string, string>;
   scopes: string[] | null;
 };
 
@@ -51,6 +56,8 @@ export function fakeRepo(extra: Partial<FakeRepo> = {}): FakeRepo {
     variables: new Map(),
     issues: [],
     pulls: [],
+    refs: new Map(),
+    madeCommits: new Map(),
     scopes: ['repo', 'workflow', 'read:org'],
     ...extra,
   };
@@ -65,7 +72,7 @@ const fail = (status: number, what: string) => {
   throw new GitHubError(`GitHub ${what} failed with ${status}`, status);
 };
 const b64 = (s: string) => Buffer.from(s, 'utf8').toString('base64');
-const sha = (s: string) => `${Buffer.from(s).toString('hex').slice(0, 40).padEnd(40, '0')}`;
+const sha = (s: string) => createHash('sha1').update(s).digest('hex');
 
 export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commits: new Map() }, name = 'o/app', factoryName = 'o/agent-factory'): Fake {
   const writes: string[] = [];
@@ -73,6 +80,21 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
   let nextPr = 100;
   const posted = new Map<number, number>(); // comment id -> the issue it was last created on
   const R = `/repos/${name}`;
+
+  // A branch's head is `head-of-<branch>` until its files change, then `head-of-<branch>@<digest>`: a head that moves when
+  // the content does, as a commit id does. Every head handed out keeps the files it had, so a sha resolves to them later.
+  const born = new Map<string, string>();
+  const snapshots = new Map<string, Map<string, string>>();
+  const digestOf = (files: Map<string, string>) => sha(JSON.stringify([...files].sort(([a], [b]) => (a < b ? -1 : 1))));
+  function headOf(branch: string): string {
+    const files = repo.branches.get(branch) ?? new Map<string, string>();
+    const digest = digestOf(files);
+    if (!born.has(branch)) born.set(branch, digest);
+    const head = born.get(branch) === digest ? `head-of-${branch}` : `head-of-${branch}@${digest.slice(0, 8)}`;
+    snapshots.set(head, new Map(files));
+    return head;
+  }
+  const filesAt = (ref: string) => repo.branches.get(ref) ?? snapshots.get(ref);
 
   // The control issue's comments as GraphQL returns them: `comments(last: 100, before: $before)` is the newest page
   // first, each page oldest to newest, with pageInfo { hasPreviousPage startCursor }. A bot is a Bot actor whose login
@@ -159,7 +181,7 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
         files.set(file, Buffer.from(String(b.content), 'base64').toString('utf8'));
         return {};
       }
-      const content = repo.branches.get(q.get('ref') ?? 'main')?.get(file);
+      const content = filesAt(q.get('ref') ?? 'main')?.get(file);
       return content === undefined ? fail(404, what) : { content: b64(content), sha: sha(content) };
     }
     if (route === `${R}/labels`) {
@@ -226,6 +248,8 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
     }
     if (route === `${R}/pulls`) {
       if (method === 'POST') {
+        // GitHub allows one open pull request per head and base.
+        if (repo.pulls.some((p) => p.state === 'open' && p.head === String(b.head) && p.base === String(b.base))) return fail(422, what);
         const pr = { number: nextPr++, head: String(b.head), base: String(b.base), title: String(b.title), body: String(b.body), state: 'open' as const };
         repo.pulls.push(pr);
         return { number: pr.number };
@@ -234,22 +258,67 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
       if (owner !== name.split('/')[0]) return [];
       return repo.pulls.filter((p) => p.state === 'open' && p.head === head).map((p) => ({ number: p.number }));
     }
-    // A branch's head is `head-of-<branch>`; creating or moving a branch to one copies that branch's files.
-    const at = (sha: unknown) => repo.branches.get(String(sha).replace(/^head-of-/, ''));
+    m = new RegExp(`^${R}/pulls/(\\d+)(/files)?$`).exec(route);
+    if (m?.[1]) {
+      const pr = repo.pulls.find((p) => p.number === Number(m?.[1]));
+      if (!pr) return fail(404, what);
+      if (!m[2]) return { number: pr.number, state: pr.state, head: { ref: pr.head, repo: { full_name: name } }, base: { ref: pr.base } };
+      // The files the branch changes against its base.
+      const branch = repo.branches.get(pr.head) ?? new Map<string, string>();
+      const base = repo.branches.get(pr.base) ?? new Map<string, string>();
+      if (Number(q.get('page') ?? '1') > 1) return [];
+      return [...branch].filter(([path, content]) => base.get(path) !== content).map(([filename]) => ({ filename }));
+    }
+    // What a ref can be made to point at: a head handed out, a branch by name, or a commit made through the API.
+    const at = (target: unknown) => snapshots.get(String(target)) ?? repo.branches.get(String(target).replace(/^head-of-/, ''));
+    const known = (target: unknown) => at(target) !== undefined || repo.madeCommits.has(String(target));
     m = new RegExp(`^${R}/git/ref/heads/(.+)$`).exec(route);
-    if (m?.[1]) return repo.branches.has(m[1]) ? { object: { sha: `head-of-${m[1]}` } } : fail(404, what);
+    if (m?.[1]) return repo.branches.has(m[1]) ? { ref: `refs/heads/${m[1]}`, object: { type: 'commit', sha: headOf(m[1]) } } : fail(404, what);
+    m = new RegExp(`^${R}/git/ref/(.+)$`).exec(route);
+    if (m?.[1]) {
+      const target = repo.refs.get(`refs/${m[1]}`);
+      return target === undefined ? fail(404, what) : { ref: `refs/${m[1]}`, object: { type: 'commit', sha: target } };
+    }
+    m = new RegExp(`^${R}/git/commits/(.+)$`).exec(route);
+    if (m?.[1]) {
+      const message = repo.madeCommits.get(m[1]);
+      if (message !== undefined) return { sha: m[1], message, tree: { sha: 'tree-of-lock' } };
+      return at(m[1]) ? { sha: m[1], message: '', tree: { sha: `tree-of-${m[1]}` } } : fail(404, what);
+    }
+    if (route === `${R}/git/commits` && method === 'POST') {
+      const made = sha(`${String(b.message)}\n${String(b.tree)}\n${JSON.stringify(b.parents)}`);
+      repo.madeCommits.set(made, String(b.message));
+      return { sha: made };
+    }
     if (route === `${R}/git/refs` && method === 'POST') {
-      const branch = String(b.ref).replace('refs/heads/', '');
+      const full = String(b.ref);
+      if (!full.startsWith('refs/') || full.split('/').length < 3) return fail(422, what);
+      if (!full.startsWith('refs/heads/')) {
+        if (repo.refs.has(full) || !known(b.sha)) return fail(422, what);
+        repo.refs.set(full, String(b.sha));
+        return {};
+      }
+      const branch = full.replace('refs/heads/', '');
       const from = at(b.sha);
       if (repo.branches.has(branch) || !from) return fail(422, what);
       repo.branches.set(branch, new Map(from));
+      born.delete(branch);
       return {};
+    }
+    m = new RegExp(`^${R}/git/refs/(.+)$`).exec(route);
+    if (m?.[1] && method === 'DELETE') {
+      if (m[1].startsWith('heads/')) {
+        if (!repo.branches.delete(m[1].slice(6))) return fail(422, what);
+        born.delete(m[1].slice(6));
+      } else if (!repo.refs.delete(`refs/${m[1]}`)) return fail(422, what);
+      return undefined;
     }
     m = new RegExp(`^${R}/git/refs/heads/(.+)$`).exec(route);
     if (m?.[1] && method === 'PATCH') {
       const from = at(b.sha);
       if (!from || b.force !== true) return fail(422, what);
       repo.branches.set(m[1], new Map(from));
+      born.delete(m[1]);
       return {};
     }
     // The factory repo.

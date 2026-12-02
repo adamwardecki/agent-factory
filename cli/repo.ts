@@ -178,3 +178,33 @@ export async function proposeFiles(gh: Gh, branch: string, files: readonly FileC
   if (pr === null) throw new Error('GitHub did not return the new pull request number');
   return { pr, created: true };
 }
+
+// ---- what applying an installation needs: refs outside the branches, a file with its blob, a PR's files -----------------
+
+// The object a ref points at, by its full name (`refs/factory/install-lock`); null when there is no such ref.
+export async function refTarget(gh: Gh, ref: string): Promise<string | null> {
+  try {
+    return str(dig(await gh.call('GET', `/repos/${gh.repo}/git/ref/${ref.replace(/^refs\//, '')}`), 'object', 'sha')) || null;
+  } catch (err) {
+    if (notFound(err)) return null;
+    throw err;
+  }
+}
+
+// A file on a ref with its blob sha, which is what a later write of it can be conditional on; null when it is absent.
+export async function readFileWithSha(gh: Gh, path: string, ref: string): Promise<{ content: string; sha: string } | null> {
+  try {
+    const r = await gh.call('GET', `/repos/${gh.repo}/contents/${path}?ref=${encodeURIComponent(ref)}`);
+    return { content: Buffer.from(str(dig(r, 'content')), 'base64').toString('utf8'), sha: str(dig(r, 'sha')) };
+  } catch (err) {
+    if (notFound(err)) return null;
+    throw err;
+  }
+}
+
+// What an open pull request is: its state, the branch it is from, and the paths it changes.
+export async function pullRequestFacts(gh: Gh, pr: number): Promise<{ open: boolean; branch: string; files: string[] }> {
+  const p = await gh.call('GET', `/repos/${gh.repo}/pulls/${pr}`);
+  const files = (await paged(gh, `/repos/${gh.repo}/pulls/${pr}/files`)).map((f) => str(dig(f, 'filename')));
+  return { open: str(dig(p, 'state')) === 'open', branch: str(dig(p, 'head', 'ref')), files };
+}

@@ -87,7 +87,9 @@ test('init again while the install PR is open needs no flags and writes nothing'
 test('init stops before any write when the organisation locks the pull request setting', async () => {
   const f = fake(fakeRepo({ orgOwned: true, orgAllowsPrs: 'unreadable', orgLocksPrSetting: true }), factoryWith());
   await assert.rejects(init(f.host, opts()), /organisation/);
-  assert.deepEqual(f.writes, ['PUT /repos/o/app/actions/permissions/workflow']);
+  // The only change attempted is the refused one; the install lock around it is made and released.
+  assert.deepEqual(f.writes.filter((w) => !w.includes('/git/commits') && !w.includes('/git/refs')), ['PUT /repos/o/app/actions/permissions/workflow']);
+  assert.equal(f.repo.refs.size, 0, 'and the lock is released');
 });
 
 test('init stops before any write when a factory label exists in another case', async () => {

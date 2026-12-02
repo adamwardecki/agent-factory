@@ -123,6 +123,18 @@ test('an open install PR is reused: no files, its number in the next steps, no f
   assert.ok(plan.nextSteps.some((n) => n.key === 'merge-pr' && /PR #100/.test(n.text)));
 });
 
+test('a reused PR records what its branch held when it was planned, so applying can tell it was edited', async () => {
+  const f = fake(fakeRepo(), factoryWith());
+  assert.equal(filesOp(await planFor(f))?.expected.prFiles, null, 'no PR, nothing to compare');
+  await init(f.host, opts());
+  const plan = await planFor(f, opts({ test: null, queue: [] }));
+  const expected = filesOp(plan)?.expected;
+  assert.deepEqual(expected?.files['.gitignore'], null, 'the default branch has none');
+  assert.match(expected?.prFiles?.['.gitignore'] ?? '', /^sha256:[0-9a-f]{64}$/, 'the PR branch has one');
+  assert.equal(expected?.prFiles?.['.github/factory.json']?.startsWith('sha256:'), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(plan)), plan);
+});
+
 test('an open install PR that lacks a file the plan would add is called out, not rewritten', async () => {
   const f = fake(fakeRepo(), factoryWith());
   await init(f.host, opts());
