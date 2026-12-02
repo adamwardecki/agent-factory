@@ -166,3 +166,16 @@ test('init never adds a caller pinned differently from the installed ones: mixed
   await init(same.host, opts());
   assert.equal(same.repo.branches.get('factory/install')?.get('.github/workflows/factory-control.yml'), render(templates['factory-control.yml'] ?? '', callerVars('o/agent-factory', PIN, '*/30 * * * *')));
 });
+
+test('init plans against a release it can read: one without release.json is refused before anything changes', async () => {
+  const f = fake(fakeRepo(), factoryWith({ [PIN]: [1, 1] }, { [PIN]: null }));
+  await assert.rejects(init(f.host, opts()), /no release\.json/);
+  assert.deepEqual(f.writes, []);
+});
+
+test('init reports a blocker from the plan before it writes anything, whatever the plan found', async () => {
+  const f = fake(fakeRepo(), factoryWith());
+  f.repo.branches.get('main')?.set('package.json', '{"scripts":{"lint":"x"}}');
+  await assert.rejects(init(f.host, opts()), /stopped before changing anything:\n.*"test" script/);
+  assert.deepEqual(f.writes, []);
+});

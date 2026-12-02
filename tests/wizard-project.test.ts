@@ -52,3 +52,22 @@ test('a different target repository requires consent before reading local defaul
     assert.equal(result.node, '');
   } finally { p.dispose(); }
 });
+
+test('two package managers\' lockfiles leave the commands to be chosen, never picked from the first file', () => {
+  const p = project({ 'package.json': '{"scripts":{"test":"x"}}', 'package-lock.json': '{}', 'yarn.lock': '' });
+  try {
+    const result = detectProject(p.dir);
+    assert.equal(result.install, '');
+    assert.equal(result.test, '');
+  } finally { p.dispose(); }
+});
+
+test('local suggestions the default branch contradicts are blanked, and the ones it supports are kept', async () => {
+  const { reconcileDefaults } = await import('../cli/wizard-project.ts');
+  const local = { node: '24.x', python: '', install: 'npm ci', test: 'npm test', lint: 'npm run lint', typecheck: 'npm run typecheck' };
+  const remote = { lockfiles: ['pnpm-lock.yaml'], packageJson: { valid: true, scripts: ['lint'], packageManager: 'pnpm@10.0.0' } };
+  assert.deepEqual(reconcileDefaults(local, remote), { node: '24.x', python: '', install: '', test: '', lint: 'npm run lint', typecheck: '' });
+  const same = { lockfiles: ['package-lock.json'], packageJson: { valid: true, scripts: ['test', 'lint', 'typecheck'], packageManager: null } };
+  assert.deepEqual(reconcileDefaults(local, same), local);
+  assert.deepEqual(reconcileDefaults(local, { lockfiles: [], packageJson: null }).test, 'npm test', 'no package.json at the root is not evidence about its scripts');
+});

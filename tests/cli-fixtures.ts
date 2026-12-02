@@ -1,7 +1,9 @@
 // Shared fixtures for the CLI tests: two factory releases, and a repo as init leaves it.
 
 import { readFileSync } from 'node:fs';
+import type { ResolvedRelease } from '../cli/release.ts';
 import { FACTORY_LABELS } from '../cli/repo.ts';
+import { parseReleaseManifest } from '../router/release-manifest.ts';
 import { CALLERS, callerVars, render } from '../scripts/render-callers.ts';
 import { type Fake, type FakeFactory, type FakeRepo, fake, fakeRepo } from './fake-github.ts';
 
@@ -24,6 +26,12 @@ const manifestFor = (i: number, s: number): Record<string, unknown> => ({
   capabilities: ['fresh-control'],
   callers: [...CALLERS],
 });
+
+// A release the planner can be handed, as the resolver will produce it: the SHA, its templates and its parsed manifest.
+// Built from the same manifest the fake factory serves, so the two cannot drift.
+export function resolvedRelease(sha = PIN, [i, s]: [number, number] = [1, 1], repo = 'o/agent-factory'): ResolvedRelease {
+  return { repo, sha, templates, manifest: parseReleaseManifest(manifestFor(i, s)) };
+}
 
 // A factory repo with a release at each SHA: its templates, and its caller interface and state versions. Each release
 // carries a release.json that declares the guards (a bridge); `manifests` replaces one by SHA, or omits it with null (a
