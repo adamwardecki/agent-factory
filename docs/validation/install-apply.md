@@ -34,6 +34,8 @@ The unit tests run against the in-memory GitHub of `tests/fake-github.ts`. It wa
 
 ## Known limits
 
+- Releasing the lock is check-then-delete: the ref is read, compared with the owner's commit, then deleted. The REST API has no conditional ref delete, so between the read and the delete another party could clear the lock and a third create it, and the delete would remove that one. A lock is only ever cleared by its owner or by a person, so this needs a person clearing a lock by hand at the same moment a run finishes; the window is two requests wide and nothing here closes it.
+- Acquiring the lock reads the ref back after creating it. If the read-back does not show the owner's own commit (GitHub accepted the create but answers 404, or errors), the run deletes its own ref and stops rather than proceed on a lock it cannot check or release; if an existing lock ref cannot be read, the run stops with the clear command and does not remove it.
 - The lock excludes other runs of this CLI, not a person editing settings by hand: such a person is caught by the expected-value rechecks, not by the lock.
 - Between rechecking a value and writing it there is a window GitHub gives no condition for (labels, the variable PATCH, the secret). The lock closes it against other installs; the Git ref and contents `sha` preconditions close it for files.
 - A plan is stale when the default branch moves at all, even by an unrelated commit; the cost is a replan. A caller (Task 2.3) must bound how many times it replans automatically.

@@ -81,10 +81,13 @@ export async function inspectRepository(h: Host): Promise<RepositoryInspection> 
   const head = await branchHead(h.gh, base);
   if (head === null) throw new Error(`the default branch ${base} of ${h.gh.repo} has no commits to install onto`);
 
+  // Every file is read at a commit, never a branch name: the default branch moving during the inspection cannot mix two
+  // states into one snapshot, and `defaultSha` is the commit the files were read at.
   const installPr = await openPullFrom(h.gh, INSTALL_BRANCH);
+  const prHead = installPr === null ? null : await branchHead(h.gh, INSTALL_BRANCH);
   const files: Record<string, FileState> = {};
   for (const path of [...CALLER_PATHS, CONFIG_PATH, GITIGNORE_PATH]) {
-    files[path] = { base: await readRepoFile(h.gh, path, base), pr: installPr === null ? null : await readRepoFile(h.gh, path, INSTALL_BRANCH) };
+    files[path] = { base: await readRepoFile(h.gh, path, head), pr: prHead === null ? null : await readRepoFile(h.gh, path, prHead) };
   }
 
   const w = await h.gh.call('GET', `/repos/${h.gh.repo}/actions/permissions/workflow`);
@@ -96,6 +99,6 @@ export async function inspectRepository(h: Host): Promise<RepositoryInspection> 
   };
 
   const lockfiles: string[] = [];
-  for (const name of LOCKFILE_NAMES) if ((await readRepoFile(h.gh, name, base)) !== null) lockfiles.push(name);
-  return { ...empty, defaultSha: head, installPr, files, settings, project: { lockfiles, packageJson: packageFacts(await readRepoFile(h.gh, 'package.json', base)) } };
+  for (const name of LOCKFILE_NAMES) if ((await readRepoFile(h.gh, name, head)) !== null) lockfiles.push(name);
+  return { ...empty, defaultSha: head, installPr, files, settings, project: { lockfiles, packageJson: packageFacts(await readRepoFile(h.gh, 'package.json', head)) } };
 }

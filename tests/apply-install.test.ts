@@ -6,6 +6,7 @@ import { type InitOptions, init } from '../cli/init.ts';
 import { inspectRepository } from '../cli/inspect.ts';
 import { type InstallPlan, planInstall } from '../cli/install-plan.ts';
 import { FACTORY_LABELS } from '../cli/repo.ts';
+import { GitHubError } from '../router/github.ts';
 import { factoryWith, installed, PIN, resolvedRelease, templates } from './cli-fixtures.ts';
 import { type ControlWorld, controlWorld } from './control-world.ts';
 import { type Fake, fake, fakeRepo } from './fake-github.ts';
@@ -478,6 +479,95 @@ test('a lock that cannot be released is reported with the way to clear it, and d
   // The next run is stopped by it, with the diagnostic, rather than by a silent takeover.
   const g = await applyInstall(f.host, await planFor(f), impatient);
   assert.equal(g.status, 'done', 'there was nothing left to write, so the lock was not needed');
+});
+
+test('a lock that GitHub accepts but cannot read back is not a lock: the run removes its own ref and stops', async () => {
+  const f = fresh();
+  f.repo.unreadableRefs.add(LOCK_REF);
+  const r = await applyInstall(f.host, await planFor(f), impatient);
+  assert.equal(r.status, 'failed');
+  assert.match(r.error ?? '', /cannot be read back/);
+  assert.equal(f.repo.refs.size, 0, 'its own unreadable ref was deleted');
+  assert.deepEqual(f.writes.filter((w) => !w.includes('/git/commits') && !w.includes('/git/refs')), [], 'nothing else was written');
+  // If even the delete fails, the message gives the command.
+  const g = fresh();
+  g.repo.unreadableRefs.add(LOCK_REF);
+  const call = g.host.gh.call;
+  g.host.gh.call = async (m, p, b) => {
+    if (m === 'DELETE') throw new Error('boom');
+    return call(m, p, b);
+  };
+  const stuck = await applyInstall(g.host, await planFor(g), impatient);
+  assert.equal(stuck.status, 'failed');
+  assert.match(stuck.error ?? '', /gh api -X DELETE repos\/o\/app\/git\/refs\/factory\/install-lock/);
+});
+
+test('an existing lock ref that cannot be read is reported with the clear command, not as a GitHub refusal', async () => {
+  const f = fresh();
+  heldBy(f);
+  f.repo.unreadableRefs.add(LOCK_REF);
+  const r = await applyInstall(f.host, await planFor(f), impatient);
+  assert.equal(r.status, 'failed');
+  assert.match(r.error ?? '', /gh api -X DELETE repos\/o\/app\/git\/refs\/factory\/install-lock/);
+  assert.ok(f.repo.refs.has(LOCK_REF), 'it is not removed automatically');
+  assert.equal(f.repo.pulls.length, 0);
+  assert.deepEqual(f.writes.filter((w) => !w.includes('/git/commits') && !w.includes('/git/refs')), []);
+  // A read that errors rather than answering 404 is treated the same.
+  const g = fresh();
+  heldBy(g);
+  const call = g.host.gh.call;
+  g.host.gh.call = async (m, p, b) => {
+    if (m === 'GET' && p.includes('/git/ref/factory/')) throw new GitHubError('GitHub GET failed with 500', 500);
+    return call(m, p, b);
+  };
+  const broken = await applyInstall(g.host, await planFor(g), impatient);
+  assert.equal(broken.status, 'failed');
+  assert.match(broken.error ?? '', /cannot be read.*gh api -X DELETE/s);
+});
+
+test('the lock is checked again before the branch is made, before each file and before the PR is opened', async () => {
+  const lose = async (trigger: (m: string, p: string, puts: number) => boolean) => {
+    const f = fresh();
+    const plan = await planFor(f);
+    const files = plan.operations.find((op) => op.kind === 'files');
+    let puts = 0;
+    before(f, (m, p) => {
+      if (m === 'PUT' && p.includes('/contents/')) puts++;
+      if (trigger(m, p, puts)) heldBy(f, 'intruder');
+    });
+    const r = await applyInstall(f.host, plan);
+    assert.equal(r.status, 'failed');
+    assert.match(r.error ?? '', /no longer yours/);
+    assert.equal(f.repo.refs.get(LOCK_REF), 'c0ffee'.padEnd(40, '0'), 'the other owner\'s lock is untouched');
+    assert.equal(f.repo.pulls.length, 0);
+    return { f, puts, files: files?.kind === 'files' ? files.files.length : 0 };
+  };
+  // Lost just before the branch is made.
+  const early = await lose((m, p) => m === 'GET' && p.endsWith('/git/ref/heads/factory/install'));
+  assert.equal(early.f.repo.branches.has('factory/install'), false);
+  // Lost during the first file: the second is not written.
+  const mid = await lose((m, _p, puts) => m === 'PUT' && puts === 1);
+  assert.equal(mid.puts, 1);
+  // Lost during the last file: every file is there, the PR is not opened.
+  const last = await lose((m, _p, puts) => m === 'PUT' && puts === 5);
+  assert.equal(last.files, 5);
+  assert.equal(last.puts, 5);
+});
+
+test('a default branch that moves while the PR is opened is a next step, not a failure', async () => {
+  const f = fresh();
+  const plan = await planFor(f);
+  before(f, (m, p) => {
+    if (m === 'POST' && p.endsWith('/pulls')) f.repo.branches.get('main')?.set('README.md', '# app, edited\n');
+  });
+  const r = await applyInstall(f.host, plan);
+  assert.equal(r.status, 'done', r.error);
+  assert.equal(r.pr, 100);
+  const moved = r.nextSteps.find((n) => n.key === 'base-moved');
+  assert.match(moved?.text ?? '', /main moved from head-of.*PR #100|main moved from .* to .*PR #100/);
+  // Not moved: no such step.
+  const g = fresh();
+  assert.equal((await applyInstall(g.host, await planFor(g))).nextSteps.some((n) => n.key === 'base-moved'), false);
 });
 
 // ---- partial state and the install branch -------------------------------------------------------------------------

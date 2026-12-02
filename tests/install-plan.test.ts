@@ -246,7 +246,27 @@ const withProject = (files: Record<string, string>) => {
   return f;
 };
 
-test('the default branch\'s lockfiles and scripts are read as data, never executed', async () => {
+test('inspection reads every file at the commit it took as the head, not at the branch name', async () => {
+  const f = fake(fakeRepo(), factoryWith());
+  const call = f.host.gh.call;
+  let moved = false;
+  // The default branch is edited after the head was read and before the first file is.
+  f.host.gh.call = async (m, p, b) => {
+    if (!moved && m === 'GET' && p.includes('/contents/')) {
+      moved = true;
+      main(f)?.set('.gitignore', 'edited\nafter the head was read\n');
+      main(f)?.set('package-lock.json', '{}');
+    }
+    return call(m, p, b);
+  };
+  const inspection = await inspectRepository(f.host);
+  assert.equal(moved, true);
+  assert.equal(inspection.defaultSha, 'head-of-main');
+  assert.equal(inspection.files['.gitignore']?.base, null, 'the commit the head names had no .gitignore');
+  assert.deepEqual(inspection.project.lockfiles, []);
+});
+
+test('inspection reports the lockfiles and package.json scripts of the default branch', async () => {
   const f = withProject({ 'package.json': '{"packageManager":"pnpm@10.0.0","scripts":{"test":"vitest","lint":"biome check ."}}', 'pnpm-lock.yaml': 'lock' });
   const inspection: RepositoryInspection = await inspectRepository(f.host);
   assert.deepEqual(inspection.project.lockfiles, ['pnpm-lock.yaml']);

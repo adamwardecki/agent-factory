@@ -34,6 +34,8 @@ export type FakeRepo = {
   // Refs outside refs/heads (full name -> the object they point at), such as the install lock, and the commits created
   // through the API (sha -> message), which are what such a ref can point at.
   refs: Map<string, string>;
+  // Refs that exist but whose GET answers 404, as when GitHub accepts a create and the read-back does not see it.
+  unreadableRefs: Set<string>;
   madeCommits: Map<string, string>;
   scopes: string[] | null;
 };
@@ -57,6 +59,7 @@ export function fakeRepo(extra: Partial<FakeRepo> = {}): FakeRepo {
     issues: [],
     pulls: [],
     refs: new Map(),
+    unreadableRefs: new Set(),
     madeCommits: new Map(),
     scopes: ['repo', 'workflow', 'read:org'],
     ...extra,
@@ -276,7 +279,7 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
     if (m?.[1]) return repo.branches.has(m[1]) ? { ref: `refs/heads/${m[1]}`, object: { type: 'commit', sha: headOf(m[1]) } } : fail(404, what);
     m = new RegExp(`^${R}/git/ref/(.+)$`).exec(route);
     if (m?.[1]) {
-      const target = repo.refs.get(`refs/${m[1]}`);
+      const target = repo.unreadableRefs.has(`refs/${m[1]}`) ? undefined : repo.refs.get(`refs/${m[1]}`);
       return target === undefined ? fail(404, what) : { ref: `refs/${m[1]}`, object: { type: 'commit', sha: target } };
     }
     m = new RegExp(`^${R}/git/commits/(.+)$`).exec(route);

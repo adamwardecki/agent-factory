@@ -139,26 +139,58 @@ export async function applyInstall(h: Host, plan: InstallPlan, deps: ApplyDeps =
     }
   }
 
+  type LockRead = { kind: 'absent' } | { kind: 'held'; sha: string } | { kind: 'unreadable'; why: string };
+  async function readLockRef(): Promise<LockRead> {
+    try {
+      const sha = await refTarget(h.gh, LOCK_REF);
+      return sha === null ? { kind: 'absent' } : { kind: 'held', sha };
+    } catch (err) {
+      return { kind: 'unreadable', why: (err instanceof Error ? err.message : String(err)).split('\n')[0] ?? 'unknown' };
+    }
+  }
+  const unreadable = (why: string) => new Stop('failed', `the install lock ${LOCK_REF} exists or may exist but cannot be read (${why}), so its owner is unknown. Nothing was changed. If no init or upgrade is running, clear it with \`${clearLock(h.gh.repo)}\` and run init again; it is never removed automatically`);
+
   async function acquire(): Promise<Lock> {
     const nonce = randomBytes(16).toString('hex');
     let commit: string | null = null;
     for (let waited = 0; ; waited += pollMs) {
       interrupted();
-      const held = await refTarget(h.gh, LOCK_REF);
-      if (held === null) {
+      const first = await readLockRef();
+      if (first.kind === 'unreadable') throw unreadable(first.why);
+      if (first.kind === 'absent') {
         if (commit === null) {
           const tree = str(dig(await h.gh.call('GET', `/repos/${h.gh.repo}/git/commits/${plan.base.sha}`), 'tree', 'sha'));
           const message = JSON.stringify({ lock: 'agent-factory install', nonce, at: new Date().toISOString() });
           commit = str(dig(await h.gh.call('POST', `/repos/${h.gh.repo}/git/commits`, { message, tree, parents: [] }), 'sha')) || null;
           if (commit === null) throw new Error('GitHub did not return the lock commit');
         }
+        let created = false;
         try {
           await h.gh.call('POST', `/repos/${h.gh.repo}/git/refs`, { ref: LOCK_REF, sha: commit });
-          return { sha: commit, nonce };
+          created = true;
         } catch (err) {
           if (!(err instanceof GitHubError && err.status === 422)) throw err;
-          // Someone created it first, or GitHub refuses this ref outright: only the first is a lock held by another.
-          if ((await refTarget(h.gh, LOCK_REF)) === null) throw new Stop('failed', `GitHub refused to create the install lock ${LOCK_REF}: ${err.message}`);
+          // Someone created it first, or GitHub refuses this ref outright, or the ref is there and cannot be read.
+          const existing = await readLockRef();
+          if (existing.kind === 'absent') throw new Stop('failed', `GitHub refused to create the install lock ${LOCK_REF} (${err.message}) and no such ref can be read. If one exists, nothing here can tell whether it is live: when no init or upgrade is running, clear it with \`${clearLock(h.gh.repo)}\` and run init again`);
+          if (existing.kind === 'unreadable') throw unreadable(existing.why);
+        }
+        if (created) {
+          // The ref has to read back as this commit before it counts as a lock: a lock that cannot be read cannot be
+          // checked before each write, nor released by its owner.
+          const back = await readLockRef();
+          if (back.kind === 'held' && back.sha === commit) return { sha: commit, nonce };
+          // Another owner's lock under this name is theirs: wait for it like for any held lock.
+          if (back.kind !== 'held') {
+            const why = back.kind === 'unreadable' ? back.why : 'GitHub answered 404 for it';
+            let cleared = 'it was removed again';
+            try {
+              await h.gh.call('DELETE', `/repos/${h.gh.repo}/git/refs/${LOCK_NAME}`);
+            } catch (err) {
+              cleared = `it could not be removed (${err instanceof Error ? err.message.split('\n')[0] : String(err)}); clear it with \`${clearLock(h.gh.repo)}\``;
+            }
+            throw new Stop('failed', `the install lock ${LOCK_REF} was created but cannot be read back (${why}), so it cannot be relied on; ${cleared}. Nothing else was changed`);
+          }
         }
       }
       if (waited >= waitMs) {
@@ -313,6 +345,7 @@ export async function applyInstall(h: Host, plan: InstallPlan, deps: ApplyDeps =
     let tip = await branchHead(h.gh, op.branch);
     let fresh = false;
     if (tip === null) {
+      await stillOurs();
       try {
         // From the commit the plan read, not whatever the default branch is now.
         await h.gh.call('POST', branchPath, { ref: `refs/heads/${op.branch}`, sha: op.expected.baseSha });
@@ -337,6 +370,7 @@ export async function applyInstall(h: Host, plan: InstallPlan, deps: ApplyDeps =
       writes.push({ file: f, sha: have?.sha ?? null });
     }
     for (const { file: f, sha } of writes) {
+      await stillOurs();
       try {
         // The blob sha is the precondition: GitHub answers 409 if the file changed after it was read.
         await h.gh.call('PUT', `/repos/${h.gh.repo}/contents/${f.path}`, { message: `${sha ? 'Update' : 'Add'} ${f.path}`, content: Buffer.from(f.content, 'utf8').toString('base64'), branch: op.branch, ...(sha ? { sha } : {}) });
@@ -345,11 +379,20 @@ export async function applyInstall(h: Host, plan: InstallPlan, deps: ApplyDeps =
         throw err;
       }
     }
+    await stillOurs();
     try {
       const made = num(dig(await h.gh.call('POST', `/repos/${h.gh.repo}/pulls`, { title: op.title, body: op.body, head: op.branch, base: op.expected.baseBranch }), 'number'));
       if (made === null) throw new Error('GitHub did not return the new pull request number');
       gotPr(made);
       done.push(`opened install PR #${made}`);
+      // The PR was made from the commit the plan read. If the default branch has moved on since, say so: GitHub merges
+      // against the current branch, but what was reviewed was the plan's.
+      try {
+        const now = await branchHead(h.gh, op.expected.baseBranch);
+        if (now !== op.expected.baseSha) step('base-moved', `${op.expected.baseBranch} moved from ${short(op.expected.baseSha)} to ${short(now)} while the PR was opened; check that PR #${made} still merges cleanly and its files are current before merging it`);
+      } catch {
+        // A failed read after the PR exists is not a reason to fail the install.
+      }
     } catch (err) {
       if (!(err instanceof GitHubError && err.status === 422)) throw err;
       // 422: a pull request from this branch is already open. If it holds what this plan would, it is the one.
