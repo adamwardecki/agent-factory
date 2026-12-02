@@ -10,40 +10,73 @@ The adoption spec required proof that a factory workflow can freshly read the `F
 
 ## Decision
 
-Pause and resume are recorded as **signed records on a control issue**, written only by a factory control workflow. Every guard reads them fresh with the ordinary issues-read access the router already has.
+Pause and resume are recorded as **signed, chained records on a control issue**, written only by a factory control workflow. Every guard reads them fresh with the issues-read access the router already has. An independent review of the first draft drove the rules below.
 
-- **Storage.** Each record is a comment on an issue labelled `factory:control`. Records are appended, never edited. The control workflow creates the issue on first use (title "Factory control: do not close", locked so only collaborators can comment).
-- **Format.** A comment body of `<!-- factory:control -->`, a human-readable line, and one fenced JSON object, signed with the existing signing scheme (`router/sign.ts`) as a new kind `control`, bound to the issue number: `{version:1, rev:n, paused:boolean, actor:string, at:ISO8601}`. `rev` is the previous maximum valid `rev` plus 1, starting at 1.
-- **Only writer.** The control workflow (`factory-control.yml` caller → reusable `control.yml`), dispatched by `factory pause`, `factory resume` and `factory status`. Factory code only: no target checkout, no model usage. It holds the signing key and `issues: write`. Before writing it verifies from GitHub metadata (not inputs) that both `github.actor` and `github.triggering_actor` currently hold the `queue` or `approve` role, using the existing authority checks (bots never qualify). Writes are serialised by a workflow `concurrency` group; `rev` is computed inside it.
-- **Reading.** `readControl(gh, key): Promise<ControlState>` lists the control issue(s) and their comments and returns the valid record with the highest `rev`. Records that are unsigned, `bad`, for another issue, or non-conforming are ignored (anyone with comment access can post junk; it must not matter). Pagination errors, API errors and malformed responses throw, and callers fail closed.
-- **No record** means the control was never initialised: the factory is not paused by the record. The captured `FACTORY_PAUSED` value still applies (below).
-- **Newest record signed with a retired key** (after `rotate-key`): control is treated as paused, and doctor says to run `factory pause` then `factory resume` to reseal. A retired record is never read as "not paused".
+### Trust assumptions
+
+Holders of `write` can already queue work and can push a branch whose workflow reads `secrets.FACTORY_SIGNING_KEY`. The signing key therefore protects against everyone below `write` and against tampering, not against a malicious writer. This is the existing trust model (roles never grant below `write`); it is stated here so the control record claims no more.
+
+### Storage and discovery
+
+- **Control issue.** One issue, authored by `github-actions[bot]` (the factory's `GITHUB_TOKEN`), whose number is stored in the repository variable `FACTORY_CONTROL_ISSUE`. The variable is static after init, so the job-start snapshot of it is fine. **Never discover by label or title.**
+- **Init.** The `init` mode of the control workflow creates the issue, writes record `rev 1, paused:false, prev:null`, and the CLI then sets the variable. Installing/upgrading runs init. If locking is possible with the Actions token it locks the issue; the design does not depend on locking (see "Live gates").
+- **Fail closed on structure.** If `FACTORY_CONTROL_ISSUE` is set but the issue is missing, is not bot-authored, or has zero valid records, control is **paused**. The reader uses `state=all`, so closing the issue changes nothing. If the variable is unset the factory has no control record: it is not paused by the record (legacy installs and installs that have not upgraded) and doctor reports "control not initialised".
+
+### Record
+
+A comment by `github-actions[bot]` containing `<!-- factory:control -->`, a human line, and one fenced JSON object, signed with `router/sign.ts` as new kind `control` bound to the issue number:
+
+`{version:1, rev:n, prev:string|null, paused:boolean, actor:string, at:ISO8601}`
+
+`prev` is the SHA-256 of the previous record's canonical body (null for rev 1). `at` is informational and never read for decisions. Only bot-authored comments count (the same filter `stateFrom` uses); everyone else's comments are ignored whatever they contain. Records are appended, never edited.
+
+### Reading
+
+`readControl(gh, key)` fetches comments newest-first with GraphQL `comments(last:100, before:cursor)` (the repo already calls `/graphql`; REST issue comments have no direction parameter and `Gh.call` drops `Link` headers), with a bounded page count; exceeding the bound or any API/GraphQL/pagination error throws and callers fail closed.
+
+- The candidate is the newest valid (`ok`) bot-authored record. It counts only if its `prev` matches the canonical hash of the nearest older valid record, back to rev 1. A replayed old body (including an old `paused:false`) fails the chain and is ignored; if no chain-valid record exists the control is **paused**. On equal `rev` (a retried write), `paused:true` wins.
+- A well-formed bot-authored comment signed with another key id (`retired-key`) means the key was rotated: it yields **paused only when no `ok` record is newer**; a newer `ok` record supersedes it. Non-bot comments never count, so nobody can pause the factory by posting a retired-key-looking comment.
+- Editing or deleting the newest record makes it `bad`/absent, so control rolls back to the previous valid record. This needs bot-comment edit/delete rights (maintainer or above), is not otherwise defended, and is visible: the workflow run summary records each record's `rev` and comment id, and `factory status` shows the rev. A rollback to an older `paused:false` is the one dangerous case.
 
 ### Effective pause
 
-A guard treats the factory as paused when **either** the fresh signed record says `paused` **or** the `FACTORY_PAUSED` value captured at job start says paused (existing `isPaused` rules). The captured value only ever adds protection: it cannot lift a pause the record states. `factory pause` therefore:
+A guard treats the factory as paused when **either** the fresh record says paused (or the structural rules above) **or** the captured `FACTORY_PAUSED` value is paused (existing `isPaused`). The captured value only ever adds protection. Control-plane operations (the control workflow itself, `/stop` persistence and run cancellation) must **not** depend on a throwing `readControl`; pause/resume authority never requires parsing `factory.json`'s optional fields beyond what roles need.
 
-1. sets the `FACTORY_PAUSED` variable (jobs that start from now on see it immediately, no workflow latency), then
-2. dispatches the control workflow to write the signed `paused: true` record and waits for it, then reads the record back and reports the run link.
+### Writer: the control workflow
 
-`factory resume` dispatches the workflow to write `paused: false`, waits and reads back, and only then deletes the variable. If the workflow fails, the variable stays set and the CLI reports pause as still in force.
+`factory-control.yml` caller → reusable `control.yml`, modes `init`, `pause`, `resume`, `status`. Factory code only: no target checkout, no model usage; `issues: write` is used only to append records. Authorization, all derived from GitHub metadata and the default-branch commit, never from inputs:
+
+- `event_name == workflow_dispatch`, `github.ref` is the default branch, `run_attempt == 1` (a rerun cannot replay a stale `resume`).
+- Both `github.actor` and `github.triggering_actor` hold the `approve` role for `resume` and `queue` or `approve` for `pause`/`status`/`init`, with roles loaded from the default-branch `factory.json`. Bots never qualify. Note `createAuthority.check` does not look up permission for logins listed by name, so a removed collaborator who is still named in the config is still authorised until the config is edited; this is stated, not hidden.
+- Pause authorization does not require a valid `factory.json`: if roles cannot be loaded, `pause` is authorised for `admin` and `maintain` permission holders only (the variable-first CLI step already covers a broken config).
+- Writes are serialised with `concurrency` using `queue: max` (as `router.yml` does) so a pause is never dropped by a newer pending run; `rev` and `prev` are recomputed inside it, so a retry after a lost response either duplicates harmlessly or collides on `rev` (paused wins).
+
+### CLI
+
+The CLI never holds the signing key, so it cannot verify a record itself. It trusts **the workflow's verified outcome**: run conclusion `success` for the exact dispatch (title nonce, workflow path, default-branch ref, run attempt 1, expected actor) plus a job-summary line with `rev` and comment id. `cancelled` or `failure` is not confirmation.
+
+- `factory pause`: set the `FACTORY_PAUSED` variable (new jobs stop at once), dispatch `pause`, wait; report **confirmed** or "variable only: the record is not confirmed, running jobs may continue until it is" with the run link. If the workflow fails the variable stays set.
+- `factory resume`: dispatch `resume` (requires `approve`), wait for success, and only then delete the variable. If the workflow fails the variable stays set and the CLI reports pause as still in force.
+- `factory status` reports the last confirmed rev/author from the workflow's output and the live variable.
 
 ### Guarantee and latency
 
-- A new job started after `factory pause` returns the variable immediately and stops at its first guard.
-- A job already running is stopped at its next guard once the signed record is readable: normally the time for one workflow run (tens of seconds). Until then it can start further mutations. `factory pause` reports whether the record has been confirmed, and states the guarantee as "no new work mutation starts after the next guard that observes the record".
-- Per-issue `/stop` is unchanged and is not routed through this record: it is an authorized comment, reconciled as in the adoption spec.
-- Deleting the latest record rolls control back to the previous valid one. This needs comment-delete rights (maintainer or above), is not defended against beyond the audit trail, and is documented. Rollback to an older `paused: false` is the only dangerous case; `factory status` shows the record's `rev` and author so a gap is visible.
+A job started after `factory pause` returns the variable immediately and stops at its first guard. A running job is stopped at its next guard once the record is readable, normally one workflow run (tens of seconds); the CLI says which of the two states was reached. Per-issue `/stop` is unchanged and not routed through this record.
 
-### Cost and limits
+### Live gates (record in `docs/validation/control-record.md`; PENDING until run on the sandbox)
 
-A guard reads one issue's comment list per mutation. Records are tiny and the number is bounded by human pause/resume actions; the reader fetches comments newest-first by paging from the last page and stops at the first valid record. Rate limits are not measured yet; Task 1.2's guard caches nothing across mutations.
+1. `GITHUB_TOKEN` with `issues: write` can create the issue and comments, and set/read a repository variable only via the CLI credential (the variable is written by the CLI, not the workflow).
+2. Whether the Actions token can comment on a locked issue, and lock one. If not, do not lock.
+3. A running job observes a pause record within one workflow run.
+4. GraphQL `comments(last:100,before:)` paging against a real issue with more than 100 comments.
+5. Comment-listing rate use per guard.
 
 ### Rejected alternatives
 
-- Unsigned `/pause` comment by a role holder: immediate, but authority is evaluated at read time, so removing the pauser's role would silently lift the pause; edits by that actor would also change history.
-- A Git ref or file as the record: authorship is not verifiable by readers without signing, which the CLI cannot do because GitHub never returns an Actions secret to it.
-- Reading the variable with a different credential: forbidden by the non-goals.
+- Discovery by label, and "no record means not paused" for an initialised repo: a triager removing the label would silently unpause.
+- Unsigned `/pause` comment by a role holder: authority is evaluated at read time, so removing the pauser's role would lift the pause.
+- A Git ref or file as the record: readers cannot verify authorship without signing, which the CLI cannot do.
+- Reading the variable with another credential: forbidden by the non-goals.
 
 ## Effect on the plans
 
@@ -52,7 +85,7 @@ The slice-1 plan gains Task 1.1b (record format, signing, reader, control workfl
 ## Acceptance
 
 1. A pause record written between two mutations stops the second at its guard; an unreadable control stops it as well.
-2. Forged, unsigned, wrong-issue and retired-key comments never change the effective state; a retired-key newest record yields paused.
+2. Forged, unsigned, wrong-issue, non-bot and replayed-old-body comments never change the effective state; a missing/closed/foreign control issue, or a bot retired-key newest record with no newer `ok` one, yields paused; a non-bot retired-key-looking comment does nothing.
 3. A non-role actor dispatching the control workflow writes nothing; rev numbers stay strictly increasing under two concurrent dispatches.
-4. A resume whose workflow fails leaves the variable set.
+4. A resume whose workflow fails, is cancelled or is a rerun leaves the variable set and writes nothing.
 5. A live sandbox trial shows a running job observing a pause record within one workflow run, recorded in `docs/validation/`.
