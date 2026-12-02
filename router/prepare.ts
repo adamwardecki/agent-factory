@@ -44,9 +44,16 @@ export function assertCurrent(state: FactoryState | null, workflow: RunWorkflow,
 
 // Whether an error is a refusal, and if so tells the workflow. Only a decision that this run has no authority counts: a
 // guard that could not tell (an unreadable control, state or pin) is a failed job, which blocks the issue with its run.
+// A pin mismatch is told apart: it is a configuration error that no resume cures, so the workflow fails a different named
+// step and the router blocks the issue as an environment failure instead of waiting for it.
 export function refuse(err: unknown, outputFile: string | undefined): boolean {
-  const refusal = err instanceof PrepareRefused || (err instanceof ControlBlocked && (err.reason === 'paused' || err.reason === 'pin-mismatch' || err.reason === 'stale-attempt'));
-  if (!refusal || !outputFile) return false;
+  if (!outputFile) return false;
+  if (err instanceof ControlBlocked && err.reason === 'pin-mismatch') {
+    appendFileSync(outputFile, 'pin-mismatch=true\n');
+    return true;
+  }
+  const refusal = err instanceof PrepareRefused || (err instanceof ControlBlocked && (err.reason === 'paused' || err.reason === 'stale-attempt'));
+  if (!refusal) return false;
   appendFileSync(outputFile, 'refused=true\n');
   return true;
 }

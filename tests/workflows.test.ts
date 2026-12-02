@@ -517,7 +517,7 @@ test('every step the router classifies a failed run by exists, under that name, 
   const stage = read('.github/workflows/stage.yml');
   const verify = read('.github/workflows/verify.yml');
   const has = (yml: string, job: string, name: string) => assert.match(section(yml, job), new RegExp(`- name: ${name}\\n`), `${job}: ${name}`);
-  for (const name of [FS.callerInterface, FS.prepare, FS.refused]) has(stage, 'prepare', name);
+  for (const name of [FS.callerInterface, FS.prepare, FS.refused, FS.pinMismatch]) has(stage, 'prepare', name);
   for (const name of [FS.setupNode, FS.setupPython, FS.agentSetup, FS.headCheck, FS.agent, CREDENTIAL_STEP, LIMIT_STEP]) has(stage, 'agent', name);
   for (const name of [FS.publish, FS.contract, STOPPED_STEP]) has(stage, 'publish', name);
   for (const name of [FS.callerInterface, FS.prepare, FS.refused]) has(verify, 'prepare', name);
@@ -533,6 +533,12 @@ test('a prepare that refused fails a named step, after which no later job runs',
     assert.match(step, /if: \$\{\{ steps\.prep\.outputs\.refused == 'true' \}\}/, f);
     assert.match(step, /exit 1/, f);
   }
+  // A pin mismatch is a configuration error, not a pause: its own step, so the router can block it as environment.
+  const pin = section(read('.github/workflows/stage.yml'), 'prepare');
+  const pinStep = pin.slice(pin.indexOf(`- name: ${FS.pinMismatch}\n`));
+  assert.match(pinStep, /if: \$\{\{ steps\.prep\.outputs\.pin-mismatch == 'true' \}\}/);
+  assert.match(pinStep, /exit 1/);
+  assert.match(read('actions/prepare/action.yml'), /pin-mismatch:\s*\{ value: '\$\{\{ steps\.prep\.outputs\.pin-mismatch \}\}' \}/);
   const prepare = read('actions/prepare/action.yml');
   assert.match(prepare, /refused:\s*\{ value: '\$\{\{ steps\.prep\.outputs\.refused \}\}' \}/);
   // Agent and publish run only after a prepare that succeeded.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { RETRY_AFTER_MS, RUNNER_FOR, type Stage } from '../router/config.ts';
+import { MAX_RUNS, MAX_WAITS, RETRY_AFTER_MS, RUNNER_FOR, type Stage } from '../router/config.ts';
 import {
   type Action,
   type Ctx,
@@ -1371,6 +1371,64 @@ test('a refused credential, a usage limit and a stopped publish route as they al
     assert.equal(saves(later)[0]?.attempts, 1);
     assert.equal(saves(later)[0]?.failure, undefined, 'a new attempt starts without the old failure');
   }
+});
+
+// One wait of a running stage, then the sweep that starts it again `RETRY_AFTER_MS` later: the state as that sweep leaves it.
+function waitOnce(state: FactoryState, code: FailureCode, n: number): { saved: FactoryState | undefined; actions: Action[] } {
+  const id: RunIdentity = { ...ID, attempt: state.attempt ?? A, runId: n };
+  const w = state.stage === 'ci' ? 'verify' : 'build';
+  const r = run(w, 'stopped', { attempt: state.attempt ?? A, url: `https://example.test/runs/wait-${n}`, identity: id, failure: failureOf(w, { code, failedStep: '' }, id) });
+  const actions = finished(snap(state, { pr: pr() }), r);
+  return { saved: saves(actions)[0], actions };
+}
+
+test('a wait is counted and bounded: after MAX_WAITS the issue blocks with a reason instead of waiting for ever', () => {
+  for (const code of ['usage-limit', 'publish-stopped', 'prepare-refused'] as const) {
+    let state: FactoryState = st('building', { pr: 51, headSha: 'sha-0' });
+    let now = NOW;
+    for (let i = 1; i <= MAX_WAITS; i++) {
+      const { saved } = waitOnce(state, code, i);
+      assert.equal(saved?.stage, 'building', `${code} wait ${i}`);
+      assert.equal(saved?.waits, i, `${code}: counted`);
+      assert.equal(saved?.attempts, 0, 'no attempt spent');
+      assert.ok((saved?.runs.length ?? 0) <= MAX_RUNS, `${code}: the run list stays bounded (${saved?.runs.length})`);
+      now = new Date(now.getTime() + RETRY_AFTER_MS);
+      const retry = sweep([snap(saved ?? null, { pr: pr() })], { ...ctx, now });
+      state = saves(retry)[0] ?? state;
+      assert.equal(state.waits, i, `${code}: the count survives the new attempt`);
+      assert.deepEqual(dispatches(retry), ['build']);
+    }
+    // The next one is one wait too many.
+    const over = waitOnce(state, code, MAX_WAITS + 1);
+    assert.deepEqual(stages(over.actions), ['blocked'], code);
+    assert.equal(saves(over.actions)[0]?.blockedFor, 'waits');
+    assert.equal(saves(over.actions)[0]?.attempts, 0);
+    assert.match(comments(over.actions)[0] ?? '', new RegExp(`${MAX_WAITS} times`));
+    assert.match(comments(over.actions)[0] ?? '', /https:\/\/example\.test\/runs\/wait-/);
+    assert.match(comments(over.actions)[0] ?? '', /\/retry/);
+    // /retry starts the stage again with a fresh count.
+    const again = cmd(snap(saves(over.actions)[0] ?? null, { pr: pr() }), 'retry');
+    assert.deepEqual(stages(again), ['building']);
+    assert.equal(saves(again)[0]?.waits, undefined);
+  }
+});
+
+test('a stage that passes after waiting starts the next one with no waits, and the state is version 1 again', () => {
+  const waiting = waitOnce(st('building', { pr: 51 }), 'usage-limit', 1).saved;
+  const next = st('building', { ...waiting, attempt: A });
+  const passed = saves(finished(snap(next, { pr: pr() }), run('build', 'success', { identity: ID, url: 'https://example.test/runs/ok' })))[0];
+  assert.equal(passed?.waits, undefined);
+  assert.match(renderState(passed ?? next), /"v":1,/);
+});
+
+test('a refused prepare caused by a caller pin mismatch is a configuration error: it blocks as environment and says how to fix it', () => {
+  const a = finished(snap(st('building', { attempts: 1 }), { pr: pr() }), failedRun('build', 'pin-mismatch', 'Prepare refused to start'));
+  assert.deepEqual(stages(a), ['blocked']);
+  assert.equal(saves(a)[0]?.blockedFor, 'environment');
+  assert.equal(saves(a)[0]?.waits, undefined, 'nothing to wait for');
+  assert.match(comments(a)[0] ?? '', /pin the same factory commit/);
+  assert.match(comments(a)[0] ?? '', /upgrade/);
+  assert.match(comments(a)[0] ?? '', /https:\/\/example\.test\/runs\//);
 });
 
 test('a run stopped by pause --cancel-active, a refused prepare and a stopped publish never reach the fixer or the attempt count', () => {

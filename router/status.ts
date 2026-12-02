@@ -115,6 +115,8 @@ function blockedWords(s: FactoryState): Words {
         `${RECOVERY_TEXT['inspect-run']} Each cancelled issue needs its own \`/retry\`.`,
         queue,
       );
+    case 'waits':
+      return words('Waited too long', about ?? 'The stage waited many times in a row (a usage limit, a stop or a refusal) without a run getting through.', retry(`${RECOVERY_TEXT['inspect-run']} If the cause was a usage limit, renew or wait for the subscription.`), queue);
     case 'unclassified':
       return words('Stopped by an unexplained failure', about ?? 'A run failed and nothing the factory checks explains why.', retry(action(f?.recoveryAction, 'inspect-run')), queue);
     default:

@@ -8,6 +8,8 @@ import {
   attemptId,
   branchFor,
   DISPATCH_RETRY_AFTER_MS,
+  MAX_RUNS,
+  MAX_WAITS,
   RETRY_AFTER_MS,
   RUNNER_FOR,
   type RunWorkflow,
@@ -110,7 +112,8 @@ function enter(issue: number, prev: FactoryState, stage: Stage, ctx: Ctx, patch:
   const workflow = RUNNER_FOR[stage];
   const attempt = workflow ? attemptId(ctx.now) : undefined;
   // The failure belongs to the stage it stopped; only a block that keeps it says so in its patch.
-  const { failure: _stopped, ...kept } = prev;
+  // Entering a stage starts its count of waits again, unless the sweep's retry of a waiting stage carries it over.
+  const { failure: _stopped, waits: _waited, ...kept } = prev;
   const state: FactoryState = { ...kept, attempts: 0, failedAt: undefined, resume: undefined, ...patch, stage, since: ctx.now.toISOString(), attempt };
   const actions: Action[] = [{ kind: 'save', issue, state }];
   // A fresh plan must not inherit the last plan's triage outcome.
@@ -310,7 +313,7 @@ function runFinished(issue: number, st: FactoryState, snap: IssueSnapshot, run: 
   const { latestResult: _passed, ...cleared } = rest;
   const seen: FactoryState = {
     ...(outcome === 'passed' ? cleared : rest),
-    runs: [...st.runs, run.url],
+    runs: [...st.runs, run.url].slice(-MAX_RUNS),
     ...(run.identity && outcome !== 'passed' ? { latestResult: resultOf(run, outcome, ctx) } : {}),
     ...(run.failure && outcome !== 'passed' ? { failure: run.failure } : {}),
   };
@@ -344,8 +347,13 @@ function unsuccessful(issue: number, seen: FactoryState, run: RunSnapshot, outco
   switch (outcome) {
     case 'authentication':
       return block(issue, seen, CREDENTIAL_REFUSED, 'credential', ctx);
-    case 'wait':
-      return [{ kind: 'save', issue, state: { ...seen, failedAt: ctx.now.toISOString() } }];
+    case 'wait': {
+      // A wait spends no attempt, so it needs a limit of its own: a subscription that stays exhausted, or a refusal that
+      // never lifts, would otherwise be retried every RETRY_AFTER_MS for ever.
+      const waits = (seen.waits ?? 0) + 1;
+      if (waits > MAX_WAITS) return block(issue, seen, why(`the ${expected} stage has waited ${MAX_WAITS} times in a row without a run getting through (${f?.summary ?? 'a usage limit, a stop or a refusal'}).`), 'waits', ctx);
+      return [{ kind: 'save', issue, state: { ...seen, waits, failedAt: ctx.now.toISOString() } }];
+    }
     case 'cancelled':
       return block(issue, seen, why(`the ${expected} run was cancelled before it finished, so nothing it did counts.`), 'cancelled', ctx);
     case 'environment':
@@ -659,12 +667,12 @@ function sweepOne(snap: IssueSnapshot, ctx: Ctx): Action[] {
     if (st.stage === 'fixing') {
       // headSha stays the head the fixer was first dispatched on: if the failed run pushed, the retry has "pushed".
       const gate = diffGate(snap.number, st, snap, 'fix', ctx);
-      return gate ?? enter(snap.number, st, 'fixing', ctx, { attempts: st.attempts, gatedSha: snap.pr?.headSha });
+      return gate ?? enter(snap.number, st, 'fixing', ctx, { attempts: st.attempts, waits: st.waits, gatedSha: snap.pr?.headSha });
     }
     const to = st.stage === 'ci' ? 'verify' : st.stage === 'in-review' ? 'review' : null;
     // The failed-attempt count belongs to the stage that failed: if the head moved, the retry is a different stage.
-    const retried = to ? onward(snap.number, st, snap, to, ctx, { attempts: st.attempts }) : enter(snap.number, st, st.stage, ctx, { attempts: st.attempts });
-    return retried.map((a) => (a.kind === 'save' && a.state.stage !== st.stage ? { ...a, state: { ...a.state, attempts: 0 } } : a));
+    const retried = to ? onward(snap.number, st, snap, to, ctx, { attempts: st.attempts, waits: st.waits }) : enter(snap.number, st, st.stage, ctx, { attempts: st.attempts, waits: st.waits });
+    return retried.map((a) => (a.kind === 'save' && a.state.stage !== st.stage ? { ...a, state: { ...a.state, attempts: 0, waits: undefined } } : a));
   }
   if (snap.lastRun) {
     const acted = runFinished(snap.number, st, snap, snap.lastRun, ctx);

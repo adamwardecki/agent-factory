@@ -275,6 +275,16 @@ test('failure and latest result round-trip in a fixed order, so the router can c
   assert.equal(renderState(parseState(renderState(shuffled as unknown as FactoryState)) ?? STATE), renderState(once));
 });
 
+test('the wait count is version 2, round-trips, and a malformed one is dropped', () => {
+  const waiting: FactoryState = { ...STATE, waits: 3 };
+  assert.match(renderState(waiting), /"v":2,/);
+  assert.equal(parseState(renderState(waiting))?.waits, 3);
+  assert.equal(parseState(marker({ v: 2, waits: -1 }))?.waits, undefined);
+  assert.equal(parseState(marker({ v: 2, waits: 1.5 }))?.waits, undefined);
+  assert.equal(parseState(marker({ v: 2, blockedFor: 'waits' }))?.blockedFor, 'waits');
+  assert.match(renderState({ ...STATE, stage: 'blocked', blockedFrom: 'ci', blockedFor: 'waits' }), /"v":2,/);
+});
+
 test('a malformed failure or latest result is dropped, and the state still reads', () => {
   const bad = parseState(marker({ v: 2, failure: { ...FAILURE, recoveryAction: 'rm -rf /' }, latestResult: { ...RESULT, url: 'ftp://x' } }));
   assert.ok(bad);

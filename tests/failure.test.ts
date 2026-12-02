@@ -48,6 +48,7 @@ test('every spec category has a failure that lands in it, with a code, the faile
     ['caller interface', 'build', stage([step(S.callerInterface, 'failure')], true, true), 'environment', 'caller-interface', S.callerInterface],
     ['runtime setup', 'build', stage(true, [step(S.setupNode, 'failure')], true), 'environment', 'runtime-setup', S.setupNode],
     ['agent setup', 'build', stage(true, [step(S.setupPython, 'success'), step(S.agentSetup, 'failure')], true), 'environment', 'agent-setup', S.agentSetup],
+    ['pin mismatch', 'build', stage([step(S.prepare, 'success'), step(S.pinMismatch, 'failure')], 'skipped', 'skipped'), 'environment', 'pin-mismatch', S.pinMismatch],
     ['sandbox', 'verify', verifyJobs(true, [step(S.sandbox, 'failure')]), 'environment', 'sandbox-install', S.sandbox],
     ['install', 'verify', verifyJobs(true, [step(S.sandbox, 'success'), step(S.install, 'failure')]), 'environment', 'install', S.install],
     ['typecheck', 'verify', verifyJobs(true, [step(S.install, 'success'), step(S.typecheck, 'failure')]), 'tests', 'typecheck-failed', S.typecheck],
@@ -185,13 +186,17 @@ const outputFile = () => {
   return { file: join(dir, 'output'), read: () => (existsSync(join(dir, 'output')) ? readFileSync(join(dir, 'output'), 'utf8') : ''), done: () => rmSync(dir, { recursive: true }) };
 };
 
-test('prepare refuses to start for a pause, a moved pin or an attempt that is no longer current, and fails for anything else', () => {
+test('prepare refuses to start for a pause or an attempt that is no longer current, names a pin mismatch separately, and fails for anything else', () => {
   const o = outputFile();
   try {
-    for (const err of [new ControlBlocked('paused', 'paused'), new ControlBlocked('pin-mismatch', 'pins'), new ControlBlocked('stale-attempt', 'stale'), new PrepareRefused('Issue #7: this run may not act')]) {
+    for (const err of [new ControlBlocked('paused', 'paused'), new ControlBlocked('stale-attempt', 'stale'), new PrepareRefused('Issue #7: this run may not act')]) {
       assert.equal(refuse(err, o.file), true, String(err));
-      assert.equal(o.read().split('\n').filter((l) => l === 'refused=true').length >= 1, true);
+      assert.equal(o.read().trim(), 'refused=true');
+      rmSync(o.file);
     }
+    // A pin mismatch is not a pause that will lift: the callers have to be fixed, so it has its own output and step.
+    assert.equal(refuse(new ControlBlocked('pin-mismatch', 'pins'), o.file), true);
+    assert.equal(o.read().trim(), 'pin-mismatch=true');
     rmSync(o.file);
     // A guard that could not tell, and every other error, is a failed prepare: no output, so the job fails where it stands.
     for (const err of [new ControlBlocked('control-unreadable', 'x'), new ControlBlocked('state-unreadable', 'x'), new ControlBlocked('pin-unreadable', 'x'), new ControlBlocked('stop-requested', 'x'), new Error('boom'), 'text']) {

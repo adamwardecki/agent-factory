@@ -17,7 +17,7 @@ export type FailureStatus = (typeof FAILURE_STATUSES)[number];
 export const FAILURE_CATEGORIES = ['authentication', 'environment', 'tests', 'output-contract', 'infrastructure', 'unknown'] as const;
 export type FailureCategory = (typeof FAILURE_CATEGORIES)[number];
 // What a person is told to do, as an identifier the factory renders into its own words. Never a command from an agent.
-export const RECOVERY_ACTIONS = ['renew-credential', 'fix-environment', 'upgrade-callers', 'await-fixer', 'retry-stage', 'wait-and-retry', 'resume-factory', 'inspect-run'] as const;
+export const RECOVERY_ACTIONS = ['renew-credential', 'fix-environment', 'upgrade-callers', 'reconcile-callers', 'await-fixer', 'retry-stage', 'wait-and-retry', 'resume-factory', 'inspect-run'] as const;
 export type RecoveryAction = (typeof RECOVERY_ACTIONS)[number];
 
 export type RunIdentity = { attempt: string; runId: number; runAttempt: number; sourceSha: string };
@@ -52,6 +52,7 @@ const CODES = {
   'usage-limit': fail('infrastructure', true, 'wait-and-retry', "The Claude subscription's usage limit was reached; the stage runs again later without spending an attempt."),
   'runner-setup': fail('infrastructure', true, 'retry-stage', 'The runner failed to set the job up.'),
   'head-moved': fail('infrastructure', true, 'retry-stage', 'The PR head moved after the router checked it; the stage runs again on the new head.'),
+  'pin-mismatch': fail('environment', false, 'reconcile-callers', 'An installed caller workflow pins a different factory commit than the release that is running.'),
   'caller-interface': fail('environment', false, 'upgrade-callers', 'The installed caller workflows speak a different interface than this release.'),
   'runtime-setup': fail('environment', false, 'fix-environment', 'Setting up the language runtime failed.'),
   'agent-setup': fail('environment', false, 'fix-environment', 'Installing dependencies or setting up the agent failed before the agent started.'),
@@ -94,7 +95,7 @@ function fromStep(j: Job | undefined, rules: Readonly<Record<string, FailureCode
 }
 
 const RUNNER: Readonly<Record<string, FailureCode>> = { 'Set up job': 'runner-setup' };
-const PREPARE_RULES = { ...RUNNER, [S.callerInterface]: 'caller-interface', [S.refused]: 'prepare-refused' } as const;
+const PREPARE_RULES = { ...RUNNER, [S.callerInterface]: 'caller-interface', [S.refused]: 'prepare-refused', [S.pinMismatch]: 'pin-mismatch' } as const;
 const AGENT_RULES = { ...RUNNER, [S.setupNode]: 'runtime-setup', [S.setupPython]: 'runtime-setup', [S.agentSetup]: 'agent-setup', [S.headCheck]: 'head-moved', [S.agent]: 'agent-failed' } as const;
 const VERIFY_RULES = {
   ...RUNNER,
@@ -183,6 +184,7 @@ export function routeOf(f: StageFailure): Route {
 export const RECOVERY_TEXT: Readonly<Record<RecoveryAction, string>> = {
   'renew-credential': 'Renew the Claude credential: run `claude setup-token`, then `gh secret set CLAUDE_CODE_OAUTH_TOKEN` for this repo.',
   'fix-environment': "Correct the repository's setup (the install command and runtimes in `.github/factory.json`, or what they install). No code fix was attempted and no fix round was spent.",
+  'reconcile-callers': 'Make every installed caller workflow pin the same factory commit (`upgrade` re-renders them together), then the stage can run.',
   'upgrade-callers': 'Re-render the caller workflows for the release this repo pins (`upgrade`).',
   'await-fixer': 'The fixer runs next.',
   'retry-stage': 'The factory runs the stage again.',

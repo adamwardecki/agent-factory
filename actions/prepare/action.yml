@@ -32,6 +32,8 @@ outputs:
   # 'true' when prepare refused to start (a pause, a moved pin, an attempt that is no longer current). The workflow then fails
   # a named step, so the router reads the run as stopped, not as a failed attempt, and no later job runs.
   refused: { value: '${{ steps.prep.outputs.refused }}' }
+  # 'true' when an installed caller pins another factory commit than the one running; the workflow fails a named step.
+  pin-mismatch: { value: '${{ steps.prep.outputs.pin-mismatch }}' }
 runs:
   using: composite
   steps:
@@ -61,7 +63,7 @@ runs:
           [[ "$run_id" =~ ^[0-9]+$ ]] || { echo "::error::bad ci-run-id"; exit 1; }
           { echo '~~~~~~'; gh run view "$run_id" -R "$GITHUB_REPOSITORY" --log-failed | tail -n 300; echo '~~~~~~'; } >> factory-in/context.md
         fi
-    - if: steps.prep.outputs.refused != 'true'
+    - if: steps.prep.outputs.refused != 'true' && steps.prep.outputs.pin-mismatch != 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: factory-in

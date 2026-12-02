@@ -59,6 +59,9 @@ export const FAILURE_STEPS = {
   prepare: 'Prepare the attempt',
   // Fails only when prepare refused to start (a pause, a moved pin, an attempt that is no longer current): no attempt is spent.
   refused: 'Prepare refused to start',
+  // Fails only when an installed caller pins another factory commit than the one running: a configuration error that a
+  // resume does not cure, so it blocks as environment instead of waiting.
+  pinMismatch: 'Installed callers do not match this release',
   setupNode: 'Set up Node',
   setupPython: 'Set up Python',
   agentSetup: 'Set up the agent environment',
@@ -91,6 +94,11 @@ export const RETRY_AFTER_MS = 60 * 60 * 1000;
 // A stage whose run has not shown up this long after it was entered is dispatched again.
 export const DISPATCH_RETRY_AFTER_MS = 10 * 60 * 1000;
 export const STUCK_AFTER_MS = 90 * 60 * 1000;
+// A stage that has waited this many times in a row (a usage limit, a stopped publish, a refused prepare: each spends no
+// attempt) blocks with a reason instead of waiting for ever. At RETRY_AFTER_MS apiece that is a day.
+export const MAX_WAITS = 24;
+// The run links a state keeps: a run is read only for the current attempt, so older links are only for people.
+export const MAX_RUNS = 20;
 
 // The version of the caller workflows' interface: the inputs and secrets they pass. The reusable workflows refuse
 // any other, and `upgrade` reads it from a release to tell whether the callers can move there in one step.

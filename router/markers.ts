@@ -13,8 +13,9 @@ export type FixReason = (typeof FIX_REASONS)[number];
 // is a verify, review or fix round with no PR whose diff the gate could check; 'key-rotated' is state signed with a
 // signing key that was replaced, which only a fresh agent:queued label restarts. 'environment' is a setup or install
 // failure, 'cancelled' a run somebody or something cancelled, 'unclassified' a failure no step of the factory explains;
-// each of those three needs a person, and none spent an attempt or a fix round. They are state version 2.
-export const BLOCK_REASONS = ['rounds', 'rebases', 'attempts', 'stuck', 'stop', 'human', 'no-pr', 'key-rotated', 'credential', 'environment', 'cancelled', 'unclassified'] as const;
+// 'waits' a stage that waited MAX_WAITS times (usage limit, stopped publish, refused prepare) in a row; each of those
+// needs a person, and none spent an attempt or a fix round. They are state version 2.
+export const BLOCK_REASONS = ['rounds', 'rebases', 'attempts', 'stuck', 'stop', 'human', 'no-pr', 'key-rotated', 'credential', 'environment', 'cancelled', 'unclassified', 'waits'] as const;
 export type BlockReason = (typeof BLOCK_REASONS)[number];
 const BRIDGE_BLOCK_REASONS: readonly BlockReason[] = ['rounds', 'rebases', 'attempts', 'stuck', 'stop', 'human', 'no-pr', 'key-rotated', 'credential'];
 
@@ -49,6 +50,7 @@ export type FactoryState = {
   attempt?: string; // id of the current entry into a stage that runs a workflow; only this attempt may publish
   verifiedSha?: string; // PR head the verify stage last passed on; review and ready need the head to be this one
   resume?: RunWorkflow; // for a waiting issue: the workflow it was about to run when no slot was free
+  waits?: number; // waits in a row since the stage was entered (decide.ts MAX_WAITS); version 2
   failure?: StageFailure; // why the latest run of the current stage failed or was cancelled; gone when the stage is left
   latestResult?: LatestResult; // the latest run that did not pass, until a run passes (version 2)
   runs: string[];
@@ -73,7 +75,7 @@ function json(re: RegExp, body: string): unknown {
 // The version a state is written with: 2 only when it holds something the bridge release (version 1) cannot read, so
 // a repository can move back to the bridge, and the bridge's guards read every state that has no failure to show.
 export function versionFor(s: FactoryState): number {
-  return s.failure !== undefined || s.latestResult !== undefined || (s.blockedFor !== undefined && !BRIDGE_BLOCK_REASONS.includes(s.blockedFor)) ? 2 : 1;
+  return s.failure !== undefined || s.latestResult !== undefined || s.waits !== undefined || (s.blockedFor !== undefined && !BRIDGE_BLOCK_REASONS.includes(s.blockedFor)) ? 2 : 1;
 }
 
 // The comment is the machine state (the marker, which is what the router reads back and what the signature covers) and
@@ -137,6 +139,7 @@ export function parseState(body: string): FactoryState | null {
   if (attempt(v.attempt)) s.attempt = v.attempt;
   if (sha(v.verifiedSha)) s.verifiedSha = v.verifiedSha;
   if (oneOf(RUN_WORKFLOWS, v.resume)) s.resume = v.resume;
+  if (count(v.waits) && v.waits > 0) s.waits = v.waits;
   const failure = parseFailure(v.failure);
   if (failure) s.failure = failure;
   const latestResult = parseLatestResult(v.latestResult);
