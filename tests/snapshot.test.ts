@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createAuthority, parseRoles } from '../router/authority.ts';
+import { STATE_VERSION } from '../router/config.ts';
 import type { Comment, Edit } from '../router/github.ts';
 import { renderState, withAttempt } from '../router/markers.ts';
 import { sign } from '../router/sign.ts';
@@ -34,9 +35,14 @@ test('state signed with a replaced key is reported as that, not as missing', () 
   assert.deepEqual(stateFrom([old], 7, KEY), { found: null, retiredKey: true, newer: false });
 });
 
-test('state written by a newer release is reported as that', () => {
-  const newer = c(1, BOT, sign(KEY, 7, 'state', renderState(state).replace('"v":1', '"v":2')));
+test('state written by a newer release is reported as that, and one this release writes is read', () => {
+  const newer = c(1, BOT, sign(KEY, 7, 'state', renderState(state).replace('"v":1', `"v":${STATE_VERSION + 1}`)));
   assert.deepEqual(stateFrom([newer], 7, KEY), { found: null, retiredKey: false, newer: true });
+  // A version nobody can read is as unreadable as a newer one, and hides the older state it replaced.
+  const odd = c(2, BOT, sign(KEY, 7, 'state', renderState(state).replace('"v":1', '"v":"2"')));
+  assert.deepEqual(stateFrom([c(1, BOT, sign(KEY, 7, 'state', renderState(state))), odd], 7, KEY), { found: null, retiredKey: false, newer: true });
+  const two = c(3, BOT, sign(KEY, 7, 'state', renderState(state).replace('"v":1', '"v":2')));
+  assert.equal(stateFrom([two], 7, KEY).found?.id, 3);
 });
 
 test('a brief counts only when signed, and carries its attempt', () => {

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { STATE_VERSION } from '../router/config.ts';
+import type { LatestResult, StageFailure } from '../router/failure.ts';
 import {
   attemptOf,
   BRIEF_MARKER,
@@ -215,11 +217,69 @@ test('the state comment carries its version; a newer one is not parsed', () => {
   const body = renderState({ stage: 'queued', since: '2026-11-09T11:00:00.000Z', round: 0, attempts: 0, runs: [] });
   assert.match(body, /^<!-- factory:state \{"v":1,/);
   assert.equal(stateVersion(body), 1);
-  const newer = body.replace('"v":1', '"v":2');
-  assert.equal(stateVersion(newer), 2);
+  assert.notEqual(parseState(body.replace('"v":1', '"v":2')), null, 'this release reads version 2');
+  const newer = body.replace('"v":1', `"v":${STATE_VERSION + 1}`);
+  assert.equal(stateVersion(newer), STATE_VERSION + 1);
   assert.equal(parseState(newer), null);
   assert.equal(stateVersion(body.replace('"v":1,', '')), 1, 'a state without a version is version 1');
   assert.equal(stateVersion('hello'), null);
+});
+
+test('a version that is not a whole number above zero is unknown, never read as version 1', () => {
+  const body = renderState({ stage: 'queued', since: '2026-11-09T11:00:00.000Z', round: 0, attempts: 0, runs: [] });
+  for (const v of ['"3"', '2.5', '0', '-1', 'null', 'true', '1e9']) {
+    const bad = body.replace('"v":1', `"v":${v}`);
+    assert.equal(parseState(bad), null, v);
+    assert.ok(stateVersion(bad) !== null && (stateVersion(bad) ?? 0) > STATE_VERSION, `${v} reads as newer than anything this release knows`);
+  }
+});
+
+const FAILURE: StageFailure = {
+  version: 1,
+  stage: 'verify',
+  attempt: 'mhs1abc',
+  runId: 9,
+  runAttempt: 1,
+  sourceSha: 'a'.repeat(40),
+  status: 'failed',
+  category: 'tests',
+  code: 'tests-failed',
+  failedStep: 'Test',
+  retryable: false,
+  summary: 'The configured tests failed on the PR head.',
+  recoveryAction: 'await-fixer',
+};
+const RESULT: LatestResult = { stage: 'verify', status: 'failed', at: '2026-11-09T11:30:00.000Z', url: 'https://github.com/o/r/actions/runs/9', code: 'tests-failed' };
+
+test('only a state that needs the new fields is written as version 2, so the bridge release can still read the rest', () => {
+  assert.match(renderState(STATE), /"v":1,/);
+  assert.match(renderState({ ...STATE, stage: 'blocked', blockedFrom: 'ci', blockedFor: 'stop' }), /"v":1,/, 'a block reason the bridge knows');
+  for (const extra of [{ failure: FAILURE }, { latestResult: RESULT }, { stage: 'blocked' as const, blockedFrom: 'ci' as const, blockedFor: 'environment' as const }, { blockedFor: 'cancelled' as const }, { blockedFor: 'unclassified' as const }]) {
+    const body = renderState({ ...STATE, ...extra });
+    assert.match(body, /^<!-- factory:state \{"v":2,/, JSON.stringify(extra));
+    assert.equal(stateVersion(body), 2);
+  }
+});
+
+test('failure and latest result round-trip in a fixed order, so the router can compare what it wrote with what it reads', () => {
+  const s: FactoryState = { ...STATE, stage: 'blocked', blockedFrom: 'ci', blockedFor: 'environment', failure: FAILURE, latestResult: RESULT };
+  assert.deepEqual(parseState(renderState(s)), s);
+  // What parseState hands back renders to the same bytes again, which is what the router compares (mutations.ts canonical).
+  const once = parseState(renderState(s)) ?? STATE;
+  assert.equal(renderState(parseState(renderState(once)) ?? STATE), renderState(once));
+  // Failure keys written in another order, with an extra field, come back in the canonical one.
+  const shuffled = { ...s, failure: Object.fromEntries(Object.entries({ ...FAILURE, extra: 1 }).reverse()) };
+  assert.equal(renderState(parseState(renderState(shuffled as unknown as FactoryState)) ?? STATE), renderState(once));
+});
+
+test('a malformed failure or latest result is dropped, and the state still reads', () => {
+  const bad = parseState(marker({ v: 2, failure: { ...FAILURE, recoveryAction: 'rm -rf /' }, latestResult: { ...RESULT, url: 'ftp://x' } }));
+  assert.ok(bad);
+  assert.equal(bad.failure, undefined);
+  assert.equal(bad.latestResult, undefined);
+  assert.equal(parseState(marker({ v: 2, failure: 'oops' }))?.failure, undefined);
+  assert.equal(parseState(marker({ blockedFor: 'weather' }))?.blockedFor, undefined);
+  assert.equal(parseState(marker({ v: 2, blockedFor: 'environment' }))?.blockedFor, 'environment');
 });
 
 test('malformed attempt, verified head and resume fields are dropped', () => {

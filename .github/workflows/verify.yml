@@ -35,7 +35,8 @@ jobs:
         run: '[[ "$INTERFACE" == "1" ]] || { echo "::error::This agent-factory release speaks caller interface 1, not $INTERFACE. Re-render the caller workflows for the release you pin."; exit 1; }'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', path: .factory-src, persist-credentials: false }
-      - id: prep
+      - name: Prepare the attempt
+        id: prep
         uses: ./.factory-src/actions/prepare
         with:
           stage: verify
@@ -43,6 +44,13 @@ jobs:
           attempt: ${{ inputs.attempt }}
           signing-key: ${{ secrets.FACTORY_SIGNING_KEY }}
           auth-mode: oauth_token
+      # Prepare refused to start (this attempt is no longer the issue's current one): the job fails here, so verify never
+      # runs and the router reads the run as stopped (router/failure.ts). The name is a contract (FAILURE_STEPS.refused).
+      - name: Prepare refused to start
+        if: ${{ steps.prep.outputs.refused == 'true' }}
+        run: |
+          echo "::notice::The run refused to start (stopped or superseded); no attempt is spent."
+          exit 1
 
   verify:
     needs: prepare
@@ -57,11 +65,13 @@ jobs:
       - run: mv .factory-src "$RUNNER_TEMP/factory-src"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: '${{ needs.prepare.outputs.gated-sha }}', persist-credentials: false }
-      - if: needs.prepare.outputs.node != ''
+      - name: Set up Node
+        if: needs.prepare.outputs.node != ''
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ needs.prepare.outputs.node }}
-      - if: needs.prepare.outputs.python != ''
+      - name: Set up Python
+        if: needs.prepare.outputs.python != ''
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ needs.prepare.outputs.python }}

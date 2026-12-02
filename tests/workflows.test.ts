@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { CALLER_INTERFACE, CREDENTIAL_STEP, LIMIT_STEP, STOPPED_STEP } from '../router/config.ts';
+import { CALLER_INTERFACE, CREDENTIAL_STEP, FAILURE_STEPS as FS, LIMIT_STEP, STOPPED_STEP } from '../router/config.ts';
 import { parseRepoConfig } from '../router/repo-config.ts';
 import { allowedTools } from '../router/tools.ts';
 import { CALLERS, CONTROL_CALLER, callerVars, render } from '../scripts/render-callers.ts';
@@ -362,7 +362,7 @@ test('no plain YAML value in a workflow holds ": " (sandbox trial: GitHub refuse
 
 test('the agent job says when Claude refused the credential, in a step the router reads from the jobs API', () => {
   const stage = read('.github/workflows/stage.yml');
-  assert.match(stage, /- id: claude\n\s+uses: anthropics\/claude-code-action@/);
+  assert.match(stage, /- name: Run the agent\n\s+id: claude\n\s+uses: anthropics\/claude-code-action@/);
   const at = stage.indexOf(`- name: ${CREDENTIAL_STEP}\n`);
   assert.ok(at > stage.indexOf('uses: anthropics/claude-code-action@'), 'after the Claude step');
   const step = stage.slice(at, stage.indexOf('\n      - ', at + 1));
@@ -390,7 +390,7 @@ test('the reusable workflows and the templates speak the interface the CLI reads
 test('the publish job fails a named step when the publish stopped, which the router reads from the jobs API', () => {
   const stage = read('.github/workflows/stage.yml');
   const publish = section(stage, 'publish');
-  assert.match(publish, /- id: publish\n\s+uses: \.\/\.factory-src\/actions\/publish/);
+  assert.match(publish, /- name: Publish the stage output\n\s+id: publish\n\s+uses: \.\/\.factory-src\/actions\/publish/);
   const at = publish.indexOf(`- name: ${STOPPED_STEP}\n`);
   assert.ok(at > publish.indexOf('uses: ./.factory-src/actions/publish'), 'after the publish action');
   const step = publish.slice(at);
@@ -508,4 +508,48 @@ test('a successful control request uploads its report as an artifact, and nothin
 test('CI lints every workflow with actionlint, including control', () => {
   const args = read('.github/workflows/ci.yml').split('\n').find((l) => l.includes('args: -color')) ?? '';
   for (const f of WORKFLOWS) assert.ok(args.includes(f), `${f} is in the actionlint invocation`);
+});
+
+test('every step the router classifies a failed run by exists, under that name, in the job it reads', () => {
+  // router/failure.ts reads the jobs API: a composite action is one step there, and a step it does not know is an
+  // unclassified failure. These names are the contract between the two sides; renaming one without the other turns a
+  // clear failure into a block with no explanation.
+  const stage = read('.github/workflows/stage.yml');
+  const verify = read('.github/workflows/verify.yml');
+  const has = (yml: string, job: string, name: string) => assert.match(section(yml, job), new RegExp(`- name: ${name}\\n`), `${job}: ${name}`);
+  for (const name of [FS.callerInterface, FS.prepare, FS.refused]) has(stage, 'prepare', name);
+  for (const name of [FS.setupNode, FS.setupPython, FS.agentSetup, FS.headCheck, FS.agent, CREDENTIAL_STEP, LIMIT_STEP]) has(stage, 'agent', name);
+  for (const name of [FS.publish, FS.contract, STOPPED_STEP]) has(stage, 'publish', name);
+  for (const name of [FS.callerInterface, FS.prepare, FS.refused]) has(verify, 'prepare', name);
+  for (const name of [FS.setupNode, FS.setupPython, FS.sandbox, FS.install, FS.typecheck, FS.lint, FS.test]) has(verify, 'verify', name);
+});
+
+test('a prepare that refused fails a named step, after which no later job runs', () => {
+  for (const f of ['stage', 'verify']) {
+    const prepare = section(read(`.github/workflows/${f}.yml`), 'prepare');
+    const at = prepare.indexOf(`- name: ${FS.refused}\n`);
+    assert.ok(at > prepare.indexOf('uses: ./.factory-src/actions/prepare'), `${f}: after the prepare action`);
+    const step = prepare.slice(at);
+    assert.match(step, /if: \$\{\{ steps\.prep\.outputs\.refused == 'true' \}\}/, f);
+    assert.match(step, /exit 1/, f);
+  }
+  const prepare = read('actions/prepare/action.yml');
+  assert.match(prepare, /refused:\s*\{ value: '\$\{\{ steps\.prep\.outputs\.refused \}\}' \}/);
+  // Agent and publish run only after a prepare that succeeded.
+  assert.match(section(read('.github/workflows/stage.yml'), 'agent'), /needs: prepare\n/);
+  assert.match(section(read('.github/workflows/stage.yml'), 'publish'), /needs\.prepare\.result == 'success'/);
+});
+
+test('an output that failed its contract fails a named step; the report that would race it is not sent', () => {
+  const publish = section(read('.github/workflows/stage.yml'), 'publish');
+  const at = publish.indexOf(`- name: ${FS.contract}\n`);
+  assert.ok(at > publish.indexOf('uses: ./.factory-src/actions/publish'), 'after the publish action');
+  const step = publish.slice(at, publish.indexOf('\n      - ', at + 1) === -1 ? undefined : publish.indexOf('\n      - ', at + 1));
+  assert.match(step, /if: \$\{\{ !cancelled\(\) && steps\.publish\.outputs\.contract-failed == 'true' \}\}/);
+  assert.match(step, /exit 1/);
+  const action = read('actions/publish/action.yml');
+  assert.match(action, /contract-failed:\s*\n\s+description: .*\n\s+value: \$\{\{ steps\.publish\.outputs\.contract-failed \}\}/);
+  // The report is sent from inside the action, before the named step runs, so for a contract failure the sweep reads the
+  // finished run instead (as it does for a stopped publish).
+  assert.match(action, /if: \$\{\{ always\(\) && steps\.publish\.outputs\.stopped != 'true' && steps\.publish\.outputs\.contract-failed != 'true' \}\}/);
 });

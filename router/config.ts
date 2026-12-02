@@ -51,6 +51,28 @@ export const LIMIT_STEP = 'Claude hit the usage limit';
 // attempt): the factory doing what it was told, not a failed attempt. Like the two above, the router reads it from the
 // jobs API, which a dispatched report can't fake.
 export const STOPPED_STEP = 'Publish stopped before it finished';
+// The rest of the steps the router classifies a failed run by (router/failure.ts). The names are a contract between the
+// reusable workflows and the router: the jobs API lists a composite action as one step under the name given here, and
+// a step it does not know is an unclassified failure, which blocks. tests/workflows.test.ts holds both sides to them.
+export const FAILURE_STEPS = {
+  callerInterface: 'Check the caller interface',
+  prepare: 'Prepare the attempt',
+  // Fails only when prepare refused to start (a pause, a moved pin, an attempt that is no longer current): no attempt is spent.
+  refused: 'Prepare refused to start',
+  setupNode: 'Set up Node',
+  setupPython: 'Set up Python',
+  agentSetup: 'Set up the agent environment',
+  headCheck: 'Switch to the PR head the router checked',
+  agent: 'Run the agent',
+  publish: 'Publish the stage output',
+  // Fails only when the agent's output did not meet the stage's contract; nothing was written.
+  contract: 'Output failed its contract',
+  sandbox: 'Install the sandbox',
+  install: 'Install',
+  typecheck: 'Typecheck',
+  lint: 'Lint',
+  test: 'Test',
+} as const;
 
 export const LABEL_PREFIX = 'agent:';
 export const stageLabel = (s: Stage) => `${LABEL_PREFIX}${s}`;
@@ -74,9 +96,11 @@ export const STUCK_AFTER_MS = 90 * 60 * 1000;
 // any other, and `upgrade` reads it from a release to tell whether the callers can move there in one step.
 export const CALLER_INTERFACE = 1;
 
-// The version of the state comment's hidden data. A release reads this version and the one before it, and writes this
-// one, so an upgrade never strands an issue in flight.
-export const STATE_VERSION = 1;
+// The newest version of the state comment's hidden data. A release reads this version and the one before it, so an
+// upgrade never strands an issue in flight. Version 2 adds the failure and latestResult fields and the block reasons
+// that go with them; a state that has none of those is still written as version 1, which the bridge release reads
+// (renderState). `upgrade` reads this line from a release, so keep its exact shape.
+export const STATE_VERSION = 2;
 
 // FACTORY_DRY_RUN: anything but exactly "0" is a dry run, so a typo fails safe. FACTORY_PAUSED: anything but unset,
 // empty or exactly "0" is paused, for the same reason.

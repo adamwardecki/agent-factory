@@ -113,7 +113,7 @@ async function currentRun(gh: Gh, issue: number, state: FactoryState | null, now
   if (!run || id === null) return null;
   const s = runSnapshot(run, dig(run, 'status') === 'completed' ? await runJobs(gh, id) : [], gh.repo, now);
   if (!s) return null;
-  return { workflow: s.workflow, attempt: s.attempt, conclusion: s.conclusion, url: s.url, completedAt: s.completedAt };
+  return { workflow: s.workflow, attempt: s.attempt, conclusion: s.conclusion, url: s.url, completedAt: s.completedAt, identity: s.identity, ...(s.failure ? { failure: s.failure } : {}) };
 }
 
 export async function load(gh: Gh, issue: number, trust: Trust, now: Date): Promise<Loaded> {

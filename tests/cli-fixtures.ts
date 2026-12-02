@@ -11,11 +11,28 @@ export const templates: Record<string, string> = Object.fromEntries(CALLERS.map(
 
 const configTs = (iface: number, state: number) => `export const CALLER_INTERFACE = ${iface};\nexport const STATE_VERSION = ${state};\n`;
 
-// A factory repo with a release at each SHA: its templates, and its caller interface and state versions.
-export function factoryWith(versions: Record<string, [number, number]> = { [PIN]: [1, 1], [NEXT]: [1, 1] }): FakeFactory {
+// The release.json of a release that speaks interface `i` and state `s`: the bridge's guards, reading the version before.
+const manifestFor = (i: number, s: number): Record<string, unknown> => ({
+  manifestVersion: 1,
+  version: `1.0.0-test.${s}`,
+  minimumNode: '22.18.0',
+  configVersions: [1],
+  callerInterface: i,
+  stateReadVersions: s > 1 ? [s - 1, s] : [s],
+  stateWriteVersion: s,
+  outputVersions: [1],
+  capabilities: ['fresh-control'],
+  callers: [...CALLERS],
+});
+
+// A factory repo with a release at each SHA: its templates, and its caller interface and state versions. Each release
+// carries a release.json that declares the guards (a bridge); `manifests` replaces one by SHA, or omits it with null (a
+// release from before there was one).
+export function factoryWith(versions: Record<string, [number, number]> = { [PIN]: [1, 1], [NEXT]: [1, 1] }, manifests: Record<string, Record<string, unknown> | string | null> = {}): FakeFactory {
   const commits = new Map<string, Map<string, string>>();
   for (const [sha, [i, s]] of Object.entries(versions)) {
-    commits.set(sha, new Map([['router/config.ts', configTs(i, s)], ...CALLERS.map((n): [string, string] => [`templates/${n}`, templates[n] ?? ''])]));
+    const m = manifests[sha] === undefined ? manifestFor(i, s) : manifests[sha];
+    commits.set(sha, new Map([['router/config.ts', configTs(i, s)], ...(m === null ? [] : [['release.json', typeof m === 'string' ? m : JSON.stringify(m)] as [string, string]]), ...CALLERS.map((n): [string, string] => [`templates/${n}`, templates[n] ?? ''])]));
   }
   return { commits };
 }

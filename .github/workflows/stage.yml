@@ -45,7 +45,8 @@ jobs:
         run: '[[ "$INTERFACE" == "1" ]] || { echo "::error::This agent-factory release speaks caller interface 1, not $INTERFACE. Re-render the caller workflows for the release you pin."; exit 1; }'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', path: .factory-src, persist-credentials: false }
-      - id: prep
+      - name: Prepare the attempt
+        id: prep
         uses: ./.factory-src/actions/prepare
         with:
           stage: ${{ inputs.stage }}
@@ -57,6 +58,14 @@ jobs:
           paused: ${{ inputs.paused }}
           control-issue: ${{ inputs.control_issue }}
           factory-sha: ${{ job.workflow_sha }}
+      # Prepare refused to start (a pause, a moved pin, an attempt that is no longer current): the job fails here, so agent
+      # and publish never run and the router reads the run as stopped (router/failure.ts) and spends no attempt. The name
+      # is a contract (FAILURE_STEPS.refused).
+      - name: Prepare refused to start
+        if: ${{ steps.prep.outputs.refused == 'true' }}
+        run: |
+          echo "::notice::The run refused to start (paused, stopped or superseded); no attempt is spent."
+          exit 1
 
   agent:
     needs: prepare
@@ -72,15 +81,18 @@ jobs:
         with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', path: .factory-src, persist-credentials: false }
       # Here, not in agent-setup: both have post steps, and agent-setup's directory leaves the workspace below.
       # No caches: a cache saved here would be in the default branch's scope, which the repo's other workflows restore.
-      - if: needs.prepare.outputs.node != ''
+      - name: Set up Node
+        if: needs.prepare.outputs.node != ''
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ needs.prepare.outputs.node }}
-      - if: needs.prepare.outputs.python != ''
+      - name: Set up Python
+        if: needs.prepare.outputs.python != ''
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ needs.prepare.outputs.python }}
-      - uses: ./.factory-src/actions/agent-setup
+      - name: Set up the agent environment
+        uses: ./.factory-src/actions/agent-setup
         with:
           stage: ${{ inputs.stage }}
           install: ${{ needs.prepare.outputs.install }}
@@ -96,7 +108,8 @@ jobs:
           [[ "$GATED" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no gated head for this stage"; exit 1; }
           [[ "$(git rev-parse "origin/factory/issue-$ISSUE")" == "$GATED" ]] || { echo "::error::the PR head is not the head the router checked"; exit 1; }
           git switch -q -C "factory/issue-$ISSUE" "$GATED"
-      - id: claude
+      - name: Run the agent
+        id: claude
         uses: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed # v1.0.271
         env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '${{ needs.prepare.outputs.scrub }}' }
         with:
@@ -160,7 +173,8 @@ jobs:
       # The clone the bundle is imported into and pushed from. Nothing in it is ever run or checked out again.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { path: target, fetch-depth: 0 }
-      - id: publish
+      - name: Publish the stage output
+        id: publish
         uses: ./.factory-src/actions/publish
         with:
           stage: ${{ inputs.stage }}
@@ -183,4 +197,13 @@ jobs:
         if: ${{ !cancelled() && steps.publish.outputs.stopped == 'true' }}
         run: |
           echo "::notice::The publish stopped before it finished writing (paused, stopped or superseded); no attempt is spent."
+          exit 1
+      # The agent's output did not meet the stage's contract and nothing was published: the job fails here, which the router
+      # reads as an output-contract failure (retry the producer within its attempts, never a fix round). The action sends no
+      # report for it, as it sends none for a stopped publish; the sweep reads the finished run. The name is a contract
+      # (FAILURE_STEPS.contract).
+      - name: Output failed its contract
+        if: ${{ !cancelled() && steps.publish.outputs.contract-failed == 'true' }}
+        run: |
+          echo "::error::The agent's output did not meet the stage's contract; nothing was published. The attempt is retried within its limit."
           exit 1

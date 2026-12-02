@@ -60,3 +60,27 @@ test('upgrade adds the control caller to a legacy install, at the same pin as th
   const same = await upgrade(half.host, PIN);
   assert.equal(same.pr, 100, same.message);
 });
+
+test('upgrade to a release with a newer state version needs the pinned release to carry the guards, and says what to do', async () => {
+  const bridge = (m: Record<string, unknown> | string | null) => {
+    const f = installed();
+    f.factory.commits = factoryWith({ [PIN]: [1, 1], [NEXT]: [1, 2] }, { [PIN]: m }).commits;
+    return f;
+  };
+  // A pin from before the guards: no release.json. It would meet the new state version as an unknown one and could not
+  // tell what a stop means, so it is not upgraded straight to a release that writes it.
+  const none = bridge(null);
+  await assert.rejects(upgrade(none.host, NEXT), /fresh-control.*bridge|bridge.*fresh-control/s);
+  assert.deepEqual(none.writes, []);
+  const noCap = bridge({ manifestVersion: 1, version: '0.9.0', minimumNode: '22.18.0', configVersions: [1], callerInterface: 1, stateReadVersions: [1], stateWriteVersion: 1, outputVersions: [1], capabilities: [], callers: [...CALLER_PATHS.map((p) => p.split('/').pop() ?? '')] });
+  await assert.rejects(upgrade(noCap.host, NEXT), /fresh-control/);
+  assert.deepEqual(noCap.writes, []);
+  const broken = bridge('{ not json');
+  await assert.rejects(upgrade(broken.host, NEXT), /release manifest/);
+  assert.deepEqual(broken.writes, []);
+  // The bridge itself goes through, and so does a release that needs no new state version from any pin.
+  assert.equal((await upgrade(bridge(undefined as never).host, NEXT)).pr, 100);
+  const same = installed();
+  same.factory.commits = factoryWith({ [PIN]: [1, 1], [NEXT]: [1, 1] }, { [PIN]: null }).commits;
+  assert.equal((await upgrade(same.host, NEXT)).pr, 100);
+});

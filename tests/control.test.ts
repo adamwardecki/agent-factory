@@ -3,14 +3,16 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ROUTER_LOGIN } from '../router/config.ts';
+import { ROUTER_LOGIN, STATE_VERSION } from '../router/config.ts';
 import { ControlBlocked, type ControlDeps, checkControl, checkPins, parsePins } from '../router/control.ts';
 import { type ControlRecord, readControl, recordHash, renderControlRecord } from '../router/control-record.ts';
 import type { Gh } from '../router/github.ts';
+import { renderState } from '../router/markers.ts';
 import { guardPublication } from '../router/mutations.ts';
 import type { PublishInput } from '../router/publish.ts';
+import { sign } from '../router/sign.ts';
 import { fake, fakeRepo } from './fake-github.ts';
-import { AFTER, ATTEMPT, BEFORE, controlCaller, controls, ISSUE, KEY, NOT_PAUSED, OTHER_SHA, PAUSED, PR, person, routerCaller, SHA, stageCaller, state, world } from './guard-fixtures.ts';
+import { AFTER, ATTEMPT, BEFORE, controlCaller, controls, FAILURE, ISSUE, KEY, NOT_PAUSED, OTHER_SHA, PAUSED, PR, person, RESULT, routerCaller, SHA, stageCaller, state, world } from './guard-fixtures.ts';
 
 const input = (extra: Partial<PublishInput> = {}): PublishInput => ({
   stage: 'build',
@@ -215,6 +217,20 @@ test('a run that is no longer the current attempt is stale, and state that canno
   assert.equal(await reason(guardPublication(input(), controls(w, NOT_PAUSED, { gh: failing(w.gh, /graphql/) }).deps)), 'allowed', 'no stop comment, so the editors need no lookup');
   w.say('alice', '/stop');
   assert.equal(await reason(guardPublication(input(), controls(w, NOT_PAUSED, { gh: failing(w.gh, /graphql/) }).deps)), 'state-unreadable', 'a stop whose editors cannot be read cannot be dismissed');
+});
+
+test('a state version this release does not know is refused by every guard, and one it writes is read', async () => {
+  // The newest signed state is from a later release: the guard cannot tell what stage it means, so nothing is written,
+  // even though an older state of the right attempt sits above it. (The bridge release meets this with a version-2
+  // state from this one, through the same code.)
+  for (const newer of [`"v":${STATE_VERSION + 1}`, '"v":"2"', '"v":99']) {
+    const w = world();
+    w.say(ROUTER_LOGIN, sign(KEY, ISSUE, 'state', renderState(state('building')).replace('"v":1', newer)), AFTER);
+    assert.equal(await reason(guardPublication(input(), controls(w).deps)), 'stale-attempt', newer);
+  }
+  const failed = state('building', { failure: FAILURE, latestResult: RESULT });
+  assert.match(renderState(failed), /"v":2,/);
+  assert.equal(await reason(guardPublication(input(), controls(world(failed)).deps)), 'allowed', 'a state with a failure is read like any other');
 });
 
 test('the reasons are stable and say what stopped the write', async () => {

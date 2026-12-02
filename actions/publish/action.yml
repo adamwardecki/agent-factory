@@ -22,6 +22,11 @@ outputs:
   stopped:
     description: 'true when the publish stopped'
     value: ${{ steps.publish.outputs.stopped }}
+  # 'true' when the agent's output did not meet the stage's contract and nothing was written. The workflow then fails a named
+  # step, so the router reads an output-contract failure from the jobs API, and no report is sent for it.
+  contract-failed:
+    description: 'true when the output failed its contract'
+    value: ${{ steps.publish.outputs.contract-failed }}
 runs:
   using: composite
   steps:
@@ -55,8 +60,9 @@ runs:
         FIX_REASON: ${{ inputs.fix-reason }}
       run: node --no-warnings .factory-src/router/publish.ts
     # Always report, so the router hears about failures as well as successes without waiting for the sweep. Not for a
-    # publish that stopped: that run is read from its failed STOPPED_STEP when it ends, and the sweep picks it up.
-    - if: ${{ always() && steps.publish.outputs.stopped != 'true' }}
+    # publish that stopped (read from its failed STOPPED_STEP when the run ends) or for an output that failed its contract
+    # (read from its failed contract step): the sweep picks both up.
+    - if: ${{ always() && steps.publish.outputs.stopped != 'true' && steps.publish.outputs.contract-failed != 'true' }}
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}

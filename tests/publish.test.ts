@@ -412,5 +412,5 @@ test('a publish that stopped says so in an output instead of failing, and sends 
   assert.match(action, /value: \$\{\{ steps\.publish\.outputs\.stopped \}\}/);
   // The report that wakes the router is skipped for it: the run is read from its failed STOPPED_STEP when it ends, and an
   // early report could otherwise be counted as a failed attempt before that.
-  assert.match(action, /- if: \$\{\{ always\(\) && steps\.publish\.outputs\.stopped != 'true' \}\}/);
+  assert.match(action, /- if: \$\{\{ always\(\) && steps\.publish\.outputs\.stopped != 'true' && steps\.publish\.outputs\.contract-failed != 'true' \}\}/);
 });

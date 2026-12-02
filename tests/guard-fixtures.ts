@@ -5,6 +5,7 @@ import type { Roles } from '../router/authority.ts';
 import { ROUTER_LOGIN, STAGE_WORKFLOW_PATH } from '../router/config.ts';
 import type { ControlDeps } from '../router/control.ts';
 import type { ControlState } from '../router/control-record.ts';
+import type { LatestResult, StageFailure } from '../router/failure.ts';
 import type { Gh } from '../router/github.ts';
 import { type FactoryState, renderState } from '../router/markers.ts';
 import { sign } from '../router/sign.ts';
@@ -24,6 +25,24 @@ export const ROLES: Roles = { queue: [{ login: 'alice' }], approve: [{ login: 'a
 
 export const NOT_PAUSED: ControlState = { record: { version: 1, rev: 2, prev: null, paused: false, actor: 'alice', at: '2026-11-10T08:00:00.000Z' }, retired: false };
 export const PAUSED: ControlState = { record: { version: 1, rev: 3, prev: null, paused: true, actor: 'alice', at: '2026-11-10T08:30:00.000Z' }, retired: false };
+
+// A failure and a latest result as the router writes them into a state of version 2.
+export const FAILURE: StageFailure = {
+  version: 1,
+  stage: 'build',
+  attempt: ATTEMPT,
+  runId: 9,
+  runAttempt: 1,
+  sourceSha: 'c'.repeat(40),
+  status: 'failed',
+  category: 'environment',
+  code: 'agent-setup',
+  failedStep: 'Set up the agent environment',
+  retryable: false,
+  summary: 'Installing dependencies or setting up the agent failed before the agent started.',
+  recoveryAction: 'fix-environment',
+};
+export const RESULT: LatestResult = { stage: 'build', status: 'failed', at: '2026-11-10T09:30:00.000Z', url: 'https://github.com/o/app/actions/runs/9', code: 'agent-setup' };
 
 export const state = (stage: FactoryState['stage'], extra: Partial<FactoryState> = {}): FactoryState => ({ stage, since: SINCE, round: 0, attempts: 0, runs: [], attempt: ATTEMPT, ...extra });
 export const stateComment = (s: FactoryState, issue = ISSUE): FakeComment => ({ author: ROUTER_LOGIN, body: sign(KEY, issue, 'state', renderState(s)), at: s.since });

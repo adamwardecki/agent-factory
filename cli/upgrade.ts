@@ -8,7 +8,7 @@ import { defaultBranch, listComments, readRepoFile } from '../router/github.ts';
 import { stateVersion } from '../router/markers.ts';
 import { CALLERS, callerVars, render } from '../scripts/render-callers.ts';
 import type { Host } from './host.ts';
-import { changedFiles, commitExists, type FileChange, getVariable, issuesInFlight, parsePin, proposeFiles, releaseVersions } from './repo.ts';
+import { changedFiles, commitExists, type FileChange, getVariable, issuesInFlight, parsePin, proposeFiles, releaseManifest, releaseVersions } from './repo.ts';
 
 // The version of an issue's newest state comment; null when it has none.
 function latestStateVersion(comments: readonly { body: string }[]): number | null {
@@ -33,6 +33,15 @@ export async function upgrade(h: Host, sha: string): Promise<{ pr: number | null
   for (const [what, a, b] of [['caller interface', from.interface, to.interface], ['state version', from.state, to.state]] as const) {
     if (b < a) throw new Error(`${sha} has ${what} ${b}, older than the pinned release's ${a}; a downgrade would leave state it can't read`);
     if (b > a + 1) throw new Error(`${sha} has ${what} ${b}, more than one step from ${a}; upgrade to a release with ${what} ${a + 1} first, and let the issues in flight move on`);
+  }
+  // A release that writes a state version the pinned one cannot read is only safe to move to from the bridge: its guards read
+  // the newest signed state, take an unknown version for no state, and so refuse to write on it. A pin from before them
+  // (no manifest, or one that does not declare fresh-control) would run old publishers against the new state.
+  if (to.state > from.state) {
+    const manifest = await releaseManifest(h.factory, pin.sha);
+    if (!manifest?.capabilities.includes('fresh-control')) {
+      throw new Error(`${sha} writes state version ${to.state}, which the pinned release (${pin.sha}) ${manifest ? 'does not declare the guards for (no fresh-control capability in its release.json)' : 'predates (it has no release.json)'}. Upgrade to a bridge release (one that carries the fresh-control guards) first, let its runs settle (stop or cancel the active ones), then upgrade to ${sha}`);
+    }
   }
   // The new release reads its own state version and the one before. An issue still holding an older state, from
   // before the pinned release, would be left alone for good: wait until the pinned release has rewritten it.

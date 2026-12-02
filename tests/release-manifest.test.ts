@@ -13,11 +13,12 @@ test('release.json is a valid manifest and says what this release really speaks'
   assert.equal(m.manifestVersion, 1);
   assert.equal(m.callerInterface, CALLER_INTERFACE);
   assert.equal(m.stateWriteVersion, STATE_VERSION);
-  assert.ok(m.stateReadVersions.includes(STATE_VERSION));
+  assert.deepEqual(m.stateReadVersions, [STATE_VERSION - 1, STATE_VERSION], 'a release reads its own state version and the one before');
+  assert.ok(m.capabilities.includes('failure-classification'), 'this release classifies failures');
   assert.deepEqual(m.callers, [...CALLERS], 'the callers the installer writes');
   assert.deepEqual(m.outputVersions, [1]);
   assert.deepEqual(m.configVersions, [1]);
-  assert.ok(m.capabilities.includes('fresh-control'), 'the bridge release declares the guards');
+  assert.ok(m.capabilities.includes('fresh-control'), 'the guards the bridge introduced are still declared');
   const engines = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { engines: { node: string } }).engines.node;
   assert.equal(`>=${m.minimumNode.replace(/\.0$/, '')}`, engines);
 });
@@ -38,7 +39,7 @@ test('the validator fails closed: unknown, missing and malformed fields are erro
     ['configVersions', [0]],
     ['callerInterface', '1'],
     ['stateReadVersions', [1.5]],
-    ['stateWriteVersion', 2],
+    ['stateWriteVersion', 3],
     ['outputVersions', 'all'],
     ['capabilities', ['Fresh Control']],
     ['capabilities', [1]],

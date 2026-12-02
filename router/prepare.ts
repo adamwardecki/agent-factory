@@ -25,6 +25,32 @@ import { stateFrom } from './snapshot.ts';
 import { allowedTools } from './tools.ts';
 import { errorText, oneOf } from './util.ts';
 
+// Prepare declined to start: this run no longer has the authority to (a pause, a moved pin, an attempt that is not the
+// issue's current one). Not a failure: the job exits cleanly with `refused=true`, the workflow then fails a named step,
+// and the router reads the run as stopped (failure.ts), spending no attempt.
+export class PrepareRefused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PrepareRefused';
+  }
+}
+
+// The state of the issue when this run is still its current attempt of this stage; otherwise PrepareRefused.
+export function assertCurrent(state: FactoryState | null, workflow: RunWorkflow, attempt: string, issue: number): FactoryState {
+  const why = stale(state, workflow, attempt);
+  if (why || !state) throw new PrepareRefused(`Issue #${issue}: this run may not act: ${why}`);
+  return state;
+}
+
+// Whether an error is a refusal, and if so tells the workflow. Only a decision that this run has no authority counts: a
+// guard that could not tell (an unreadable control, state or pin) is a failed job, which blocks the issue with its run.
+export function refuse(err: unknown, outputFile: string | undefined): boolean {
+  const refusal = err instanceof PrepareRefused || (err instanceof ControlBlocked && (err.reason === 'paused' || err.reason === 'pin-mismatch' || err.reason === 'stale-attempt'));
+  if (!refusal || !outputFile) return false;
+  appendFileSync(outputFile, 'refused=true\n');
+  return true;
+}
+
 export type Prepared = { workflow: RunWorkflow; attempt: string; defaultBranch: string; baseSha: string; branchSha: string | null; state: FactoryState };
 
 // The job outputs. Every value is one line: commands were checked for that when factory.json was parsed, and the
@@ -105,9 +131,7 @@ async function main(): Promise<void> {
   const gh = client(token, repo);
 
   const comments = await listComments(gh, issue);
-  const state = stateFrom(comments, issue, key).found?.state ?? null;
-  const why = stale(state, workflow, attempt);
-  if (why || !state) throw new Error(`Issue #${issue}: this run may not act: ${why}`);
+  const state = assertCurrent(stateFrom(comments, issue, key).found?.state ?? null, workflow, attempt, issue);
 
   const ref = await defaultBranch(gh);
   const factorySha = process.env.FACTORY_SHA ?? '';
@@ -136,6 +160,10 @@ async function main(): Promise<void> {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   main().catch((err: unknown) => {
+    if (refuse(err, process.env.GITHUB_OUTPUT)) {
+      console.log(`::notice::prepare refused to start: ${errorText(err).split('\n')[0]}`);
+      return;
+    }
     console.error(err instanceof ControlBlocked ? `::error::${err.message} (${err.reason})` : errorText(err));
     process.exit(1);
   });

@@ -10,7 +10,7 @@ import { addLabel, createComment, type Gh, markReady, setStageLabel } from '../r
 import { type FactoryState, parseState, renderState } from '../router/markers.ts';
 import { type Apply, applyActions, classify, guardedGh, type MutationGuard, reportConfigError, stopOnlyGh } from '../router/mutations.ts';
 import type { Loaded } from '../router/snapshot.ts';
-import { ATTEMPT, controls, ISSUE, NOT_PAUSED, OTHER_SHA, PAUSED, SHA, state, type World, world } from './guard-fixtures.ts';
+import { ATTEMPT, controls, FAILURE, ISSUE, NOT_PAUSED, OTHER_SHA, PAUSED, RESULT, SHA, state, type World, world } from './guard-fixtures.ts';
 
 const REPO = 'o/app';
 const COMMENTS = `POST /repos/${REPO}/issues/${ISSUE}/comments`;
@@ -269,4 +269,18 @@ test('a transition that adds keys behind existing ones is not mistaken for someo
   const done = await applyActions(applying(v).a, loaded(parsed(approving), ['agent:awaiting-approval']), [save(building), { kind: 'dispatch', issue: ISSUE, workflow: 'build', attempt: 'next1' }]);
   assert.deepEqual(done, []);
   assert.deepEqual(v.writes, [COMMENTS, LABELS, unlabel('agent:awaiting-approval'), DISPATCH]);
+});
+
+test('a state that holds a failure and a latest result is read back as the state the router wrote, so its next write goes through', async () => {
+  const before = state('building', { ...REALISTIC, attempt: ATTEMPT });
+  const w = world(before);
+  const blocked: FactoryState = { ...before, stage: 'blocked', blockedFrom: 'building', blockedFor: 'environment', attempt: undefined, since: '2026-11-10T09:40:00.000Z', failure: FAILURE, latestResult: RESULT };
+  const done = await applyActions(applying(w).a, loaded(parsed(before), ['agent:building']), [save(blocked), { kind: 'comment', issue: ISSUE, body: 'Factory stopped at **building**.' }]);
+  assert.deepEqual(reasons(done), [], 'the guard before the comment found the state it had just written');
+  assert.equal(w.writes.filter((x) => x === COMMENTS).length, 2, 'the state comment and the explanation');
+  // What it wrote reads as version 2 and comes back whole.
+  const body = w.f.repo.issues[0]?.thread?.findLast((c) => /factory:state/.test(c.body))?.body ?? '';
+  assert.match(body, /"v":2,/);
+  assert.deepEqual(parseState(body)?.failure, FAILURE);
+  assert.deepEqual(parseState(body)?.latestResult, RESULT);
 });

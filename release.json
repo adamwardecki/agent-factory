@@ -1,12 +1,12 @@
 {
   "manifestVersion": 1,
-  "version": "1.0.0-bridge.1",
+  "version": "1.0.0-state2.1",
   "minimumNode": "22.18.0",
   "configVersions": [1],
   "callerInterface": 1,
-  "stateReadVersions": [1],
-  "stateWriteVersion": 1,
+  "stateReadVersions": [1, 2],
+  "stateWriteVersion": 2,
   "outputVersions": [1],
-  "capabilities": ["fresh-control"],
+  "capabilities": ["fresh-control", "failure-classification"],
   "callers": ["factory-router.yml", "factory-stage.yml", "factory-control.yml"]
 }

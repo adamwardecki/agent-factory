@@ -194,6 +194,12 @@ export async function publish(i: PublishInput, writes: readonly Write[], d: Deps
 // A guard that could not tell (unreadable control or state, a moved pin) throws instead, and that is a failed job.
 export const stoppedOutput = (result: 'done' | 'stopped'): string => (result === 'stopped' ? 'stopped=true\n' : '');
 
+// An agent output that broke the stage's contract changed nothing, and the job says so: the workflow then fails a named step,
+// which the router reads as an output-contract failure (retry the producer within its attempts). Only a ContractError counts;
+// an API error or a guard that could not tell is a failed publish, which blocks the issue with its run. The step fails the
+// job (the process itself exits cleanly), so no report is sent for it either; the sweep picks the finished run up.
+export const contractOutput = (err: unknown): string => (err instanceof ContractError ? 'contract-failed=true\n' : '');
+
 function need(name: string): string {
   const v = process.env[name];
   if (!v) throw new Error(`${name} is not set`);
@@ -252,6 +258,10 @@ async function main(): Promise<void> {
 if (import.meta.url === `file://${process.argv[1]}`) {
   main().catch((err: unknown) => {
     console.error(err instanceof ContractError ? `Contract: ${err.message}` : err instanceof ControlBlocked ? `::error::${err.message} (${err.reason})` : errorText(err));
-    process.exit(1);
+    // Like a stopped publish, an output that broke its contract exits cleanly with an output: the workflow fails a named
+    // step next, a mechanism the router already reads from the jobs API. Anything else fails the step where it stands.
+    const flag = process.env.GITHUB_OUTPUT ? contractOutput(err) : '';
+    if (flag === '') process.exit(1);
+    appendFileSync(process.env.GITHUB_OUTPUT ?? '', flag);
   });
 }

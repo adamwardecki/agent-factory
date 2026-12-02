@@ -4,6 +4,7 @@
 import { LABEL_PREFIX, STAGES, stageLabel, TRIAGE_READY, TRIAGE_STOP } from '../router/config.ts';
 import { defaultBranch, type Gh, GitHubError, openIssuesWithLabel, paged, readRepoFile } from '../router/github.ts';
 import { dig, num, rows, str } from '../router/json.ts';
+import { type ReleaseManifest, readReleaseManifest } from '../router/release-manifest.ts';
 import { CALLERS } from '../scripts/render-callers.ts';
 
 // Every label the factory sets: a stage label for each stage but done (done carries none), and the planner's three.
@@ -110,6 +111,13 @@ export async function releaseVersions(factory: Gh, sha: string): Promise<{ inter
   const state = config && /^export const STATE_VERSION = (\d+);/m.exec(config);
   // Releases before the constant existed all speak interface 1.
   return { interface: iface?.[1] ? Number(iface[1]) : 1, state: state?.[1] ? Number(state[1]) : 1 };
+}
+
+// A release's manifest, or null for one from before releases had them. A manifest that is there but invalid throws
+// ReleaseManifestError: nothing is assumed about a release whose own description cannot be read.
+export async function releaseManifest(factory: Gh, sha: string): Promise<ReleaseManifest | null> {
+  const text = await readRepoFile(factory, 'release.json', sha);
+  return text === null ? null : readReleaseManifest(text);
 }
 
 export async function commitExists(factory: Gh, sha: string): Promise<boolean> {

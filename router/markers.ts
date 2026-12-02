@@ -2,6 +2,7 @@
 // reviewer's verdict and the maintainer's slash commands.
 
 import { ATTEMPT, RUN_WORKFLOWS, type RunWorkflow, STAGES, STATE_VERSION, type Stage } from './config.ts';
+import { type LatestResult, parseFailure, parseLatestResult, type StageFailure } from './failure.ts';
 import { isRecord, oneOf } from './util.ts';
 
 export const FIX_REASONS = ['ci', 'review', 'maintainer', 'rebase'] as const;
@@ -9,9 +10,12 @@ export type FixReason = (typeof FIX_REASONS)[number];
 
 // Why an issue is blocked; /retry picks its way back in from this. 'human' is a planner that asked for one; 'no-pr'
 // is a verify, review or fix round with no PR whose diff the gate could check; 'key-rotated' is state signed with a
-// signing key that was replaced, which only a fresh agent:queued label restarts.
-export const BLOCK_REASONS = ['rounds', 'rebases', 'attempts', 'stuck', 'stop', 'human', 'no-pr', 'key-rotated', 'credential'] as const;
+// signing key that was replaced, which only a fresh agent:queued label restarts. 'environment' is a setup or install
+// failure, 'cancelled' a run somebody or something cancelled, 'unclassified' a failure no step of the factory explains;
+// each of those three needs a person, and none spent an attempt or a fix round. They are state version 2.
+export const BLOCK_REASONS = ['rounds', 'rebases', 'attempts', 'stuck', 'stop', 'human', 'no-pr', 'key-rotated', 'credential', 'environment', 'cancelled', 'unclassified'] as const;
 export type BlockReason = (typeof BLOCK_REASONS)[number];
+const BRIDGE_BLOCK_REASONS: readonly BlockReason[] = ['rounds', 'rebases', 'attempts', 'stuck', 'stop', 'human', 'no-pr', 'key-rotated', 'credential'];
 
 export const COMMANDS = ['approve', 'stop', 'retry'] as const;
 export type Command = (typeof COMMANDS)[number];
@@ -44,6 +48,8 @@ export type FactoryState = {
   attempt?: string; // id of the current entry into a stage that runs a workflow; only this attempt may publish
   verifiedSha?: string; // PR head the verify stage last passed on; review and ready need the head to be this one
   resume?: RunWorkflow; // for a waiting issue: the workflow it was about to run when no slot was free
+  failure?: StageFailure; // why the latest run of the current stage failed or was cancelled; gone when the stage is left
+  latestResult?: LatestResult; // the latest run that did not pass, until a run passes (version 2)
   runs: string[];
 };
 
@@ -63,11 +69,17 @@ function json(re: RegExp, body: string): unknown {
   }
 }
 
+// The version a state is written with: 2 only when it holds something the bridge release (version 1) cannot read, so
+// a repository can move back to the bridge, and the bridge's guards read every state that has no failure to show.
+export function versionFor(s: FactoryState): number {
+  return s.failure !== undefined || s.latestResult !== undefined || (s.blockedFor !== undefined && !BRIDGE_BLOCK_REASONS.includes(s.blockedFor)) ? 2 : 1;
+}
+
 export function renderState(s: FactoryState): string {
   const pr = s.pr ? ` · PR #${s.pr}` : '';
   const runs = s.runs.length ? `\n\nRuns: ${s.runs.map((u, i) => `[${i + 1}](${u})`).join(' ')}` : '';
   // Escape < and > so a field holding `-->` cannot end the comment early and leave the rest as visible text.
-  const data = JSON.stringify({ v: STATE_VERSION, ...s }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+  const data = JSON.stringify({ v: versionFor(s), ...s }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
   return `<!-- factory:state ${data} -->\nFactory: **${s.stage}**${pr} · fix round ${s.round}${runs}`;
 }
 
@@ -79,17 +91,20 @@ const sha = (v: unknown): v is string => typeof v === 'string' && v !== '';
 const isTime = (v: unknown): v is string => typeof v === 'string' && !Number.isNaN(Date.parse(v));
 const attempt = (v: unknown): v is string => typeof v === 'string' && ATTEMPT.test(v);
 
-// The version a state comment was written with: 1 when it names none. null when the body is not a state comment.
+// The version a state comment was written with: 1 when it names none. null when the body is not a state comment. A
+// version that is not a whole number above zero is one nobody knows, so it reads as newer than any release.
 export function stateVersion(body: string): number | null {
   const v = json(STATE_RE, body);
   if (!isRecord(v)) return null;
-  return count(v.v) && v.v > 0 ? v.v : 1;
+  if (v.v === undefined) return 1;
+  return count(v.v) && v.v > 0 ? v.v : Number.MAX_SAFE_INTEGER;
 }
 
 export function parseState(body: string): FactoryState | null {
   const v = json(STATE_RE, body);
-  // A state written by a newer release may mean something this one doesn't know; the router leaves it alone.
-  if (isRecord(v) && count(v.v) && v.v > STATE_VERSION) return null;
+  // A state written by a newer release may mean something this one doesn't know; the router leaves it alone. So does a
+  // version that is not a whole number above zero.
+  if (isRecord(v) && v.v !== undefined && !(count(v.v) && v.v > 0 && v.v <= STATE_VERSION)) return null;
   // Every age check reads since; one that does not parse would leave the issue never retried and never stuck.
   if (!isRecord(v) || !oneOf(STAGES, v.stage) || !isTime(v.since)) return null;
   if (!count(v.round) || !count(v.attempts) || !Array.isArray(v.runs)) return null;
@@ -119,6 +134,10 @@ export function parseState(body: string): FactoryState | null {
   if (attempt(v.attempt)) s.attempt = v.attempt;
   if (sha(v.verifiedSha)) s.verifiedSha = v.verifiedSha;
   if (oneOf(RUN_WORKFLOWS, v.resume)) s.resume = v.resume;
+  const failure = parseFailure(v.failure);
+  if (failure) s.failure = failure;
+  const latestResult = parseLatestResult(v.latestResult);
+  if (latestResult) s.latestResult = latestResult;
   return s;
 }
 
