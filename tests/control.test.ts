@@ -174,11 +174,33 @@ test('a stop commented on the PR counts, from the PR the state or the job names'
 test('a stop is judged against the roles in factory.json, including permission levels looked up now', async () => {
   const w = world();
   w.say('bob', '/stop');
-  const levels = controls(w, NOT_PAUSED, { roles: { queue: [{ level: 'write' }], approve: [{ level: 'admin' }] } });
+  const roles = { queue: [{ level: 'write' as const }], approve: [{ level: 'admin' as const }] };
   // bob is not a collaborator: no permission, no authority.
-  await guardPublication(input(), levels.deps);
+  await guardPublication(input(), controls(w, NOT_PAUSED, { roles }).deps);
   w.f.repo.collaborators = new Map([['bob', 'write']]);
-  assert.equal(await reason(guardPublication(input(), levels.deps)), 'stop-requested');
+  // The next run looks the permission up again.
+  assert.equal(await reason(guardPublication(input(), controls(w, NOT_PAUSED, { roles }).deps)), 'stop-requested');
+});
+
+test('one run looks each login up once, however many guards it passes', async () => {
+  const w = world();
+  w.say('bob', '/stop');
+  w.f.repo.collaborators = new Map([['bob', 'read']]);
+  const lookups: string[] = [];
+  const counting: Gh = {
+    repo: w.gh.repo,
+    call: async (method, path, body) => {
+      lookups.push(`${method} ${path}`);
+      return w.gh.call(method, path, body);
+    },
+  };
+  const deps = controls(w, NOT_PAUSED, { gh: counting, roles: { queue: [{ level: 'write' }], approve: [{ level: 'admin' }] } }).deps;
+  for (let i = 0; i < 4; i++) await guardPublication(input(), deps);
+  assert.equal(lookups.filter((l) => /collaborators\/bob\/permission/.test(l)).length, 1, 'bob is looked up once for four guards');
+  // A role removed mid-run is not seen by this run (documented in router/mutations.ts); a new run sees it.
+  w.f.repo.collaborators = new Map([['bob', 'admin']]);
+  await guardPublication(input(), deps);
+  assert.equal(await reason(guardPublication(input(), controls(w, NOT_PAUSED, { roles: deps.roles }).deps)), 'stop-requested');
 });
 
 test('a run that is no longer the current attempt is stale, and state that cannot be read blocks', async () => {

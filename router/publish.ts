@@ -188,6 +188,13 @@ export async function publish(i: PublishInput, writes: readonly Write[], d: Deps
   return 'done';
 }
 
+// A publish that stopped did not make its stage's writes, so the stage did not succeed. The job fails, and the router
+// hears `failure` the same way for the early report and for the run's final conclusion (report.ts reads the job). Before
+// this the job succeeded and the router found the output missing and spent an attempt anyway; failing says so honestly.
+// A stage that lost its authority (a pause, a /stop, a newer attempt) is ignored or reconciled by the router; one the
+// router still owns is retried.
+export const exitCodeFor = (result: 'done' | 'stopped'): number => (result === 'done' ? 0 : 1);
+
 function need(name: string): string {
   const v = process.env[name];
   if (!v) throw new Error(`${name} is not set`);
@@ -237,7 +244,10 @@ async function main(): Promise<void> {
   if ('error' in roles) throw new Error(`the roles that authorise a /stop could not be loaded, so nothing is published: ${roles.error}`);
   const control: ControlDeps = { gh, key, roles: roles.roles, readControl: (g, k) => readControl(g, k, process.env.FACTORY_CONTROL_ISSUE), captured: process.env.FACTORY_PAUSED };
   const d: Deps = { git, control, log: (line) => console.log(line) };
-  console.log(`${input.stage} #${input.issue} ${input.attempt}: ${await publish(input, writes, d)}`);
+  const result = await publish(input, writes, d);
+  console.log(`${input.stage} #${input.issue} ${input.attempt}: ${result}`);
+  if (result === 'stopped') console.log(`::warning::${input.stage} #${input.issue} ${input.attempt} stopped before it finished writing; the stage is reported as failed.`);
+  process.exitCode = exitCodeFor(result);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

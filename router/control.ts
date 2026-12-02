@@ -4,7 +4,7 @@
 // (docs/validation/control-reader.md), so they stay for the CLI's administrator credential and the probe, not for guards.
 
 import { stale } from './attempt.ts';
-import { createAuthority, type Roles } from './authority.ts';
+import { type Authority, createAuthority, type Roles } from './authority.ts';
 import { isPaused } from './config.ts';
 import type { ControlState } from './control-record.ts';
 import { notBefore } from './decide.ts';
@@ -138,6 +138,19 @@ export async function checkPins(gh: Gh, ref: string, factorySha: string): Promis
 // PR's. Everything is read through the raw client.
 export type Fresh = { state: FactoryState | null; stop: { at: string; actor: string } | null };
 
+// One authority per run's deps. createAuthority remembers the permission level it looked up for each login, so building
+// it once means each login is looked up once per run instead of once per guard. The effect: a role removed mid-run is
+// seen by the next run, not by guards already running, which only decides whether a /stop counts.
+const authorities = new WeakMap<ControlDeps, Authority>();
+function authorityFor(d: ControlDeps): Authority {
+  let a = authorities.get(d);
+  if (!a) {
+    a = createAuthority(d.roles, (login) => collaboratorRole(d.gh, login));
+    authorities.set(d, a);
+  }
+  return a;
+}
+
 export async function readFresh(d: ControlDeps, issue: number, pr: number | null): Promise<Fresh> {
   try {
     const comments = await listComments(d.gh, issue);
@@ -147,8 +160,7 @@ export async function readFresh(d: ControlDeps, issue: number, pr: number | null
     const stops = all.filter((c) => parseCommand(c.body) === 'stop');
     // A comment without an edit record is not trusted, so the editors of every candidate are read.
     const edits = stops.length > 0 ? await commentEditors(d.gh, stops.map((c) => c.nodeId)) : new Map();
-    const authority = createAuthority(d.roles, (login) => collaboratorRole(d.gh, login));
-    return { state, stop: await stopFrom(all, edits, authority) };
+    return { state, stop: await stopFrom(all, edits, authorityFor(d)) };
   } catch (err) {
     throw new ControlBlocked('state-unreadable', `the issue's signed state and commands could not be read: ${errorText(err).split('\n')[0]}`);
   }

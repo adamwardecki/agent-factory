@@ -2,7 +2,7 @@
 // written once the attempt is no longer current, and running it twice writes nothing twice.
 
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -13,7 +13,7 @@ import type { ControlState } from '../router/control-record.ts';
 import { type Gh, GitHubError } from '../router/github.ts';
 import { dig, str } from '../router/json.ts';
 import { type FactoryState, renderState } from '../router/markers.ts';
-import { collect, type Deps, type Files, fsFiles, inputFromEnv, type PublishInput, publish, type Write } from '../router/publish.ts';
+import { collect, type Deps, exitCodeFor, type Files, fsFiles, inputFromEnv, type PublishInput, publish, type Write } from '../router/publish.ts';
 import { sign, verify } from '../router/sign.ts';
 import { NOT_PAUSED, PAUSED, routerCaller, stageCaller } from './guard-fixtures.ts';
 
@@ -402,4 +402,12 @@ test('the job inputs must be well-formed', () => {
   assert.throws(() => inputFromEnv({ ...env, ATTEMPT: 'x y' }), /ATTEMPT/);
   assert.throws(() => inputFromEnv({ ...env, BASE_SHA: 'main' }), /BASE_SHA/);
   assert.throws(() => inputFromEnv({ ...env, GATED_SHA: 'HEAD' }), /GATED_SHA/);
+});
+
+test('a publish that stopped fails its job, so the stage is not reported as a success', () => {
+  assert.equal(exitCodeFor('done'), 0);
+  assert.equal(exitCodeFor('stopped'), 1);
+  // The action reports `failure` for a failed publish step (and the sweep reads the failed job): one answer for both.
+  const action = readFileSync(new URL('../actions/publish/action.yml', import.meta.url), 'utf8');
+  assert.match(action, /steps\.publish\.outcome == 'success' && 'success' \|\| 'failure'/);
 });

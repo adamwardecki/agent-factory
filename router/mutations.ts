@@ -7,6 +7,19 @@
 // thing that must go through a pause: persisting an authorized /stop (its signed state, its label, its cancellation).
 // It never reads the control, so a control that cannot be read cannot hold a stop back, and its client can make only the
 // writes a stop needs: it cannot dispatch, publish or open a PR.
+//
+// Deliberate exceptions, so nobody has to rediscover them. Each only ever reduces or reports work; none starts it:
+//   - A cancellation (`cancelRun` in applyOne) uses the raw client, not the work guard. Cancelling a verified factory run
+//     of this repo can only stop work, so a pause must not hold it back (the stop context needs it, and pausing the
+//     factory should wind running work down). It is still skipped after a block on the same issue (see applyActions).
+//   - The stop guard skips the caller-pin check. A stop only invalidates; an upgrade that moved the pins while a run was
+//     going must not prevent the stop from being written. It cannot publish or dispatch (stopOnlyGh).
+//   - The two report steps that wake the router with `gh workflow run factory-router.yml` (actions/publish/action.yml and
+//     the report job of .github/workflows/verify.yml) are not router writes and are not guarded: a report is a hint that
+//     the router checks against the run itself (router/report.ts), it changes nothing on its own, and a paused or
+//     blocked router that receives it writes nothing.
+//   - The permission lookups behind a role (`createAuthority`) are cached per guard context for the run: a demotion
+//     that happens mid-run is seen by the next run, not by guards already running.
 
 import { type ConfigError, stageLabel } from './config.ts';
 import { ControlBlocked, type ControlDeps, checkAttempt, checkControl, checkPins, readFresh, stopPending } from './control.ts';
