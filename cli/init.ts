@@ -4,10 +4,13 @@
 
 import { randomBytes } from 'node:crypto';
 import { CONFIG_PATH, ConfigError } from '../router/config.ts';
+import { CONTROL_ISSUE_VARIABLE } from '../router/control-record.ts';
 import { defaultBranch, GitHubError, readRepoFile } from '../router/github.ts';
 import { dig, str } from '../router/json.ts';
 import { parseRepoConfig } from '../router/repo-config.ts';
+import { errorText } from '../router/util.ts';
 import { CALLERS, callerVars, render } from '../scripts/render-callers.ts';
+import { CONTROL_WORKFLOW_PATH, type ControlEnv, controlInit } from './control.ts';
 import { hasErrors, INSTALL_BRANCH, preflight, report } from './doctor.ts';
 import type { Host } from './host.ts';
 import { CLAUDE_SECRET, changedFiles, createLabel, type FileChange, getVariable, labelNames, labelProblems, openPullFrom, parsePin, proposeFiles, SIGNING_SECRET, secretNames, setVariable, wrongCaseMessage } from './repo.ts';
@@ -24,6 +27,9 @@ export type InitOptions = {
   test: string | null;
   lint: string | null;
   typecheck: string | null;
+  // When given, init creates the control record (through the control workflow) once the callers are on the default
+  // branch. Left out, init only says that it is still to do.
+  control?: ControlEnv;
 };
 
 export type InitResult = { done: string[]; next: string[]; pr: number | null };
@@ -61,14 +67,25 @@ export async function init(h: Host, o: InitOptions): Promise<InitResult> {
   const read = async (path: string) => (await readRepoFile(h.gh, path, base)) ?? (openInstall !== null ? await readRepoFile(h.gh, path, INSTALL_BRANCH) : null);
   const vars = callerVars(h.factory.repo, o.factoryRef, o.sweep);
   const files: FileChange[] = [];
+  const installed = new Map<string, string | null>();
+  for (const name of CALLERS) {
+    const existing = await read(`.github/workflows/${name}`);
+    installed.set(name, existing === null ? null : (parsePin(existing)?.sha ?? null));
+  }
+  // The callers that are installed and pinned, and where. A caller added at another commit would leave the set mixed,
+  // and a mixed set stops every write until someone reconciles it: only `upgrade` moves a pin.
+  const pinned = new Set([...installed.values()].filter((p): p is string => p !== null));
   for (const name of CALLERS) {
     const path = `.github/workflows/${name}`;
-    const existing = await read(path);
-    const pin = existing === null ? null : parsePin(existing);
+    const pin = installed.get(name) ?? null;
     // Installed callers stay as they are: their sweep is the repo's choice, and moving the pin is upgrade's job,
     // with its version checks. Callers without a readable pin (an older install) are replaced.
-    if (pin) {
-      if (pin.sha !== o.factoryRef) next.push(`the callers pin ${pin.sha}; to move them to this clone's ${o.factoryRef}, run \`upgrade ${o.factoryRef}\``);
+    if (pin !== null) {
+      if (pin !== o.factoryRef) next.push(`the callers pin ${pin}; to move them to this clone's ${o.factoryRef}, run \`upgrade ${o.factoryRef}\``);
+      continue;
+    }
+    if ([...pinned].some((p) => p !== o.factoryRef)) {
+      next.push(`${path} is not installed, and the installed callers pin another commit, so init does not add it at ${o.factoryRef}; run \`upgrade ${o.factoryRef}\`, which moves every caller together`);
       continue;
     }
     const template = o.templates[name];
@@ -134,7 +151,19 @@ export async function init(h: Host, o: InitOptions): Promise<InitResult> {
     next.push(`review and merge PR #${r.pr}`);
   }
 
-  // 5. What's left for a person.
+  // 5. The control record: pause and resume live in it. It needs the control workflow, so the callers have to be merged.
+  if ((await getVariable(h.gh, CONTROL_ISSUE_VARIABLE)) === null) {
+    const merged = (await readRepoFile(h.gh, CONTROL_WORKFLOW_PATH, base)) !== null;
+    if (merged && o.control) {
+      try {
+        done.push(...(await controlInit(h, o.control)));
+      } catch (err) {
+        next.push(`control init did not finish (${errorText(err).split('\n')[0]}); fix that, then run init again to create the control record`);
+      }
+    } else next.push(`after the install PR is merged, run init again to create the control record (pause and resume need it)`);
+  }
+
+  // 6. What's left for a person.
   if (!secrets.has(CLAUDE_SECRET)) next.push(`set the Claude credential: \`claude setup-token\`, then \`gh secret set ${CLAUDE_SECRET} --repo ${h.gh.repo}\``);
   if ((await getVariable(h.gh, 'FACTORY_DRY_RUN')) !== '0') next.push(`when a dry run looks right, go live: \`gh variable set FACTORY_DRY_RUN --body 0 --repo ${h.gh.repo}\``);
   return { done, next, pr };

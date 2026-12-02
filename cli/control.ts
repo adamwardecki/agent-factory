@@ -1,0 +1,396 @@
+// `pause`, `resume` and `status`: the CLI's side of the signed control record. The CLI never holds the signing key, so it
+// cannot verify a record or a signed state itself. What it trusts is the control workflow's verified outcome, and only
+// that: it dispatches the workflow, finds the exact run by a nonce in the run's title, checks the run's own metadata
+// (the workflow file, the default branch, attempt 1, the person who dispatched it, the conclusion), then reads the one
+// artifact that run uploaded and checks it against the run again. An artifact is never believed because of what it says
+// about itself, and unsigned issue JSON is never read. Everything else it shows comes from its own credential.
+
+import { randomBytes } from 'node:crypto';
+import { isPaused, ROUTER_LOGIN } from '../router/config.ts';
+import { PAUSE_VARIABLE } from '../router/control.ts';
+import { CONTROL_ISSUE_VARIABLE, CONTROL_MARKER, fetchThread } from '../router/control-record.ts';
+import { activeStageRuns, type ControlIssue, type ControlReport, type Mode, parseControlReport, REPORT_ARTIFACT, REPORT_FILE } from '../router/control-report.ts';
+import { cancelRun, defaultBranch, GitHubError, readRepoFile } from '../router/github.ts';
+import { dig, num, rows, str } from '../router/json.ts';
+import { errorText } from '../router/util.ts';
+import { CONTROL_CALLER } from '../scripts/render-callers.ts';
+import { type Host, MAX_ARTIFACT_BYTES } from './host.ts';
+import { CALLER_PATHS, deleteVariable, getVariable, parsePin, SIGNING_SECRET, secretNames, setVariable } from './repo.ts';
+import { readZipFile } from './zip.ts';
+
+export const CONTROL_WORKFLOW_PATH = `.github/workflows/${CONTROL_CALLER}`;
+
+// Time and chance, injected so the tests never wait: the polling is bounded, and a report must be fresh.
+export type ControlEnv = {
+  sleep: (ms: number) => Promise<void>;
+  now: () => Date;
+  nonce: () => string;
+  pollMs: number;
+  // How long to wait for the dispatched run to appear, and then to finish (a request queues behind others).
+  findMs: number;
+  finishMs: number;
+  // A report older than this (by the run's own completion time) is not used to decide to resume.
+  maxReportAgeMs: number;
+};
+
+export const realControlEnv = (): ControlEnv => ({
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  now: () => new Date(),
+  nonce: () => randomBytes(16).toString('hex'),
+  pollMs: 3000,
+  findMs: 2 * 60_000,
+  finishMs: 15 * 60_000,
+  maxReportAgeMs: 5 * 60_000,
+});
+
+export type ControlFailure = 'dispatch' | 'not-found' | 'ambiguous' | 'timeout' | 'not-success' | 'invalid' | 'stale';
+
+// The run could not be turned into a verified report. The CLI says why and where to look; it never guesses.
+export class ControlRunError extends Error {
+  readonly kind: ControlFailure;
+  readonly runUrl: string | null;
+  constructor(kind: ControlFailure, message: string, runUrl: string | null = null) {
+    super(message);
+    this.name = 'ControlRunError';
+    this.kind = kind;
+    this.runUrl = runUrl;
+  }
+}
+
+export type ControlResult = { report: ControlReport; run: { id: number; url: string; completedAt: string } };
+
+const workflowUrl = (h: Host) => `https://github.com/${h.gh.repo}/actions/workflows/${CONTROL_CALLER}`;
+// A little slack for the difference between GitHub's clock and this machine's; the nonce is the real binding.
+const CLOCK_SKEW_MS = 5 * 60_000;
+
+// Whether a run is the one this invocation dispatched, from the run's own metadata. Returns what is wrong, or null.
+function wrongRun(run: unknown, h: Host, base: string, login: string, title: string, since: Date): string | null {
+  if (str(dig(run, 'display_title')) !== title) return 'its title is not this request\'s';
+  if (dig(run, 'path') !== CONTROL_WORKFLOW_PATH) return `it is not a run of ${CONTROL_WORKFLOW_PATH}`;
+  if (dig(run, 'event') !== 'workflow_dispatch') return 'it was not started by a workflow_dispatch';
+  if (str(dig(run, 'head_branch')) !== base) return `it ran on ${JSON.stringify(str(dig(run, 'head_branch')))}, not the default branch ${base}`;
+  if (str(dig(run, 'head_repository', 'full_name')) !== h.gh.repo) return `it ran in ${JSON.stringify(str(dig(run, 'head_repository', 'full_name')))}, not ${h.gh.repo}`;
+  if (num(dig(run, 'run_attempt')) !== 1) return `its run attempt is ${JSON.stringify(dig(run, 'run_attempt'))}, not 1 (a rerun)`;
+  for (const who of ['actor', 'triggering_actor']) {
+    if (str(dig(run, who, 'login')).toLowerCase() !== login.toLowerCase()) return `its ${who.replace('_', ' ')} is ${JSON.stringify(str(dig(run, who, 'login')))}, not ${login}`;
+  }
+  const created = Date.parse(str(dig(run, 'created_at')));
+  if (Number.isNaN(created) || created < since.getTime() - CLOCK_SKEW_MS) return 'it was created before this request';
+  return null;
+}
+
+// Dispatches the control workflow in `mode`, waits for the run with this request's nonce, and returns the report only
+// when the run and the report agree on everything. `nonce` names this one dispatch.
+export async function fetchControlReport(h: Host, nonce: string, mode: Mode, env: ControlEnv = realControlEnv()): Promise<ControlResult> {
+  const login = str(dig(await h.gh.call('GET', '/user'), 'login'));
+  if (login === '') throw new Error('GitHub did not say who the CLI\'s credential belongs to');
+  const base = await defaultBranch(h.gh);
+  const title = `factory-control ${mode} ${nonce}`;
+  const since = env.now();
+  try {
+    await h.gh.call('POST', `/repos/${h.gh.repo}/actions/workflows/${CONTROL_CALLER}/dispatches`, { ref: base, inputs: { mode, nonce } });
+  } catch (err) {
+    if (err instanceof GitHubError && (err.status === 404 || err.status === 422)) throw new ControlRunError('dispatch', `${CONTROL_WORKFLOW_PATH} cannot be dispatched on ${base} (${err.status}); a legacy install needs \`upgrade\` to install it`, workflowUrl(h));
+    throw err;
+  }
+
+  // 1. The run with this title. Two would mean someone copied the nonce: neither is trusted.
+  let run: unknown = null;
+  for (let waited = 0; ; waited += env.pollMs) {
+    const listed = rows(dig(await h.gh.call('GET', `/repos/${h.gh.repo}/actions/workflows/${CONTROL_CALLER}/runs?event=workflow_dispatch&per_page=30`), 'workflow_runs'));
+    const hits = listed.filter((r) => str(dig(r, 'display_title')) === title);
+    if (hits.length > 1) throw new ControlRunError('ambiguous', `more than one run is titled ${JSON.stringify(title)}; none is trusted`, workflowUrl(h));
+    if (hits[0] !== undefined) {
+      run = hits[0];
+      break;
+    }
+    if (waited >= env.findMs) throw new ControlRunError('not-found', `the dispatched run did not appear within ${Math.round(env.findMs / 1000)}s`, workflowUrl(h));
+    await env.sleep(env.pollMs);
+  }
+  // 2. It finishes, and stays the same run while it does.
+  const id = num(dig(run, 'id'));
+  if (id === null) throw new ControlRunError('invalid', 'the run has no id', workflowUrl(h));
+  const url = `https://github.com/${h.gh.repo}/actions/runs/${id}`;
+  for (let waited = 0; ; waited += env.pollMs) {
+    const why = wrongRun(run, h, base, login, title, since);
+    if (why) throw new ControlRunError('invalid', `the run is not the one dispatched: ${why}`, url);
+    if (dig(run, 'status') === 'completed') break;
+    if (waited >= env.finishMs) throw new ControlRunError('timeout', `the run had not finished after ${Math.round(env.finishMs / 60_000)} minutes; it may still take effect`, url);
+    await env.sleep(env.pollMs);
+    run = await h.gh.call('GET', `/repos/${h.gh.repo}/actions/runs/${id}`);
+    if (num(dig(run, 'id')) !== id) throw new ControlRunError('invalid', 'GitHub answered with another run', url);
+  }
+  const conclusion = str(dig(run, 'conclusion'));
+  if (conclusion !== 'success') throw new ControlRunError('not-success', `the run concluded ${JSON.stringify(conclusion)}, which is not a confirmation`, url);
+  const completedAt = str(dig(run, 'updated_at'));
+  if (Number.isNaN(Date.parse(completedAt)) || env.now().getTime() - Date.parse(completedAt) > env.maxReportAgeMs) throw new ControlRunError('stale', 'the run finished more than five minutes ago', url);
+
+  // 3. The one artifact it uploaded, bound to this run.
+  const artifacts = rows(dig(await h.gh.call('GET', `/repos/${h.gh.repo}/actions/runs/${id}/artifacts`), 'artifacts'));
+  const artifact = artifacts[0];
+  const artifactId = num(dig(artifact, 'id'));
+  if (artifacts.length !== 1 || artifactId === null || dig(artifact, 'name') !== REPORT_ARTIFACT) throw new ControlRunError('invalid', `the run did not upload exactly one ${REPORT_ARTIFACT} artifact`, url);
+  if (dig(artifact, 'expired') !== false || num(dig(artifact, 'workflow_run', 'id')) !== id) throw new ControlRunError('invalid', 'the artifact is expired or belongs to another run', url);
+  const size = num(dig(artifact, 'size_in_bytes'));
+  if (size === null || size > MAX_ARTIFACT_BYTES) throw new ControlRunError('invalid', 'the artifact is missing its size or is too large', url);
+  let report: ControlReport;
+  try {
+    report = parseControlReport(readZipFile(await h.downloadArtifact(artifactId), REPORT_FILE, MAX_ARTIFACT_BYTES).toString('utf8'));
+  } catch (err) {
+    throw new ControlRunError('invalid', errorText(err).split('\n')[0] ?? 'unreadable report', url);
+  }
+
+  // 4. The report and the run must agree, and the workflow that wrote it must be the one the installed caller pins.
+  const head = str(dig(run, 'head_sha'));
+  const mismatches = [
+    report.nonce !== nonce && 'its nonce is not this request\'s',
+    report.repo !== h.gh.repo && 'it is for another repository',
+    report.runId !== id && 'it names another run',
+    report.runAttempt !== 1 && 'it names a run attempt other than 1',
+    report.control.mode !== mode && `it is a ${report.control.mode} report, not ${mode}`,
+    report.sourceSha !== head && 'its source commit is not the run\'s',
+  ].filter((m): m is string => typeof m === 'string');
+  const caller = await readRepoFile(h.gh, CONTROL_WORKFLOW_PATH, head);
+  const pin = caller === null ? null : parsePin(caller);
+  if (pin === null) mismatches.push(`${CONTROL_WORKFLOW_PATH} at ${head.slice(0, 7)} pins no factory commit`);
+  else if (pin.sha !== report.factorySha) mismatches.push('the workflow that wrote it is not the commit the installed control caller pins');
+  if (mismatches.length > 0) throw new ControlRunError('invalid', `the report does not match its run: ${mismatches.join('; ')}`, url);
+  return { report, run: { id, url, completedAt } };
+}
+
+export type Outcome = { code: number; lines: string[] };
+
+// What a request confirms. rev=none means no record was written or counts (a structural pause): not a confirmation.
+const confirms = (r: ControlReport, paused: boolean): boolean => r.control.rev !== null && r.control.paused === paused && (r.control.result === 'written' || r.control.result === 'unchanged');
+
+const why = (err: unknown): string => (err instanceof ControlRunError ? err.message : errorText(err).split('\n')[0] ?? 'unknown error');
+const where = (err: unknown): string[] => (err instanceof ControlRunError && err.runUrl ? [`run: ${err.runUrl}`] : []);
+
+// The newest comment the factory's identity wrote on the control issue, read with the CLI's own credential. Only its id
+// is used (to say whether the record moved since the report); its content is never shown, the signature cannot be checked here.
+async function newestControlComment(h: Host, issue: number): Promise<number | null> {
+  const thread = await fetchThread(h.gh, issue);
+  const hit = thread?.comments.findLast((c) => c.author === ROUTER_LOGIN && c.body.trimStart().startsWith(CONTROL_MARKER));
+  return hit?.id ?? null;
+}
+
+// The live variable, and what changed in the record since the report (by the id of its newest comment only).
+async function drift(h: Host, r: ControlReport): Promise<{ variable: string | null; notes: string[] }> {
+  const variable = await getVariable(h.gh, PAUSE_VARIABLE);
+  const notes: string[] = [];
+  if (r.control.issue !== null) {
+    try {
+      const newest = await newestControlComment(h, r.control.issue);
+      if (newest !== r.control.commentId) notes.push(`changed since the report: the newest control comment is ${newest ?? 'gone'}, the report confirmed ${r.control.commentId ?? 'none'}; run status again`);
+    } catch (err) {
+      notes.push(`could not re-read the control issue: ${why(err)}`);
+    }
+  }
+  return { variable, notes };
+}
+
+const variableText = (v: string | null) => (v === null ? `${PAUSE_VARIABLE} is not set` : `${PAUSE_VARIABLE} is ${JSON.stringify(v)}`);
+
+// ---- pause ----------------------------------------------------------------------------------------------------------
+
+// Stage runs of this repo that are queued or running, verified as the factory's own (the stage file, dispatched, titled
+// like a stage run). Cancelling is the only thing done to them, and only a pause asks for it.
+async function cancelActive(h: Host): Promise<string[]> {
+  let runs: Awaited<ReturnType<typeof activeStageRuns>>;
+  try {
+    runs = await activeStageRuns(h.gh);
+  } catch (err) {
+    return [`cancel: could not list the active runs: ${why(err)}`];
+  }
+  const done: number[] = [];
+  const failed: string[] = [];
+  for (const r of runs) {
+    try {
+      await cancelRun(h.gh, r.id);
+      done.push(r.id);
+    } catch (err) {
+      failed.push(`${r.id} (${r.workflow} #${r.issue}): ${why(err)}`);
+    }
+  }
+  return [
+    done.length === 0 ? 'cancel: no active factory runs' : `cancel: asked GitHub to cancel ${done.length} factory run${done.length === 1 ? '' : 's'}: ${done.join(', ')}`,
+    ...failed.map((f) => `cancel failed: ${f}`),
+  ];
+}
+
+export async function pauseFactory(h: Host, o: { cancelActive?: boolean } = {}, env: ControlEnv = realControlEnv()): Promise<Outcome> {
+  // The variable first: it stops every job that starts from now on, whatever the workflow does.
+  await setVariable(h.gh, PAUSE_VARIABLE, '1');
+  const lines = [`${PAUSE_VARIABLE}=1 is set: a job that starts now stops at its first guard`];
+  let confirmed = false;
+  const control = await getVariable(h.gh, CONTROL_ISSUE_VARIABLE);
+  if (control === null || control === '') {
+    lines.push(`variable only: control is not initialised (${CONTROL_ISSUE_VARIABLE} is unset), so there is no signed record; running jobs may continue; run init once the callers are merged`);
+  } else {
+    try {
+      const { report, run } = await fetchControlReport(h, env.nonce(), 'pause', env);
+      confirmed = confirms(report, true);
+      lines.push(
+        confirmed
+          ? `confirmed: control record rev ${report.control.rev} (comment ${report.control.commentId}) says paused, verified by the control workflow; running jobs stop at their next guard`
+          : `variable only: the control workflow did not confirm a paused record (rev ${report.control.rev ?? 'none'}, ${report.control.result}); running jobs may continue until it is`,
+        `run: ${run.url}`,
+      );
+    } catch (err) {
+      if (!(err instanceof ControlRunError)) throw err;
+      lines.push(`variable only: the record is not confirmed (${err.message}); running jobs may continue until it is`, ...where(err));
+    }
+  }
+  let code = confirmed ? 0 : 1;
+  if (o.cancelActive) {
+    const cancelled = await cancelActive(h);
+    lines.push(...cancelled);
+    // Cancellation trouble is a fact about the runs, kept apart from whether the pause is confirmed.
+    if (cancelled.some((l) => l.startsWith('cancel failed') || l.includes('could not list'))) code = 1;
+  }
+  return { code, lines };
+}
+
+// ---- resume ---------------------------------------------------------------------------------------------------------
+
+// What stops a resume, from a fresh status report and the installed callers. A signature that is not ok, a state this
+// release cannot read, a run that no in-flight issue's current attempt owns, or callers that are not one release.
+export function resumeBlockers(r: ControlReport, pins: { path: string; sha: string | null }[]): string[] {
+  const blockers: string[] = [];
+  if (!r.inspected) blockers.push('the report did not inspect the issues');
+  for (const i of r.issues) {
+    if (i.signature !== 'ok' && i.signature !== 'none') blockers.push(`#${i.number}: its state is signed ${JSON.stringify(i.signature)}, so it is not trusted; resolve it before resuming`);
+    if (i.newer) blockers.push(`#${i.number}: its state was written by a newer factory release`);
+  }
+  const owned = new Set(r.issues.map((i: ControlIssue) => i.runId).filter((x): x is number => x !== null));
+  for (const id of r.activeRunIds) if (!owned.has(id)) blockers.push(`run ${id} is active but is not the current attempt of any issue in flight; cancel it or wait for it, then resume`);
+  for (const p of pins) {
+    if (p.sha === null) blockers.push(`${p.path} is missing or pins no factory commit`);
+    else if (p.sha !== r.factorySha) blockers.push(`${p.path} pins ${p.sha.slice(0, 7)}, not ${r.factorySha.slice(0, 7)}: the installed callers are not one release`);
+  }
+  return blockers;
+}
+
+async function installedPins(h: Host, base: string): Promise<{ path: string; sha: string | null }[]> {
+  const out: { path: string; sha: string | null }[] = [];
+  for (const path of CALLER_PATHS) {
+    const text = await readRepoFile(h.gh, path, base);
+    out.push({ path, sha: text === null ? null : (parsePin(text)?.sha ?? null) });
+  }
+  return out;
+}
+
+export async function resumeFactory(h: Host, env: ControlEnv = realControlEnv()): Promise<Outcome> {
+  const control = await getVariable(h.gh, CONTROL_ISSUE_VARIABLE);
+  const initialised = control !== null && control !== '';
+  const hasCaller = (await readRepoFile(h.gh, CONTROL_WORKFLOW_PATH, await defaultBranch(h.gh))) !== null;
+  if (!initialised && !hasCaller) {
+    // No control caller, so no way to take a verified look and no record to write. A release that guards writes blocks
+    // every write on such an install (pin-unreadable), so removing the variable enables nothing until `upgrade`.
+    await deleteVariable(h.gh, PAUSE_VARIABLE);
+    return { code: 0, lines: [`${PAUSE_VARIABLE} removed; the control caller is not installed and ${CONTROL_ISSUE_VARIABLE} is unset, so there was no signed record to resume (run \`upgrade\` to install it)`] };
+  }
+  const base = await defaultBranch(h.gh);
+  // 1. A fresh, verified look at everything in flight, from this invocation.
+  let inspected: ControlResult;
+  try {
+    inspected = await fetchControlReport(h, env.nonce(), 'status', env);
+  } catch (err) {
+    if (!(err instanceof ControlRunError)) throw err;
+    return { code: 1, lines: [`not resumed: no verified status report (${err.message}); ${PAUSE_VARIABLE} stays set and the pause is still in force`, ...where(err)] };
+  }
+  const blockers = resumeBlockers(inspected.report, await installedPins(h, base));
+  if (blockers.length > 0) return { code: 1, lines: ['not resumed: the pause is still in force', ...blockers.map((b) => `  ${b}`), `status run: ${inspected.run.url}`] };
+
+  // Nothing was ever recorded: after the same checks the variable is the only pause there is.
+  if (!initialised) {
+    await deleteVariable(h.gh, PAUSE_VARIABLE);
+    return { code: 0, lines: [`${PAUSE_VARIABLE} removed after a verified status; control is not initialised (${CONTROL_ISSUE_VARIABLE} is unset), so there was no signed record to resume`, `status run: ${inspected.run.url}`] };
+  }
+
+  // 2. The signed record, written by the workflow. The variable stays until that is confirmed.
+  let resumed: ControlResult;
+  try {
+    resumed = await fetchControlReport(h, env.nonce(), 'resume', env);
+  } catch (err) {
+    if (!(err instanceof ControlRunError)) throw err;
+    return { code: 1, lines: [`not resumed: the record was not confirmed (${err.message}); ${PAUSE_VARIABLE} stays set and the pause is still in force`, ...where(err)] };
+  }
+  if (!confirms(resumed.report, false)) {
+    return { code: 1, lines: [`not resumed: the control workflow did not confirm an unpaused record (rev ${resumed.report.control.rev ?? 'none'}, ${resumed.report.control.result}); ${PAUSE_VARIABLE} stays set`, `run: ${resumed.run.url}`] };
+  }
+
+  // 3. Only now the variable goes.
+  await deleteVariable(h.gh, PAUSE_VARIABLE);
+  return {
+    code: 0,
+    lines: [
+      `resumed: control record rev ${resumed.report.control.rev} (comment ${resumed.report.control.commentId}) says not paused, verified by the control workflow; ${PAUSE_VARIABLE} removed`,
+      `run: ${resumed.run.url}`,
+      'a /stop that arrived while paused was already persisted; the next router run picks up where things stood',
+      ...(await drift(h, resumed.report)).notes,
+    ],
+  };
+}
+
+// ---- status ---------------------------------------------------------------------------------------------------------
+
+function renderIssue(i: ControlIssue): string {
+  if (i.signature !== 'ok' || !i.state) return `#${i.number}  state not trusted (${i.newer ? 'written by a newer release' : `signature ${i.signature}`})`;
+  const s = i.state;
+  return `#${i.number}  ${s.stage}${s.attempt ? ` (attempt ${s.attempt})` : ''}  fix round ${s.round}, ${s.attempts} failed run${s.attempts === 1 ? '' : 's'}${s.blockedFor ? `, blocked: ${s.blockedFor}` : ''}${i.pr !== null ? `  PR #${i.pr}${i.prHead ? ` at ${i.prHead.slice(0, 7)}` : ''}` : ''}${i.runId !== null ? `  running: ${i.links.find((l) => l.name === 'active run')?.url ?? i.runId}` : ''}`;
+}
+
+export async function statusFactory(h: Host, o: { issue?: number; json?: boolean } = {}, env: ControlEnv = realControlEnv()): Promise<Outcome> {
+  let result: ControlResult;
+  try {
+    result = await fetchControlReport(h, env.nonce(), 'status', env);
+  } catch (err) {
+    if (!(err instanceof ControlRunError)) throw err;
+    const live = await getVariable(h.gh, PAUSE_VARIABLE);
+    return { code: 1, lines: [`status unavailable: ${err.message}; nothing from an unverified source is shown`, ...where(err), `${PAUSE_VARIABLE} is ${live === null ? 'not set' : JSON.stringify(live)}`] };
+  }
+  const { report, run } = result;
+  const issues = o.issue === undefined ? report.issues : report.issues.filter((i) => i.number === o.issue);
+  const live = await drift(h, report);
+  if (o.json) {
+    return { code: 0, lines: [JSON.stringify({ report: { ...report, issues, activeRunIds: o.issue === undefined ? report.activeRunIds : issues.flatMap((i) => (i.runId === null ? [] : [i.runId])) }, run, variable: { [PAUSE_VARIABLE]: live.variable }, notes: live.notes }, null, 2)] };
+  }
+  const c = report.control;
+  const paused = c.paused || isPaused(live.variable ?? undefined);
+  const lines = [
+    `control: ${c.issue === null ? 'not initialised' : `record rev ${c.rev ?? 'none'} on #${c.issue}, ${c.paused ? 'paused' : 'not paused'}`} (verified by the control workflow: ${run.url})`,
+    `now: ${paused ? 'PAUSED' : 'running'} (${variableText(live.variable)})`,
+    ...live.notes,
+    `installed release: ${report.factorySha.slice(0, 7)}; default branch at ${report.sourceSha.slice(0, 7)}`,
+  ];
+  if (o.issue !== undefined && issues.length === 0) lines.push(`#${o.issue} is not in flight`);
+  else if (issues.length === 0) lines.push('no issues in flight');
+  else lines.push(...issues.map(renderIssue));
+  const stray = report.activeRunIds.filter((id) => !report.issues.some((i) => i.runId === id));
+  if (o.issue === undefined && stray.length > 0) lines.push(`active runs no issue owns: ${stray.join(', ')}`);
+  return { code: 0, lines };
+}
+
+// ---- init -----------------------------------------------------------------------------------------------------------
+
+// Creates the control issue and its first record through the control workflow, then names the issue in the variable. Only
+// once the control caller is on the default branch and the signing key exists; refuses to run twice.
+export async function controlInit(h: Host, env: ControlEnv = realControlEnv()): Promise<string[]> {
+  const base = await defaultBranch(h.gh);
+  if ((await readRepoFile(h.gh, CONTROL_WORKFLOW_PATH, base)) === null) throw new Error(`${CONTROL_WORKFLOW_PATH} is not on ${base} yet; merge the install or upgrade PR first`);
+  const existing = await getVariable(h.gh, CONTROL_ISSUE_VARIABLE);
+  if (existing !== null && existing !== '') throw new Error(`${CONTROL_ISSUE_VARIABLE} is already ${JSON.stringify(existing)}; the control record exists`);
+  if (!(await secretNames(h.gh)).includes(SIGNING_SECRET)) throw new Error(`the ${SIGNING_SECRET} secret is missing, and the record is signed with it`);
+  const { report, run } = await fetchControlReport(h, env.nonce(), 'init', env);
+  const c = report.control;
+  if (c.issue === null || c.rev !== 1 || c.paused || c.result !== 'written') throw new Error(`the control workflow did not report a new, unpaused first record (${c.result}, rev ${c.rev ?? 'none'}); ${CONTROL_ISSUE_VARIABLE} was not set (${run.url})`);
+  // The workflow cannot set variables. Before this one is set, check with the CLI's own credential that the issue is what the report says: the factory's own.
+  const issue = await h.gh.call('GET', `/repos/${h.gh.repo}/issues/${c.issue}`);
+  if (str(dig(issue, 'user', 'login')) !== ROUTER_LOGIN || dig(issue, 'pull_request') !== undefined) throw new Error(`issue #${c.issue} is not an issue created by ${ROUTER_LOGIN}; ${CONTROL_ISSUE_VARIABLE} was not set (${run.url})`);
+  // Two inits at once, or a retry after a crash between the run and here, each create an issue; the first variable wins.
+  const raced = await getVariable(h.gh, CONTROL_ISSUE_VARIABLE);
+  if (raced !== null && raced !== '') throw new Error(`${CONTROL_ISSUE_VARIABLE} became ${JSON.stringify(raced)} while this init ran; the control issue #${c.issue} it created is not used and can be closed (${run.url})`);
+  await setVariable(h.gh, CONTROL_ISSUE_VARIABLE, String(c.issue));
+  return [`created control issue #${c.issue} (record rev 1, verified by the control workflow: ${run.url}) and set ${CONTROL_ISSUE_VARIABLE}=${c.issue}`];
+}

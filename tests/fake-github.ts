@@ -272,6 +272,9 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
       secretValues.set(n, value);
     },
     scopes: async () => repo.scopes,
+    downloadArtifact: async (id) => {
+      throw new Error(`the fake GitHub has no artifact ${id}`);
+    },
   };
   return { host, repo, factory, writes, secretValues };
 }

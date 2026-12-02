@@ -213,7 +213,7 @@ const INTERFACE_1: Record<string, string[]> = {
   router: ['interface!', 'dry_run', 'paused', 'control_issue', 'FACTORY_SIGNING_KEY!'],
   stage: ['interface!', 'stage!', 'issue!', 'attempt!', 'paused', 'control_issue', 'FACTORY_SIGNING_KEY!', 'CLAUDE_CODE_OAUTH_TOKEN!'],
   verify: ['interface!', 'issue!', 'attempt!', 'FACTORY_SIGNING_KEY!'],
-  control: ['interface!', 'mode!', 'control_issue', 'FACTORY_SIGNING_KEY!'],
+  control: ['interface!', 'mode!', 'control_issue', 'nonce', 'FACTORY_SIGNING_KEY!'],
 };
 
 test('the reusable workflows keep caller interface 1', () => {
@@ -417,10 +417,10 @@ test('guarded files: the planner lists agent instructions and manifest edits for
 
 // The control workflow writes the signed pause record. It is factory code with one narrow write, and the checks that
 // decide who may use it are in router/control-main.ts, driven by this run's own metadata.
-test('the control workflow holds issues: write and nothing else, and runs factory code only', () => {
+test('the control workflow holds issues: write and read permissions only, and runs factory code only', () => {
   const yml = read('.github/workflows/control.yml');
   const job = section(yml, 'control');
-  assert.match(job, /permissions: \{ contents: read, issues: write \}/);
+  assert.match(job, /permissions: \{ contents: read, actions: read, issues: write \}/);
   assert.doesNotMatch(job, /pull-requests|actions: write|contents: write|id-token/);
   const checkouts = [...job.matchAll(/uses: actions\/checkout@[^\n]*\n\s+with: ([^\n]*)/g)].map((m) => m[1] ?? '');
   assert.equal(checkouts.length, 1, 'one checkout');
@@ -447,6 +447,8 @@ test('the control workflow takes who and what only from run metadata, and never 
     ['FACTORY_TRIGGERING_ACTOR', 'github.triggering_actor'],
     ['FACTORY_CONTROL_MODE', 'inputs.mode'],
     ['FACTORY_CONTROL_ISSUE', 'inputs.control_issue'],
+    ['FACTORY_NONCE', 'inputs.nonce'],
+    ['FACTORY_SHA', 'job.workflow_sha'],
   ]) {
     assert.match(step, new RegExp(`${name}: \\$\\{\\{ ${(value ?? '').replace('.', '\\.')} \\}\\}`), name);
   }
@@ -461,7 +463,7 @@ test('the rendered control caller is dispatch-only, pinned once, and takes the i
   const on = caller.slice(caller.indexOf('\non:'), caller.indexOf('\npermissions:'));
   assert.match(on, /^\s{2}workflow_dispatch:$/m);
   assert.deepEqual([...on.matchAll(/^ {2}(\w+):/gm)].map((m) => m[1]), ['workflow_dispatch'], 'no other trigger');
-  assert.match(caller, /^permissions:\n {2}contents: read\n {2}issues: write\n\njobs:/m, 'a reusable workflow gets at most what its caller grants');
+  assert.match(caller, /^permissions:\n {2}contents: read\n {2}actions: read\n {2}issues: write\n\njobs:/m, 'a reusable workflow gets at most what its caller grants');
   assert.equal(caller.match(/a{40}/g)?.length, 1);
   assert.match(caller, /control\.yml@a{40}/);
   assert.match(caller, /control_issue: \$\{\{ vars\.FACTORY_CONTROL_ISSUE \}\}/);
@@ -473,9 +475,23 @@ test('the rendered control caller is dispatch-only, pinned once, and takes the i
   assert.match(caller, /FACTORY_SIGNING_KEY: \$\{\{ secrets\.FACTORY_SIGNING_KEY \}\}/);
 });
 
-test('control is rendered by the script but not yet part of the installed inventory (task 1.3 wires it)', () => {
-  assert.ok(!(CALLERS as readonly string[]).includes(CONTROL_CALLER));
+test('the control caller is part of the installed inventory, after the router and stage callers', () => {
+  assert.deepEqual([...CALLERS], ['factory-router.yml', 'factory-stage.yml', 'factory-control.yml']);
   assert.equal(CONTROL_CALLER, 'factory-control.yml');
+  assert.equal(CALLERS[0], 'factory-router.yml', 'upgrade reads the router caller first');
+});
+
+test('a successful control request uploads its report as an artifact, and nothing else is uploaded or downloaded', () => {
+  const yml = read('.github/workflows/control.yml');
+  const uploads = [...yml.matchAll(/uses: actions\/upload-artifact@([0-9a-f]{40}) # (v[\d.]+)\n\s+with: ([^\n]*)/g)];
+  assert.equal(uploads.length, 1);
+  assert.match(uploads[0]?.[3] ?? '', /name: factory-control-report, path: '\$\{\{ runner\.temp \}\}\/factory-control-report\/control-report\.json'/);
+  assert.match(uploads[0]?.[3] ?? '', /if-no-files-found: error/);
+  // The same pin the stage workflow uses; the step has no `if:`, so it runs only after the request step succeeded.
+  assert.match(read('.github/workflows/stage.yml'), new RegExp(`upload-artifact@${uploads[0]?.[1]}`));
+  assert.doesNotMatch(yml, /download-artifact|if: always\(\)|if: failure\(\)/);
+  assert.match(yml, /FACTORY_REPORT_DIR: \$\{\{ runner\.temp \}\}\/factory-control-report/);
+  assert.match(render(read(`templates/${CONTROL_CALLER}`), vars), /nonce: \$\{\{ inputs\.nonce \}\}/);
 });
 
 test('CI lints every workflow with actionlint, including control', () => {

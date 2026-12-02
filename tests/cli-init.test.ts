@@ -145,3 +145,24 @@ test('.gitignore gets .factory/ once, on its own line', () => {
   assert.equal(withFactoryIgnored('a\n.factory/\n'), null);
   assert.equal(withFactoryIgnored('/.factory\n'), null);
 });
+
+test('init never adds a caller pinned differently from the installed ones: mixed pins would stop the whole factory', async () => {
+  // A legacy install: router and stage pinned at PIN, no control caller.
+  const legacy = () => {
+    const f = fake(fakeRepo(), factoryWith());
+    const main = f.repo.branches.get('main');
+    const vars = callerVars('o/agent-factory', PIN, '*/30 * * * *');
+    for (const n of ['factory-router.yml', 'factory-stage.yml']) main?.set(`.github/workflows/${n}`, render(templates[n] ?? '', vars));
+    main?.set('.github/factory.json', '{ "version": 1, "roles": { "queue": ["alice"] }, "commands": { "test": "npm test" } }\n');
+    main?.set('.gitignore', '.factory/\n');
+    return f;
+  };
+  const newer = legacy();
+  const r = await init(newer.host, opts({ factoryRef: NEXT }));
+  assert.equal(newer.repo.branches.get('factory/install')?.get('.github/workflows/factory-control.yml'), undefined, 'not added at a pin the others do not have');
+  assert.match(r.next.join('\n'), new RegExp(`upgrade ${NEXT}`));
+  // At the pin they share, the missing caller is added.
+  const same = legacy();
+  await init(same.host, opts());
+  assert.equal(same.repo.branches.get('factory/install')?.get('.github/workflows/factory-control.yml'), render(templates['factory-control.yml'] ?? '', callerVars('o/agent-factory', PIN, '*/30 * * * *')));
+});

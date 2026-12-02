@@ -28,7 +28,10 @@ export function installed(change: (r: FakeRepo) => void = () => {}): Fake {
       ['FACTORY_SIGNING_KEY', '***'],
       ['CLAUDE_CODE_OAUTH_TOKEN', '***'],
     ]),
-    variables: new Map([['FACTORY_DRY_RUN', '1']]),
+    variables: new Map([
+      ['FACTORY_DRY_RUN', '1'],
+      ['FACTORY_CONTROL_ISSUE', '3'],
+    ]),
     workflow: { default_workflow_permissions: 'read', can_approve_pull_request_reviews: true },
     branchRules: { main: [{ type: 'pull_request', parameters: { required_approving_review_count: 1 } }] },
   });

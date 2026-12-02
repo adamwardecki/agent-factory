@@ -2,9 +2,11 @@
 // read as text (there's no YAML parser), so what it says about them is a hint, not a proof.
 
 import { CONFIG_PATH, ConfigError, isDryRun, isPaused } from '../router/config.ts';
+import { CONTROL_ISSUE_VARIABLE } from '../router/control-record.ts';
 import { defaultBranch, GitHubError, readRepoFile } from '../router/github.ts';
 import { dig, rows, str } from '../router/json.ts';
 import { parseRepoConfig } from '../router/repo-config.ts';
+import { CONTROL_CALLER } from '../scripts/render-callers.ts';
 import type { Host } from './host.ts';
 import {
   CALLER_PATHS,
@@ -127,10 +129,15 @@ async function contract(h: Host, base: string): Promise<Finding[]> {
     }
   }
 
+  const present = new Set<string>();
+  for (const path of CALLER_PATHS) if ((await readRepoFile(h.gh, path, base)) !== null) present.add(path);
   for (const path of CALLER_PATHS) {
     const text = await readRepoFile(h.gh, path, base);
     if (text === null) {
-      out.push(pending(path));
+      // The other callers are installed and this one is not: an install from before signed control. Unsigned status is
+      // never trusted, so a release that guards writes refuses to write until `upgrade` installs it.
+      const legacy = path.endsWith(`/${CONTROL_CALLER}`) && present.size > 0 && install === null;
+      out.push(legacy ? { level: 'error', check: 'callers', message: `${path} is missing on ${base}; this install predates signed control: run \`upgrade <sha>\` to install it (until then a factory release that guards writes refuses to write)` } : pending(path));
       continue;
     }
     const pin = parsePin(text);
@@ -157,6 +164,13 @@ async function contract(h: Host, base: string): Promise<Finding[]> {
   const labels = labelProblems(await labelNames(h.gh));
   if (labels.missing.length > 0) out.push({ level: 'error', check: 'labels', message: `missing labels: ${labels.missing.join(', ')}; init creates them` });
   for (const w of labels.wrongCase) out.push({ level: 'error', check: 'labels', message: wrongCaseMessage(w) });
+
+  // Pause and resume live in a signed record on a control issue that the control workflow creates once; the variable
+  // names it. Unset means a repo that has not run the control workflow's init: not paused by a record, and not able to
+  // pause by one either.
+  const control = await getVariable(h.gh, CONTROL_ISSUE_VARIABLE);
+  if (control === null || control === '') out.push({ level: 'warning', check: 'control', message: `control not initialised (${CONTROL_ISSUE_VARIABLE} is unset): pause and resume have no signed record yet; once the callers are merged, run init again to create it` });
+  else if (!/^[1-9]\d{0,8}$/.test(control)) out.push({ level: 'error', check: 'control', message: `${CONTROL_ISSUE_VARIABLE} is ${JSON.stringify(control)}, not an issue number: every guard treats a malformed control as paused` });
 
   const secrets = new Set(await secretNames(h.gh));
   if (!secrets.has(SIGNING_SECRET)) out.push({ level: 'error', check: 'secrets', message: `the ${SIGNING_SECRET} secret is missing; init generates it` });

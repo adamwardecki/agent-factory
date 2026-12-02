@@ -14,7 +14,11 @@ export type Host = {
   setSecret: (name: string, value: string) => Promise<void>;
   // The classic token scopes GitHub reports for the token; null when it reports none (a fine-grained token).
   scopes: () => Promise<string[] | null>;
+  // The zip of an Actions artifact of the target repo, at most MAX_ARTIFACT_BYTES.
+  downloadArtifact: (id: number) => Promise<Uint8Array>;
 };
+
+export const MAX_ARTIFACT_BYTES = 1024 * 1024;
 
 const REPO = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 
@@ -39,6 +43,17 @@ export function realHost(repo: string, factoryRepo: string): Host {
     setSecret: async (name, value) => {
       const r = spawnSync('gh', ['secret', 'set', name, '--repo', repo, '--app', 'actions'], { input: value, encoding: 'utf8' });
       if (r.status !== 0) throw new Error(`gh secret set ${name} failed: ${(r.stderr || r.stdout).trim()}`);
+    },
+    downloadArtifact: async (id) => {
+      // The API answers 302 with a signed URL on another host. The token goes to the API only, never to that host.
+      const api = await fetch(`https://api.github.com/repos/${repo}/actions/artifacts/${id}/zip`, { headers: { authorization: `Bearer ${token}`, 'x-github-api-version': '2022-11-28' }, redirect: 'manual' });
+      const location = api.headers.get('location');
+      if (api.status !== 302 || !location?.startsWith('https://')) throw new Error(`GitHub did not redirect the download of artifact ${id} (status ${api.status})`);
+      const res = await fetch(location);
+      if (!res.ok) throw new Error(`downloading artifact ${id} failed with ${res.status}`);
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (bytes.length > MAX_ARTIFACT_BYTES) throw new Error(`artifact ${id} is larger than ${MAX_ARTIFACT_BYTES} bytes`);
+      return bytes;
     },
     scopes: async () => {
       const res = await fetch('https://api.github.com/user', { headers: { authorization: `Bearer ${token}`, 'x-github-api-version': '2022-11-28' } });

@@ -47,3 +47,16 @@ test('upgrade refuses a release more than one version away, a downgrade, and an 
   await assert.rejects(upgrade(installed().host, 'd'.repeat(40)), /isn't a commit/);
   await assert.rejects(upgrade(fake(undefined, factoryWith()).host, NEXT), /run init first/);
 });
+
+test('upgrade adds the control caller to a legacy install, at the same pin as the others', async () => {
+  const f = installed((r) => r.branches.get('main')?.delete('.github/workflows/factory-control.yml'));
+  const r = await upgrade(f.host, NEXT);
+  assert.equal(r.pr, 100);
+  const files = f.repo.branches.get(`factory/upgrade-${NEXT.slice(0, 7)}`);
+  assert.deepEqual(CALLER_PATHS.map((p) => parsePin(files?.get(p) ?? '')?.sha), [NEXT, NEXT, NEXT]);
+  // Callers that already pin the target, but lack the control caller, still get a PR.
+  const half = installed((r) => r.branches.get('main')?.delete('.github/workflows/factory-control.yml'));
+  half.factory.commits = factoryWith({ [PIN]: [1, 1], [NEXT]: [1, 1] }).commits;
+  const same = await upgrade(half.host, PIN);
+  assert.equal(same.pr, 100, same.message);
+});

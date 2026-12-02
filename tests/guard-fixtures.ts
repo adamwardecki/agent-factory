@@ -57,6 +57,7 @@ export function world(st: FactoryState | null = state('building'), opts: { pins?
   const wf = (n: string) => `.github/workflows/${n}`;
   files?.set(wf('factory-router.yml'), routerCaller());
   files?.set(wf('factory-stage.yml'), stageCaller());
+  files?.set(wf('factory-control.yml'), controlCaller());
   for (const [n, t] of Object.entries(opts.pins ?? {})) t === null ? files?.delete(wf(n)) : files?.set(wf(n), t);
   const f = fake(repo);
   const lenient = leniently(f);

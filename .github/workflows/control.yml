@@ -17,6 +17,8 @@ on:
       interface: { type: number, required: true }
       mode: { type: string, required: true }
       control_issue: { type: string, required: false, default: '' }
+      # The CLI's name for one dispatch (it is also in the caller's run name). Optional: a run started by hand has none.
+      nonce: { type: string, required: false, default: '' }
     secrets:
       FACTORY_SIGNING_KEY: { required: true }
 
@@ -28,8 +30,9 @@ jobs:
     # to 100) instead of replacing the pending one: a pause must not be dropped because a newer request arrived.
     # actionlint doesn't know the key yet.
     concurrency: { group: 'factory-control-${{ github.repository }}', cancel-in-progress: false, queue: max }
-    # issues: write only to create the control issue and append its records; contents: read for factory.json.
-    permissions: { contents: read, issues: write }
+    # issues: write only to create the control issue and append its records; contents: read for factory.json and the PR
+    # branches; actions: read to list the active stage runs for a status report. Nothing else, and no repository write.
+    permissions: { contents: read, actions: read, issues: write }
     steps:
       - name: Check the caller interface
         env: { INTERFACE: '${{ inputs.interface }}' }
@@ -45,9 +48,17 @@ jobs:
           FACTORY_SIGNING_KEY: ${{ secrets.FACTORY_SIGNING_KEY }}
           FACTORY_CONTROL_MODE: ${{ inputs.mode }}
           FACTORY_CONTROL_ISSUE: ${{ inputs.control_issue }}
+          FACTORY_NONCE: ${{ inputs.nonce }}
+          FACTORY_SHA: ${{ job.workflow_sha }}
+          FACTORY_REPORT_DIR: ${{ runner.temp }}/factory-control-report
           FACTORY_EVENT_NAME: ${{ github.event_name }}
           FACTORY_REF: ${{ github.ref }}
           FACTORY_RUN_ATTEMPT: ${{ github.run_attempt }}
           FACTORY_ACTOR: ${{ github.actor }}
           FACTORY_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           FACTORY_AUTH_MODE: oauth_token
+      # What the CLI reads: a request that succeeded leaves a report (router/control-report.ts); one that failed leaves
+      # none. A job summary has no REST endpoint, so the report is an artifact of this run, which the CLI checks against
+      # the run's own metadata (workflow path, ref, attempt, actor, title nonce) before it believes a word of it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: factory-control-report, path: '${{ runner.temp }}/factory-control-report/control-report.json', retention-days: 1, if-no-files-found: error }

@@ -1,6 +1,7 @@
 import { CONFIG_PATH } from '../router/config.ts';
 import { defaultBranch, readRepoFile } from '../router/github.ts';
 import { parseRepoConfig } from '../router/repo-config.ts';
+import type { ControlEnv } from './control.ts';
 import { doctor, hasErrors, INSTALL_BRANCH, preflight, report } from './doctor.ts';
 import { checkRepo, type Host, realHost } from './host.ts';
 import { firstConfig, type InitOptions, init } from './init.ts';
@@ -12,6 +13,8 @@ export type WizardOptions = {
   repo: string; login: string; factoryRepo: string; factoryRef: string; templates: Record<string, string>;
   defaults: ProjectDefaults | ((repo: string) => ProjectDefaults | Promise<ProjectDefaults>);
   credentials: (repo: string) => Promise<boolean>;
+  // Lets init create the control record when the callers are already merged (the real CLI passes it; tests do not).
+  control?: ControlEnv;
 };
 
 export async function runWizard(o: WizardOptions, ui: WizardUI, hostFor: (repo: string, factory: string) => Host = realHost): Promise<void> {
@@ -31,7 +34,7 @@ export async function runWizard(o: WizardOptions, ui: WizardUI, hostFor: (repo: 
   const base = await defaultBranch(h.gh);
   const pending = await openPullFrom(h.gh, INSTALL_BRANCH);
   const existing = await readRepoFile(h.gh, CONFIG_PATH, base) ?? (pending !== null ? await readRepoFile(h.gh, CONFIG_PATH, INSTALL_BRANCH) : null);
-  const opts: InitOptions = { factoryRef: o.factoryRef, templates: o.templates, sweep: '*/30 * * * *', queue: [], node: null, python: null, install: null, test: null, lint: null, typecheck: null };
+  const opts: InitOptions = { factoryRef: o.factoryRef, templates: o.templates, sweep: '*/30 * * * *', queue: [], node: null, python: null, install: null, test: null, lint: null, typecheck: null, ...(o.control ? { control: o.control } : {}) };
   ui.stage(2, 'CONFIGURE YOUR CHECKS');
   let config: string;
   if (existing !== null) {

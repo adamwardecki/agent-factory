@@ -31,7 +31,7 @@ The pipeline, the router's state machine and the safety rules stay as they are t
 | Per-repo setup | An **install contract** (see below) that any installer can meet. The default installer is a zero-dependency CLI (`init`, `doctor`, `upgrade`). A Terraform module is an optional layer for people who manage many repos. |
 | Per-repo config | `.github/factory.json`, read from the default branch only, owned by the repo and changed by pull request. JSON, because Node has no YAML parser and the factory takes no dependencies. |
 | Trust in factory comments | HMAC signatures with a per-repo key generated at install time, outside Terraform. They replace the GraphQL "who edited it" checks. |
-| Stopping it | `FACTORY_PAUSED`, an Actions variable no installer manages, so anyone with admin access can stop the factory in one command. |
+| Stopping it | `factory pause`: the `FACTORY_PAUSED` Actions variable (no installer manages it; it stops new jobs at once) plus a signed pause record written by the control workflow (which stops running jobs at their next guard). Anyone with admin access can still stop the factory with `gh variable set FACTORY_PAUSED --body 1`. |
 | First adopter | `job-tracker-mcp`. Its in-repo factory is removed once the standalone one has merged a PR there. |
 
 ## Out of scope
@@ -55,7 +55,7 @@ The pipeline, the router's state machine and the safety rules stay as they are t
 | Path | What |
 |---|---|
 | `router/` | The current `factory/*.ts` (decide, events, snapshot, github, context, globs, markers), plus the config loader, `sign.ts` (HMAC), `prepare.ts` (stage context), `publish.ts` (stage output → GitHub writes) and the output contracts. Node 22.18+, type stripping, no dependencies. |
-| `cli/` | `factory.ts`: `init`, `doctor`, `upgrade`, `rotate-key`, `pause`, `resume`. Node plus the `gh` CLI, no dependencies. |
+| `cli/` | `factory.ts`: `init`, `doctor`, `upgrade`, `rotate-key`, `pause`, `resume`, `status`. Node plus the `gh` CLI, no dependencies. |
 | `skills/factory-{plan,build,review,fix}/` | The stage prompts, rewritten for file outputs (see Stages). |
 | `skills/factory-pr/` | The default PR skill, used when a repo sets no `prSkill`. |
 | `skills.lock.json` | The Matt Pocock skills pin (repo plus commit SHA). It moves out of target repos. |
@@ -64,7 +64,7 @@ The pipeline, the router's state machine and the safety rules stay as they are t
 | `.github/workflows/stage.yml`, `stage-oidc.yml` | Reusable workflows: the `prepare`, `agent` and `publish` jobs, one file per auth mode. `stage-oidc.yml` arrives in phase 4. |
 | `.github/workflows/verify.yml` | Reusable workflow: the `prepare`, `verify` and `report` jobs. The factory's restricted CI. |
 | `scripts/sandboxed.sh` | Runs one configured command in bubblewrap with a clean environment (the verify job). |
-| `templates/` | The two caller workflows. The CLI, `scripts/render-callers.ts` and the Terraform module all render these. |
+| `templates/` | The three caller workflows (router, stage, control). The CLI, `scripts/render-callers.ts` and the Terraform module all render these. |
 | `presets/` | Toolchain presets (`node.json`, `python.json`, `go.json`): default setup, commands and risky paths. |
 | `terraform/modules/factory-repo/`, `terraform/examples/` | The optional module and its examples. |
 | `tests/` | `node:test` suites, plus `terraform test` with a mock provider. |
@@ -83,7 +83,7 @@ A repo runs the factory when these exist. Nothing else is required, and any tool
 
 | What | Detail |
 |---|---|
-| Two caller workflows | `.github/workflows/factory-router.yml` and `factory-stage.yml` on the default branch, rendered from `templates/`. |
+| Three caller workflows | `.github/workflows/factory-router.yml`, `factory-stage.yml` and `factory-control.yml` (the signed pause record and `status`) on the default branch, rendered from `templates/`. All three pin one commit. A legacy install without the control caller gets an `upgrade` diagnostic from `doctor`, and a release that guards writes refuses to write until it is installed. |
 | Config | `.github/factory.json` on the default branch. |
 | Labels | The `agent:*` stage labels and the three triage labels. |
 | `.gitignore` | Lists `.factory/`, the agents' working directory. Git already ignores it in the agent job, but linters that read `.gitignore` don't know that. |
@@ -206,9 +206,14 @@ Three files. None of them contains factory logic.
   - review runs only on `pr.headSha == verifiedSha`;
   - ready needs `pr.headSha == review.sha == verifiedSha` and a clean review;
   - a head that moved goes back through the gate and verify.
-- **Pause.** When `FACTORY_PAUSED` holds anything other than nothing or exactly `0`, the router logs and exits, and
-  the publish job writes nothing. After `resume`, the sweep treats a stage that finished meanwhile as a failed
-  attempt and retries it under the normal limits.
+- **Pause.** The truth is a signed record on a control issue (written only by the control workflow, see
+  `docs/superpowers/specs/2026-12-02-signed-control-record-design.md`), plus the `FACTORY_PAUSED` value a run captured
+  when it started, which can only add protection. Immediately before every write the router and the publish job
+  re-read the record; paused (or unreadable) they write nothing, except that an authorized `/stop` still persists its
+  blocked state and cancels. A job that starts after `pause` stops at its first guard; a running job stops at its next
+  guard once the record is readable (normally one workflow run); a request already sent can finish and nothing is rolled
+  back. After `resume`, the sweep treats a stage that finished meanwhile as a failed attempt and retries it under the
+  normal limits.
 - **Dry run** logs the actions and writes nothing, as today.
 - **Versioned interfaces:**
   - The caller passes `interface: 1`. The reusable workflows refuse a number they don't know, with an error
@@ -274,7 +279,9 @@ It runs after `agent` (`needs: agent`, `if: always()`).
   1. **Collect:** local only. It reads and checks every output file and the bundle against the stage's contract,
      and returns the list of writes. A failure here means nothing was written.
   2. **Write:** each write runs in turn. Immediately before each one, publish re-reads the signed state and stops
-     if the issue is no longer at this stage and attempt, or the factory is paused.
+     if the issue is no longer at this stage and attempt, an authorized `/stop` is pending, an installed caller pin is
+     not the running release, or the factory is paused (the signed control record, or `FACTORY_PAUSED`). A publish that
+     stopped fails its job, so the stage is reported as failed, not as a success.
 - **Writes are idempotent per attempt,** so a retry after a partial failure is safe:
   - a comment or review that already carries this attempt isn't posted twice;
   - the factory's open PR is updated rather than duplicated;
@@ -522,7 +529,7 @@ repo and acts on what it finds, so running it twice is safe: the second run writ
   1. Runs the `doctor` checks that can fail before anything exists, and stops on an error.
   2. Creates the labels that are missing. Sets `FACTORY_DRY_RUN` to `1` if it's unset. Generates
      `FACTORY_SIGNING_KEY` if the secret is missing. Turns on "Actions may create pull requests".
-  3. Opens a pull request from `factory/install` with the two caller workflows, the `.factory/` line in
+  3. Opens a pull request from `factory/install` with the three caller workflows (router, stage and control), the `.factory/` line in
      `.gitignore` and, if the repo has none, a first `factory.json` from the flags (`--queue`, `--test`,
      `--install`, `--lint`, `--typecheck`, `--node`, `--python`; `--preset` arrives with presets in phase 5). The
      flags are checked with the router's own config parser before init writes anything. A pull request, not a push
@@ -553,7 +560,16 @@ repo and acts on what it finds, so running it twice is safe: the second run writ
   new state version also waits until no issue in flight still holds a state older than the pinned release's.
   `init` never moves a pin: it leaves installed callers as they are and says to run `upgrade`.
 - **`rotate-key`** replaces the signing key (see Trust).
-- **`pause`** and **`resume`** set `FACTORY_PAUSED`. `gh variable set FACTORY_PAUSED --body 1` does the same.
+- **`pause`**, **`resume`** and **`status`** drive the control workflow. `pause` sets `FACTORY_PAUSED`, dispatches the
+  workflow in `pause` mode, finds the exact run by a nonce in its title, checks the run (workflow path, default branch,
+  run attempt 1, the person who dispatched it, conclusion `success`) and reads the report artifact it uploaded,
+  checked against the run again. It says **confirmed** or **variable only**; `rev=none`, `cancelled` and `failure`
+  are not confirmed, and the variable stays set. `resume` first takes a fresh `status` report (refused when an issue's
+  signature is not `ok`, a state is from a newer release, an active run belongs to no issue's current attempt, or the
+  installed callers are not one release), then dispatches `resume`, and deletes the variable only after that is
+  confirmed. `status` shows only what a verified run reported. `pause --cancel-active` cancels the factory's own stage
+  runs and reports cancellation failures apart from the pause. `init` creates the control issue the first time it
+  runs with the callers merged. `gh variable set FACTORY_PAUSED --body 1` still pauses new jobs by itself.
 
 ## Terraform module `factory-repo` (optional)
 
@@ -573,7 +589,7 @@ It manages settings, and files only on request. It holds no secret, so any backe
 
 | Resource | What |
 |---|---|
-| `github_repository_file` × 2 (`manage_files`) | The two caller workflows, committed to the default branch. With `manage_files = false`, `init` and `upgrade` own them through pull requests. |
+| `github_repository_file` × 3 (`manage_files`) | The three caller workflows, committed to the default branch (the module must add `factory-control.yml`, which `scripts/render-callers.ts` now renders with the others). With `manage_files = false`, `init` and `upgrade` own them through pull requests. |
 | `github_repository_file` (`manage_files`) | `factory.json`, created once (`overwrite_on_create = false`) with `ignore_changes` on its content. The repo owns it afterwards. |
 | `github_issue_label` | The `agent:*` and triage labels. |
 | `github_actions_variable` | `FACTORY_DRY_RUN`, created as `1` with `ignore_changes` on its value, so going live isn't drift. `FACTORY_PAUSED` is never managed. |
@@ -652,7 +668,7 @@ Done 2026-11-14; see "Adoption: job-tracker-mcp" for what differed.
   - review requests: whoever queued, then the first login, then none;
   - admission: slots filled oldest first, `waiting` issues ahead of queued ones, rebases ahead of both, never
     more than `maxActive` active after a sweep or an event;
-  - pause: the router and publish write nothing; a stage that finished meanwhile is retried after resume;
+  - pause: the router and publish write nothing (an authorized `/stop` still persists); a stage that finished meanwhile is retried after resume;
   - state versions: the previous version is read and rewritten; a newer one is left alone.
 - **The four scenarios the plan review asked for.** `publish` takes injectable `gh` and `git`, so these run
   without a network:

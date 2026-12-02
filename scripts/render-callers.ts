@@ -6,11 +6,11 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const CALLERS = ['factory-router.yml', 'factory-stage.yml'] as const;
-// The control caller (signed pause and resume records) is rendered here but not yet in CALLERS: init, upgrade, the
-// wizard and doctor install and check every entry of CALLERS, and teaching them this caller is Task 1.3 of the control
-// plan. Until then it is installed by running this script.
+// The control caller (signed pause and resume records) is installed with the others: init, upgrade, the wizard and
+// doctor write and check every entry, and the guards refuse to write while any is missing or pinned elsewhere. The
+// router caller stays first: `upgrade` reads the pin from CALLERS[0].
 export const CONTROL_CALLER = 'factory-control.yml';
+export const CALLERS = ['factory-router.yml', 'factory-stage.yml', CONTROL_CALLER] as const;
 
 export function render(template: string, vars: Record<string, string>): string {
   return template.replace(/\$\$\{|\$\{(\w+)\}/g, (m, name: string | undefined) => {
@@ -34,5 +34,5 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (!repo || !ref || !cron || !outDir) throw new Error('usage: render-callers.ts <owner/repo of agent-factory> <factory_ref sha> <cron> <out dir>');
   const vars = callerVars(repo, ref, cron);
   mkdirSync(outDir, { recursive: true });
-  for (const f of [...CALLERS, CONTROL_CALLER]) writeFileSync(join(outDir, f), render(readFileSync(new URL(`../templates/${f}`, import.meta.url), 'utf8'), vars));
+  for (const f of CALLERS) writeFileSync(join(outDir, f), render(readFileSync(new URL(`../templates/${f}`, import.meta.url), 'utf8'), vars));
 }

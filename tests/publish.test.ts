@@ -15,7 +15,7 @@ import { dig, str } from '../router/json.ts';
 import { type FactoryState, renderState } from '../router/markers.ts';
 import { collect, type Deps, exitCodeFor, type Files, fsFiles, inputFromEnv, type PublishInput, publish, type Write } from '../router/publish.ts';
 import { sign, verify } from '../router/sign.ts';
-import { NOT_PAUSED, PAUSED, routerCaller, stageCaller } from './guard-fixtures.ts';
+import { controlCaller, NOT_PAUSED, PAUSED, routerCaller, stageCaller } from './guard-fixtures.ts';
 
 const KEY = 'k'.repeat(64);
 const BOT = 'github-actions[bot]';
@@ -70,6 +70,7 @@ function fakeGh(state: FactoryState | null, opts: { openPull?: number; onRead?: 
   const files = new Map<string, string>([
     ['.github/workflows/factory-router.yml', routerCaller(FACTORY)],
     ['.github/workflows/factory-stage.yml', stageCaller(FACTORY)],
+    ['.github/workflows/factory-control.yml', controlCaller(FACTORY)],
   ]);
   let id = 100;
   const post = (n: number, body: string, login = BOT, at = '2026-11-10T10:00:00Z') => threads.set(n, [...(threads.get(n) ?? []), { id: id++, node_id: `n${id}`, user: { login }, body, created_at: at }]);

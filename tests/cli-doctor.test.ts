@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { doctor, preflight, report } from '../cli/doctor.ts';
+import { CALLER_PATHS } from '../cli/repo.ts';
 import { factoryWith, installed, messages, PIN } from './cli-fixtures.ts';
 import type { FakeRepo } from './fake-github.ts';
 
@@ -38,6 +39,9 @@ test('each doctor check fires on its fixture', async () => {
     ['other factory', edit('.github/workflows/factory-stage.yml', 'o/agent-factory', 'x/fork'), 'warning', /pins x\/fork, not o\/agent-factory/],
     ['other interface', edit('.github/workflows/factory-router.yml', 'interface: 1', 'interface: 2'), 'error', /caller interface 2/],
     ['no pin', set('.github/workflows/factory-router.yml', 'name: factory-router\n'), 'error', /no pinned/],
+    ['legacy install without the control caller', (r) => { r.branches.get('main')?.delete('.github/workflows/factory-control.yml'); }, 'error', /factory-control\.yml is missing on main; this install predates signed control: run `upgrade <sha>`/],
+    ['control not initialised', (r) => { r.variables.delete('FACTORY_CONTROL_ISSUE'); }, 'warning', /control not initialised \(FACTORY_CONTROL_ISSUE is unset\)/],
+    ['control issue variable is not an issue number', (r) => { r.variables.set('FACTORY_CONTROL_ISSUE', 'x'); }, 'error', /FACTORY_CONTROL_ISSUE is "x", not an issue number/],
     ['no labels', (r) => { r.labels.delete('agent:queued'); }, 'error', /missing labels: agent:queued/],
     ['no signing key', (r) => { r.secrets.delete('FACTORY_SIGNING_KEY'); }, 'error', /FACTORY_SIGNING_KEY secret is missing/],
     ['no Claude token', (r) => { r.secrets.delete('CLAUDE_CODE_OAUTH_TOKEN'); }, 'error', /claude setup-token/],
@@ -60,7 +64,7 @@ test('without admin access doctor says so and stops, instead of failing on the s
 
 test('doctor checks the callers\' interface against the release they pin, not against this clone', async () => {
   const f = installed((r) => {
-    for (const p of ['.github/workflows/factory-router.yml', '.github/workflows/factory-stage.yml']) r.branches.get('main')?.set(p, (r.branches.get('main')?.get(p) ?? '').replace('interface: 1', 'interface: 2'));
+    for (const p of CALLER_PATHS) r.branches.get('main')?.set(p, (r.branches.get('main')?.get(p) ?? '').replace('interface: 1', 'interface: 2'));
   });
   f.factory.commits = factoryWith({ [PIN]: [2, 1] }).commits;
   assert.doesNotMatch(messages(await doctor(f.host), 'error'), /interface/);

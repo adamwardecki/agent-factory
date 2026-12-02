@@ -102,8 +102,12 @@ test('installed caller pins must all equal the commit the guard runs from', asyn
   assert.equal(await mismatch({ 'factory-router.yml': routerCaller(OTHER_SHA) }), 'pin-mismatch');
   assert.equal(await mismatch({ 'factory-stage.yml': stageCaller(SHA, OTHER_SHA) }), 'pin-mismatch', 'one stale pin among several is a mismatch');
   assert.equal(await mismatch({ 'factory-stage.yml': stageCaller(OTHER_SHA, SHA) }), 'pin-mismatch');
-  assert.equal(await mismatch({ 'factory-control.yml': controlCaller(OTHER_SHA) }), 'pin-mismatch', 'the control caller counts when it is installed');
+  assert.equal(await mismatch({ 'factory-control.yml': controlCaller(OTHER_SHA) }), 'pin-mismatch', 'the control caller counts like the others');
   assert.equal(await mismatch({ 'factory-control.yml': controlCaller(SHA) }), 'allowed');
+  // A legacy install has no control caller: unsigned status is never trusted, so nothing is written until it has one.
+  assert.equal(await mismatch({ 'factory-control.yml': null }), 'pin-unreadable', 'the control caller is required');
+  assert.equal(await mismatch({ 'factory-control.yml': 'name: factory-control\n' }), 'pin-unreadable', 'a control caller with no pin');
+  await assert.rejects(checkPins(world(state('building'), { pins: { 'factory-control.yml': null } }).gh, 'main', SHA), /factory-control\.yml is missing.*upgrade/);
   assert.equal(await mismatch({ 'factory-router.yml': null }), 'pin-unreadable', 'a required caller that is gone');
   assert.equal(await mismatch({ 'factory-stage.yml': 'name: factory-stage\n' }), 'pin-unreadable', 'a caller with no pin');
   assert.equal(await mismatch({ 'factory-stage.yml': stageCaller('main') }), 'pin-mismatch', 'a moving ref is not a pin');

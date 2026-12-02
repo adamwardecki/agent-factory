@@ -3,15 +3,21 @@
 // append the next one, status only reads. Factory code only: no target checkout, no model. Everything that decides who
 // may write comes from GitHub's metadata for this run and from factory.json on the default branch, never from a
 // dispatch input; the mode is the only input and it only picks among four fixed behaviours.
+// A request that succeeds also writes a report (control-report.ts) for the workflow to upload as an artifact: what the CLI
+// reads to learn the outcome, because a job summary has no REST endpoint. A status request additionally verifies every
+// in-flight issue's signed state with the key. A request that fails writes no report.
 // Env: GITHUB_REPOSITORY, GITHUB_TOKEN, FACTORY_SIGNING_KEY, FACTORY_CONTROL_MODE, FACTORY_CONTROL_ISSUE (the caller's
-// vars.FACTORY_CONTROL_ISSUE), FACTORY_EVENT_NAME, FACTORY_REF, FACTORY_RUN_ATTEMPT, FACTORY_ACTOR,
-// FACTORY_TRIGGERING_ACTOR, optionally FACTORY_AUTH_MODE and GITHUB_STEP_SUMMARY.
+// vars.FACTORY_CONTROL_ISSUE), FACTORY_NONCE (the CLI's, from the dispatch), FACTORY_SHA (job.workflow_sha), GITHUB_SHA,
+// GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, FACTORY_EVENT_NAME, FACTORY_REF, FACTORY_RUN_ATTEMPT, FACTORY_ACTOR,
+// FACTORY_TRIGGERING_ACTOR, FACTORY_REPORT_DIR, optionally FACTORY_AUTH_MODE and GITHUB_STEP_SUMMARY.
 
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { type Authority, createAuthority, hasLevels, holdsAny, isBot, parseRoles, type Role, type Roles } from './authority.ts';
 import { CONFIG_PATH, ConfigError } from './config.ts';
 import { isPausedNow } from './control.ts';
 import { CONTROL_ISSUE_VARIABLE, type ControlRecord, type ControlState, readControl, renderControlRecord } from './control-record.ts';
+import { baseReport, type ControlReport, factsOf, headLine, inspectControl, parseHead, REPORT_FILE, type Result } from './control-report.ts';
 import { client, collaboratorRole, createComment, defaultBranch, type Gh, readRepoFile } from './github.ts';
 import { dig, num } from './json.ts';
 import { type AuthMode, parseAuthMode } from './repo-config.ts';
@@ -64,11 +70,9 @@ const isMode = (m: string): m is ControlMode => (CONTROL_MODES as readonly strin
 
 // What the run summary says about a state. The CLI reads the first line (mode, result, issue, rev, comment id) of a
 // run that concluded success; every chain record follows, so a record deleted to roll the control back shows.
-function describe(mode: ControlMode, result: string, s: ControlState, note?: string): string[] {
-  const paused = s.record?.paused === true || s.retired || s.broken !== undefined;
-  const head = `factory-control: mode=${mode} result=${result} issue=${s.issue ?? 'none'} rev=${s.record?.rev ?? 'none'} comment=${s.commentId ?? 'none'} paused=${paused}`;
+function describe(mode: ControlMode, result: Result, s: ControlState, note?: string): string[] {
   const history = (s.records ?? []).map((r) => `record: rev=${r.rev} comment=${r.commentId ?? 'none'} paused=${r.paused}`);
-  return [head, ...(note ? [note] : []), ...history];
+  return [headLine(factsOf(mode, result, s)), ...(note ? [note] : []), ...history];
 }
 
 // Who is asking, from the run's metadata: refuses with a message, or passes. Nothing here reads an input.
@@ -168,13 +172,24 @@ export async function runControl(gh: Gh, key: string, run: ControlRun, now: Date
     if (mode === 'init') return await init(gh, key, run, now);
     if (mode === 'status') {
       const state = await readControl(gh, key, run.controlIssue);
-      if (state.uninitialised) return out(true, 'factory-control: mode=status result=unchanged issue=none rev=none comment=none paused=false', 'control is not initialised');
+      if (state.uninitialised) return out(true, ...describe('status', 'unchanged', state, 'control is not initialised'));
       return out(true, ...describe('status', 'unchanged', state, `effective now: ${isPausedNow(state, undefined) ? 'paused' : 'not paused'} by the record`));
     }
     return await change(gh, key, run, mode, now);
   } catch (err) {
     return out(false, `${mode}: could not read or write the control record: ${errorText(err).split('\n')[0]?.slice(0, 300)}`);
   }
+}
+
+export type ReportRun = { nonce: string; factorySha: string; sourceSha: string; runId: number; runAttempt: number };
+
+// The report of a request that succeeded: what it did (the summary's head line) and, for status, every in-flight issue
+// verified with the key. null when the outcome's first line is not a head line, which is a bug here, not a result.
+export async function buildReport(gh: Gh, key: string, outcome: ControlOutcome, run: ReportRun): Promise<ControlReport | null> {
+  const facts = parseHead(outcome.lines[0] ?? '');
+  if (!outcome.ok || facts === null) return null;
+  if (facts.mode === 'status') return inspectControl(gh, key, run.nonce, { ...run, facts });
+  return baseReport(run.nonce, gh.repo, { ...run, facts });
 }
 
 function env(name: string): string {
@@ -195,10 +210,32 @@ async function main(): Promise<void> {
     triggeringActor: process.env.FACTORY_TRIGGERING_ACTOR ?? '',
     authMode: process.env.FACTORY_AUTH_MODE ?? '',
   };
-  const outcome = await runControl(gh, env('FACTORY_SIGNING_KEY'), run, new Date());
+  const key = env('FACTORY_SIGNING_KEY');
+  const outcome = await runControl(gh, key, run, new Date());
   for (const l of outcome.lines) console.log(l);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${outcome.lines.map((l) => `- ${l}`).join('\n')}\n`);
   if (!outcome.ok) process.exit(1);
+  let report: ControlReport | null;
+  try {
+    report = await buildReport(gh, key, outcome, {
+      nonce: process.env.FACTORY_NONCE ?? '',
+      factorySha: env('FACTORY_SHA'),
+      sourceSha: env('GITHUB_SHA'),
+      runId: Number(env('GITHUB_RUN_ID')),
+      runAttempt: Number(env('GITHUB_RUN_ATTEMPT')),
+    });
+  } catch (err) {
+    // A request that cannot be reported as confirmed is not confirmed: the run fails, and the CLI says so.
+    console.error(`the control report could not be built: ${errorText(err).split('\n')[0]}`);
+    process.exit(1);
+  }
+  if (report === null) {
+    console.error('the control request produced no report');
+    process.exit(1);
+  }
+  const dir = env('FACTORY_REPORT_DIR');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, REPORT_FILE), `${JSON.stringify(report)}\n`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

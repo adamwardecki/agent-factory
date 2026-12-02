@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { CALLERS } from '../scripts/render-callers.ts';
+import { realControlEnv } from './control.ts';
 import { repoFromRemote } from './host.ts';
 import { runWizard } from './wizard.ts';
 import { defaultsForRepository } from './wizard-project.ts';
@@ -41,6 +42,7 @@ export async function wizardMain(argv: string[]): Promise<void> {
     login: read('gh', ['api', '--hostname', 'github.com', 'user', '--jq', '.login']),
     factoryRepo: repoFromRemote(git('remote', 'get-url', 'origin')),
     factoryRef, templates,
+    control: realControlEnv(),
     defaults: (target) => defaultsForRepository(project, localRepo, target, (question) => ui.confirm(question)),
     async credentials(target) {
       if (!(await ui.confirm('Set the Claude token now?'))) return false;

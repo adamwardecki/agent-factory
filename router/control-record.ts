@@ -156,7 +156,7 @@ const malformed = (what: string): never => {
 // The comment pages, newest page first, each page oldest to newest; the issue's author comes with the first one.
 // null when the issue does not exist (GraphQL answers NOT_FOUND for it, also for a pull request's number). Any other
 // failure throws: a control that cannot be read is never "not paused".
-async function fetchThread(gh: Gh, issue: number): Promise<{ author: string; comments: ControlComment[] } | null> {
+export async function fetchThread(gh: Gh, issue: number): Promise<{ author: string; comments: ControlComment[] } | null> {
   const [owner = '', name = ''] = gh.repo.split('/');
   const pages: ControlComment[][] = [];
   let author = '';

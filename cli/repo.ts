@@ -1,13 +1,15 @@
 // Reads and writes on the target repo that more than one command needs: labels, variables, secrets, the callers'
 // pin, the issues in flight, and the pull request every file change goes through.
 
-import { LABEL_PREFIX, ROUTER_WORKFLOW_FILE, STAGE_WORKFLOW_FILE, STAGES, stageLabel, TRIAGE_READY, TRIAGE_STOP } from '../router/config.ts';
+import { LABEL_PREFIX, STAGES, stageLabel, TRIAGE_READY, TRIAGE_STOP } from '../router/config.ts';
 import { defaultBranch, type Gh, GitHubError, openIssuesWithLabel, paged, readRepoFile } from '../router/github.ts';
 import { dig, num, rows, str } from '../router/json.ts';
+import { CALLERS } from '../scripts/render-callers.ts';
 
 // Every label the factory sets: a stage label for each stage but done (done carries none), and the planner's three.
 export const FACTORY_LABELS: readonly string[] = [...STAGES.filter((s) => s !== 'done').map(stageLabel), TRIAGE_READY, ...TRIAGE_STOP];
-export const CALLER_PATHS = [ROUTER_WORKFLOW_FILE, STAGE_WORKFLOW_FILE].map((f) => `.github/workflows/${f}`);
+// Every installed caller, the router's first.
+export const CALLER_PATHS = CALLERS.map((f) => `.github/workflows/${f}`);
 export const SIGNING_SECRET = 'FACTORY_SIGNING_KEY';
 export const CLAUDE_SECRET = 'CLAUDE_CODE_OAUTH_TOKEN';
 

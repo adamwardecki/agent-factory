@@ -106,27 +106,23 @@ export function parsePins(text: string): string[] {
 }
 
 const SHA = /^[0-9a-f]{40}$/;
-// The callers the installer writes on the default branch. The router and stage callers are required; the control caller
-// counts when it is installed (it joins the installed set in Task 1.3).
-const REQUIRED_CALLERS = ['factory-router.yml', 'factory-stage.yml'] as const;
-const OPTIONAL_CALLERS = ['factory-control.yml'] as const;
+// The callers the installer writes on the default branch. All three are required: a legacy install without the control
+// caller has no signed status and no way to resume safely, so nothing is written until `upgrade` installs it.
+const REQUIRED_CALLERS = ['factory-router.yml', 'factory-stage.yml', 'factory-control.yml'] as const;
 
 // Blocks unless every installed caller pins exactly `factorySha`, the commit of the reusable workflow that is running.
 // A mixed set (an upgrade merged while a job ran, or by hand) must not keep working until someone reconciles it.
 export async function checkPins(gh: Gh, ref: string, factorySha: string): Promise<void> {
   if (!SHA.test(factorySha)) throw new ControlBlocked('pin-mismatch', `the running factory commit ${JSON.stringify(factorySha)} is not a full commit SHA, so the installed callers cannot be compared with it`);
   const wrong: string[] = [];
-  for (const [file, required] of [...REQUIRED_CALLERS.map((f) => [f, true] as const), ...OPTIONAL_CALLERS.map((f) => [f, false] as const)]) {
+  for (const file of REQUIRED_CALLERS) {
     let text: string | null;
     try {
       text = await readRepoFile(gh, `.github/workflows/${file}`, ref);
     } catch (err) {
       throw new ControlBlocked('pin-unreadable', `the installed caller ${file} could not be read: ${errorText(err).split('\n')[0]}`);
     }
-    if (text === null) {
-      if (required) throw new ControlBlocked('pin-unreadable', `the installed caller ${file} is missing on ${ref}`);
-      continue;
-    }
+    if (text === null) throw new ControlBlocked('pin-unreadable', `the installed caller ${file} is missing on ${ref}${file === 'factory-control.yml' ? ': this install predates signed control; run `upgrade` to install it' : ''}`);
     const pins = parsePins(text);
     if (pins.length === 0) throw new ControlBlocked('pin-unreadable', `${file} pins no factory workflow commit`);
     for (const pin of pins) if (pin !== factorySha) wrong.push(`${file} pins ${pin}`);

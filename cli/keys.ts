@@ -1,8 +1,9 @@
-// `rotate-key`, `pause` and `resume`.
+// `rotate-key`, and the `pause` and `resume` commands (their logic is in control.ts).
 
 import { randomBytes } from 'node:crypto';
+import { pauseFactory, resumeFactory } from './control.ts';
 import type { Host } from './host.ts';
-import { deleteVariable, issuesInFlight, SIGNING_SECRET, setVariable } from './repo.ts';
+import { issuesInFlight, SIGNING_SECRET } from './repo.ts';
 
 // Markers signed with the old key stop verifying, so issues in flight lose their state: planned, pause and wait until
 // nothing is in flight; after a leak, --now, and the router blocks each issue in flight with `key-rotated`.
@@ -17,13 +18,12 @@ export async function rotateKey(h: Host, now: boolean): Promise<string> {
   return flight.length === 0 ? `replaced ${SIGNING_SECRET}` : `replaced ${SIGNING_SECRET}; the router blocks ${flight.map((n) => `#${n}`).join(', ')} with key-rotated on its next run`;
 }
 
-// The router and the publish job read anything but unset, empty or "0" as paused.
-export async function pause(h: Host): Promise<string> {
-  await setVariable(h.gh, 'FACTORY_PAUSED', '1');
-  return 'paused: the router does nothing, and a running publish job makes no further write';
-}
-
-export async function resume(h: Host): Promise<string> {
-  await deleteVariable(h.gh, 'FACTORY_PAUSED');
-  return 'resumed: the next router run picks up where things stood';
-}
+// pause and resume are the control workflow's signed record plus the FACTORY_PAUSED variable; cli/control.ts has the
+// sequence and the checks. What each guarantees (docs/superpowers/specs/2026-12-02-signed-control-record-design.md):
+//   - A job that starts after `pause` returns sees the variable and stops at its first guard.
+//   - A job already running stops at its next guard once the signed record is readable, normally within one workflow run.
+//     `pause` says which of the two states it reached: "confirmed" (the record is verified) or "variable only".
+//   - A write already in flight when the guard ran still finishes; nothing is rolled back.
+//   - An authorized /stop still works while paused; /approve, /retry and new dispatches write nothing.
+export const pause = pauseFactory;
+export const resume = resumeFactory;

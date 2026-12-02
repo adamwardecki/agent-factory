@@ -74,7 +74,8 @@ The other commands:
 |---|---|
 | `doctor` | Checks the repo against the install contract: access, the Actions policy and settings, branch rules, the config, the callers' pin, labels and secrets. Exits 1 on an error. |
 | `upgrade <sha>` | Opens a pull request that moves the callers to another commit of this repo. Refuses one more than one interface or state version away. |
-| `pause`, `resume` | Set and remove `FACTORY_PAUSED`. Paused, the router does nothing, and a publish job that is already running makes no further write. |
+| `pause [--cancel-active]`, `resume` | `pause` sets `FACTORY_PAUSED`, then has the control workflow append a signed pause record and reports whether it is **confirmed** or **variable only**. A job that starts after `pause` stops at its first guard; a job already running stops at its next guard once the record is readable (normally one workflow run, tens of seconds), and a write already sent can still finish. An authorized `/stop` still works while paused; `/approve`, `/retry` and new dispatches write nothing. `--cancel-active` also cancels the factory's own queued and running stage runs and reports any that could not be cancelled. `resume` checks a fresh verified status first, writes the unpaused record, and removes the variable only after that is confirmed; if anything fails the pause stays in force. |
+| `status [--issue N] [--json]` | What the control workflow verified: the control record, every issue in flight with its signature status, and the active runs. The signing key stays in GitHub, so the CLI shows only what a verified run reported, never unsigned issue text. |
 | `rotate-key` | Replaces `FACTORY_SIGNING_KEY`. Refuses while issues are in flight; `--now`, after a leak, blocks them with `key-rotated`. |
 
 When the subscription token expires, the next stage stops before Claude's first model call: the factory blocks the

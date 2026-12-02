@@ -23,6 +23,12 @@ Unit tests cover the format, the reader and the control workflow's decisions aga
 | H | Task 1.2: the request cost of one guard (control, comments, editors, three contents reads) times the writes of a stage fits the token's limits | PENDING |
 | I | Task 1.2: `job.workflow_sha` as a step input of a reusable workflow equals the commit its caller pins, so a fresh install passes the pin check | PENDING |
 | J | Task 1.2: while paused, a router run woken by a real `/stop` comment persists the blocked state and cancels; a `/approve` writes nothing | PENDING |
+| K | Task 1.3: the report artifact uploads from the reusable workflow, lists on the caller's run, and the zip the CLI downloads holds exactly `control-report.json` | PENDING |
+| L | Task 1.3: the run object has the fields `fetchControlReport` checks, with these values (`display_title` = the caller's `run-name`, `path`, `event`, `head_branch`, `head_sha` = the report's `sourceSha`, `run_attempt`, `actor`, `triggering_actor`, `head_repository.full_name`) | PENDING |
+| M | Task 1.3: `actions: read` is enough for the status report's run listing, and `contents: read` for the PR branch heads, at the caller's permissions | PENDING |
+| N | Task 1.3: dispatch to run-visible latency under `queue: max`, against the CLI's bounds (2 minutes to appear, 15 to finish) | PENDING |
+| O | Task 1.3: `pause --cancel-active` cancels real queued and in-progress stage runs, and reports a cancellation failure apart from the pause | PENDING |
+| P | Task 1.3: a legacy install upgraded through `upgrade` gets the control caller at the same pin, and a release that guards writes refuses to write on a legacy install without it | PENDING |
 
 Evidence to record per gate (no secrets, no tokens, no signing key, no comment bodies): sandbox repository, factory commit SHA, run URLs, timestamps, expected and observed outcome, manual interventions.
 
@@ -39,7 +45,7 @@ Evidence to record per gate (no secrets, no tokens, no signing key, no comment b
 | `router/control-record.ts` | The record (`{version, rev, prev, paused, actor, at}`), its exact rendering and strict parsing, `recordHash`, the chain/rotation analysis, and `readControl(gh, key, variable)` over GraphQL, newest page first, bounded at `CONTROL_MAX_PAGES` (10 pages of 100). |
 | `router/control.ts` | `isPausedNow(state, captured)`. The older `readPause` and `readPauseValue` read the variable with the CLI's credential only. |
 | `router/control-main.ts` | The control workflow's entry: authorisation from run metadata, then `init`, `pause`, `resume` or `status`. |
-| `.github/workflows/control.yml` | The reusable control workflow: `permissions: { contents: read, issues: write }`, factory checkout only, one secret, `queue: max` concurrency. |
+| `.github/workflows/control.yml` | The reusable control workflow: `permissions: { contents: read, actions: read, issues: write }` (Task 1.3 added `actions: read` for the run listing), factory checkout only, one secret, `queue: max` concurrency. |
 | `templates/factory-control.yml` | The caller: `workflow_dispatch` only, `mode` choice, `nonce` in the run name, the issue number from `vars.FACTORY_CONTROL_ISSUE`. |
 | `scripts/probe-control-record.ts`, `tests/fixtures/control-record-probe.yml` | A read-only probe workflow for gates 3 to 5 and C. |
 
@@ -60,7 +66,7 @@ Records follow, one per line: `record: rev=<n> comment=<id> paused=<bool>`, so a
 - **Unreadable control and `pause`.** Authorisation runs before any read of the record, so a broken or oversized control issue never decides who may pause. But a `pause` cannot append a chain-linked record it cannot read, so with an API error, a malformed page or an exceeded page bound it fails the run (no record, `could not read` in the summary) rather than guess a `rev`. Guards fail closed on the same errors, so the factory is already stopped; the CLI keeps `FACTORY_PAUSED` set and reports the pause as variable-only.
 - **No locking.** `init` does not lock the control issue. Gate 2 decides whether it may.
 - **`init` and a rotated key.** `init` with the variable set and no record that counts with the current key (a rotation) refuses and writes nothing; `resume` is the recovery path, and a rev-1 record then starts the new chain.
-- **`status` mode** here reads and prints the summary only. Task 1.3 adds the validated report artifact on top.
+- **`status` mode** reads and prints the summary; since Task 1.3 it also verifies every in-flight issue's signed state and uploads the report artifact (see "Task 1.3" below).
 
 ## Known limits (stated, not defended)
 
@@ -72,7 +78,7 @@ Records follow, one per line: `record: rev=<n> comment=<id> paused=<bool>`, so a
 ## Setup (once, for every gate)
 
 1. On the factory repository, push the commit under test. Note its full SHA as `<factory-sha>`.
-2. Render the callers and copy the control caller to the sandbox's default branch (the control caller is not part of the installed inventory until Task 1.3):
+2. Render the callers and copy the control caller to the sandbox's default branch (since Task 1.3 `init` and `upgrade` install it with the others, so on an installed sandbox this is already done; the render step is for a hand-built sandbox):
    ```
    node --no-warnings scripts/render-callers.ts <factory owner>/agent-factory <factory-sha> '*/30 * * * *' /tmp/callers
    ```
@@ -178,7 +184,7 @@ Interpretation choices to review:
 - **Stop context cannot do work.** The stop guard never reads the control and skips the pin check (a stop only invalidates; an upgrade in flight must not prevent one). Its client allows only an issue comment, an issue label and a run cancellation: anything else is `stop-only`. It still verifies that the issue's signed state is the one the router loaded, and that an authorized stop is pending (or, after its own save, that the saved blocked-by-stop state is current).
 - **Cancellation** goes through the raw client, not behind the pause, but is skipped when an earlier action for the same issue was blocked: a stop that was withdrawn must not cancel a run.
 - **Expected state.** The router compares the freshly read signed state with the one it loaded for every write, and advances it after each of its own successful saves, so the label writes and the dispatch that follow a save are allowed. Another run or a person changing the issue in between makes the rest of that issue's actions `state-changed`. This relies on GitHub listing a comment right after it was written (gate G).
-- **Installed pins.** Every `uses: <owner>/<repo>/.github/workflows/<file>@<ref>` line of `factory-router.yml`, `factory-stage.yml` (two) and, if installed, `factory-control.yml` on the default branch must equal the commit of the running reusable workflow. A missing required caller, a caller with no pin or a moving ref blocks. Preparation refuses early on the same checks (and on a pause) when its caller passes the commit; the verify workflow does not, because it writes nothing the guards protect.
+- **Installed pins.** Every `uses: <owner>/<repo>/.github/workflows/<file>@<ref>` line of `factory-router.yml`, `factory-stage.yml` (two) and `factory-control.yml` on the default branch must equal the commit of the running reusable workflow. Since Task 1.3 the control caller is required like the others: a missing required caller (a legacy install), a caller with no pin or a moving ref blocks, and `doctor` names `upgrade`. Preparation refuses early on the same checks (and on a pause) when its caller passes the commit; the verify workflow does not, because it writes nothing the guards protect.
 - **Prepare refusal costs an attempt.** A refused prepare fails the job, so no report goes out; after resume the sweep sees a failed run and spends an attempt on it, as it does for any failed run. Acceptable for the bridge, flagged for Task 1.4.
 - **Callers.** Router and stage callers pass `vars.FACTORY_CONTROL_ISSUE` as the new optional input `control_issue`; interface, state and output versions stay 1. The key reaches the same steps as before (router, prepare, publish); the agent job gets none of the new values.
 
@@ -206,3 +212,33 @@ In a freshly installed sandbox, run any stage and confirm the prepare and publis
 ### Gate J: stop while paused
 
 Pause with `mode=pause`, then comment `/stop` on an active issue, then `/approve` on another waiting issue. Expected: the router run for the stop writes the blocked state and label and cancels the stage run; the `/approve` run writes nothing and dispatches nothing. Resume afterwards and confirm the issue stays blocked and the stopped attempt is not republished.
+
+## Task 1.3: trusted status and safe CLI pause/resume (what the unit tests cannot show)
+
+`cli/control.ts` is the CLI's side. The CLI never holds the signing key and never reads unsigned issue JSON. It dispatches the control workflow, finds the one run whose `display_title` is `factory-control <mode> <nonce>` (the nonce is 128 random bits, fresh per request), and believes its outcome only after both checks below. `router/control-report.ts` is the report; `router/control-main.ts` writes it and the workflow uploads it as the artifact `factory-control-report` (one file, `control-report.json`, only after a successful request).
+
+**What `fetchControlReport` checks on the run** (from the run API with the CLI's own credential): exactly one run with the title; `path` is `.github/workflows/factory-control.yml`; `event` is `workflow_dispatch`; `head_branch` is the default branch and `head_repository` is this repo; `run_attempt` is 1; `actor` and `triggering_actor` both equal the CLI's login (`GET /user`); created no earlier than the dispatch (five minutes of clock slack); `status: completed` and `conclusion: success`; finished no more than five minutes ago (the freshness a resume requires). **On the artifact**: exactly one artifact, named `factory-control-report`, not expired, whose `workflow_run.id` is the run's, at most 1 MiB. **On the report, strictly parsed** (unknown fields refused): its nonce, repo, run id, run attempt and mode are this request's; its `sourceSha` is the run's `head_sha`; and its `factorySha` equals the commit the control caller pins on the commit the run ran from. A forged, replayed, rerun or foreign artifact fails one of these; none of them is believed because of what the report says about itself.
+
+**Pause** sets `FACTORY_PAUSED` first, then dispatches `pause`. Confirmed means the report's `rev` is a number, `paused` is true and the result is `written` or `unchanged`. `rev=none` (a structural pause that wrote nothing), a failed or cancelled run, a rerun, a forged artifact and a missing `FACTORY_CONTROL_ISSUE` all print "variable only" and exit 1; the variable stays set. `--cancel-active` lists queued and in-progress runs of `factory-stage.yml` (dispatch-triggered, this repo, title parses as a stage run) and cancels only those; failures are printed as `cancel failed:` lines and exit 1, apart from the pause line.
+
+**Resume** takes a fresh `status` report, refuses (and dispatches nothing) when an in-flight issue's signature is `bad`, `unsigned` or `retired-key`, when a state is from a newer release, when an active stage run is not the current attempt of any issue in flight, or when the installed callers are not all pinned to the commit the control workflow ran from. Then it dispatches `resume`, requires a confirmed unpaused record, and only then deletes the variable. Afterwards it compares the id of the newest control comment (read with the CLI's own credential, content never shown) with the one the workflow confirmed and says if the record moved. With no `FACTORY_CONTROL_ISSUE` there is no record: the variable is removed and that is said.
+
+**Interpretation choices to review**
+
+- **Report in an artifact, not the job summary** (a summary has no REST endpoint). The head line of the summary is still the contract; `parseHead` reads it for the report's facts.
+- **The report's `paused` is the record's only.** The CLI reads the variable itself and shows both.
+- **`inspectControl` takes the run's context** as a fourth argument (factory SHA, source SHA, run id and attempt, the facts of the request); the plan's three-argument form cannot know them. `fetchControlReport` takes the mode and an injectable `ControlEnv` for the clock and polling, and returns the run alongside the report.
+- **"Active runs that are incompatible"** is defined as an active stage run that is not the current attempt of an in-flight issue. A run of the current attempt is compatible: its publish is legitimate once the guards read the unpaused record.
+- **Control init** (`init` after the callers are merged, or `controlInit`) dispatches `init`, requires a new unpaused rev-1 record, reads the issue with the CLI's credential to confirm it is authored by `github-actions[bot]` and is not a PR, and only then sets `FACTORY_CONTROL_ISSUE`. A failure becomes a `next:` step; it never fails an install.
+- **`init` never adds a caller at a pin the installed ones do not have.** On a legacy install it says to run `upgrade` instead, which moves all three together; `upgrade` also proceeds when the callers already pin the target but the control caller is missing.
+- **Resume without a record.** With `FACTORY_CONTROL_ISSUE` unset and the control caller installed, `resume` still takes a verified status and applies the same refusals, then removes the variable (there is no record to write). With neither, it removes the variable alone: a release that guards writes blocks every write on such an install (`pin-unreadable`), so that enables nothing until `upgrade`.
+- **Known limit: `--cancel-active` spends an attempt per issue.** A cancelled current-attempt run reaches the router as a non-success conclusion, and `runFinished` calls `fail()` for it, so each cancelled run costs its issue one attempt; repeated use can block issues with `attempts`. Task 1.4 must classify a cancellation the CLI asked for (like a pause or a `/stop`) as not spending one. The same holds for a refused `prepare` and for a publish that stopped.
+- **Known limit: a retried `init` can orphan a control issue.** `controlInit` re-reads `FACTORY_CONTROL_ISSUE` right before it sets it and refuses (naming the issue it created) if another init got there first, but two concurrent inits, or a crash between the workflow run and the variable, each leave one extra issue authored by the factory. It is visible and harmless once the variable names the real one; close the extra.
+- **The publish job fails when it stopped** (Task 1.2 follow-up, see the Publisher note above).
+
+**Gate K to P: how to run them**
+
+1. K, L, M: on the sandbox with the callers from this commit, run `node --no-warnings cli/factory.ts status --repo <sandbox> --factory <factory>`. Expected: the verified report prints. Then, with `gh run view <id> --json databaseId,displayTitle,path,event,headBranch,headSha,attempt,actor,triggeringActor` and `gh api repos/<sandbox>/actions/runs/<id>/artifacts`, record the values of every field the CLI checks and the artifact shape. A mismatch of field name or value (for example `path` carrying a ref suffix, or a different `head_branch` for a dispatch on the default branch) is a defect in `wrongRun`, to fix before shipping. Download with `gh api repos/<sandbox>/actions/artifacts/<id>/zip > /tmp/r.zip && unzip -l /tmp/r.zip`: expected a single `control-report.json`.
+2. N: run `pause` and `resume` twice in quick succession and while another control run is queued; record dispatch-to-visible and queue-to-finish times. If either exceeds the CLI's bounds, raise them in `realControlEnv`.
+3. O: with real queued and in-progress stage runs (gate F's setup), `pause --cancel-active`; record which runs were cancelled, and force one failure (a run that has already finished answers 409, which counts as done; a revoked scope is the failure case).
+4. P: upgrade a legacy sandbox (router and stage only) with `upgrade <sha>`; confirm the PR adds `factory-control.yml` at the same pin. Before merging it, trigger a stage with the new release pinned on the old callers only and confirm the publish job logs `pin-unreadable` (control caller missing). `doctor` before the merge: expected the `predates signed control` error.
