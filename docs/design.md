@@ -1,7 +1,16 @@
 # Standalone agent factory design
 
 Date: 2026-11-10. Revised 2026-11-11 after the architecture review and the phase 1 plan review. Status: draft for
-review.
+review. Annotated 2026-12-03 for the adoption release (below).
+
+> **How to read this document (2026-12-03).** It is the original design with later revisions, kept for history, and it mixes what
+> is implemented with what was only designed. For what the software does today, use the [quick start](quick-start.md),
+> [configuration](configuration.md), [runbook](runbook.md), [security](security.md) and the [CHANGELOG](../CHANGELOG.md).
+> Everything designed but not shipped is gathered under [Deferred work](#deferred-work-designed-not-implemented) at the end, and
+> text elsewhere that describes such a feature says **deferred**. No live gate has passed:
+> [the PENDING index](validation/adoption-release.md#pending-gate-index) lists them. The adoption architecture
+> ([spec](superpowers/specs/2026-11-30-factory-adoption-architecture-design.md)) is the newer design for onboarding, control,
+> verification and upgrades; where it and this document disagree, it and the code win.
 
 ## Goal
 
@@ -11,7 +20,7 @@ command, and that works for one developer and for a small team. Two changes come
 - **No GitHub App.** Agents never hold a write token. They write their output to files, and a deterministic
   publish job does every write with the workflow's `GITHUB_TOKEN`.
 - **The maintainer's Claude subscription stays the default credential** (`CLAUDE_CODE_OAUTH_TOKEN`). OIDC
-  federation to an Anthropic API organisation is a supported alternative.
+  federation to an Anthropic API organisation is a supported alternative (**deferred**: not implemented).
 
 The pipeline, the router's state machine and the safety rules stay as they are today (`docs/factory.md` in
 `job-tracker-mcp`), except where this document says otherwise.
@@ -21,14 +30,14 @@ The pipeline, the router's state machine and the safety rules stay as they are t
 | Question | Decision |
 |---|---|
 | Who it's for | Individuals on their own repos (the maintainer first, then anyone with their own GitHub account and Claude credential), and small teams sharing a repo with OIDC and GitHub's own merge controls. |
-| Who may drive the factory | `roles` in `factory.json`: `queue` (may start and steer work) and `approve` (may pass a risky plan or diff). Each holds logins, permission levels (`@write`, `@maintain`, `@admin`), or both. |
-| How many issues at once | `concurrency.maxActive` in `factory.json`, default 1. |
+| Who may drive the factory | `roles` in `factory.json`: `queue` (may start and steer work) and `approve` (may pass a risky plan or diff). Each holds logins, permission levels (`@write`, `@maintain`, `@admin`), or both (permission levels are **deferred**: this release accepts logins only). |
+| How many issues at once | `concurrency.maxActive` in `factory.json`, default 1. Only 1 is accepted in this release (higher is **deferred**). |
 | GitHub identity | No App. Writes use `GITHUB_TOKEN`, only in deterministic jobs. The write identity sits behind one seam, so an App mode can be added later without touching the router's logic. |
-| Claude credential | `oauth_token` (default): `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`. `oidc`: workload identity federation, no secret stored anywhere, billed to an Anthropic API organisation. The mode is chosen at install time. |
+| Claude credential | `oauth_token` (default): `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`. `oidc` (**deferred**, not implemented): workload identity federation, no secret stored anywhere, billed to an Anthropic API organisation. The mode is chosen at install time. |
 | CI on agent code | The factory runs its own restricted stage, `verify`: the repo's configured commands in a sandbox, with a read-only token and no secrets. The repo's own CI runs on the PR only after a maintainer approves the workflow runs. |
 | Stale work | Every entry into a stage gets an attempt id. Only the current attempt may publish or move the issue on. |
 | Where the code lives | A new **public** repo, `adamwardecki/agent-factory`. Target repos pin it by commit SHA. Public because the stage jobs check it out with the target repo's `GITHUB_TOKEN`, which can't read another private repo. The repo name is an install-time input, so an organisation can point at its own fork or mirror. |
-| Per-repo setup | An **install contract** (see below) that any installer can meet. The default installer is a zero-dependency CLI (`init`, `doctor`, `upgrade`). A Terraform module is an optional layer for people who manage many repos. |
+| Per-repo setup | An **install contract** (see below) that any installer can meet. The default installer is a zero-dependency CLI (`init`, `doctor`, `upgrade`, and the commands below). A Terraform module was designed as an optional layer for people who manage many repos (**deferred**). |
 | Per-repo config | `.github/factory.json`, read from the default branch only, owned by the repo and changed by pull request. JSON, because Node has no YAML parser and the factory takes no dependencies. |
 | Trust in factory comments | HMAC signatures with a per-repo key generated at install time, outside Terraform. They replace the GraphQL "who edited it" checks. |
 | Stopping it | `factory pause`: the `FACTORY_PAUSED` Actions variable (no installer manages it; it stops new jobs at once) plus a signed pause record written by the control workflow (which stops running jobs at their next guard). Anyone with admin access can still stop the factory with `gh variable set FACTORY_PAUSED --body 1`. |
@@ -55,21 +64,22 @@ The pipeline, the router's state machine and the safety rules stay as they are t
 | Path | What |
 |---|---|
 | `router/` | The current `factory/*.ts` (decide, events, snapshot, github, context, globs, markers), plus the config loader, `sign.ts` (HMAC), `prepare.ts` (stage context), `publish.ts` (stage output → GitHub writes) and the output contracts. Node 22.18+, type stripping, no dependencies. |
-| `cli/` | `factory.ts`: `init`, `doctor`, `upgrade`, `rotate-key`, `pause`, `resume`, `status`. Node plus the `gh` CLI, no dependencies. |
+| `cli/` | `factory.ts`: `init`, `doctor`, `upgrade`, `set-dry-run`, `rotate-key`, `pause`, `resume`, `status`, `verify-setup`. Node plus the `gh` CLI, no dependencies. |
 | `skills/factory-{plan,build,review,fix}/` | The stage prompts, rewritten for file outputs (see Stages). |
 | `skills/factory-pr/` | The default PR skill, used when a repo sets no `prSkill`. |
 | `skills.lock.json` | The Matt Pocock skills pin (repo plus commit SHA). It moves out of target repos. |
 | `actions/` | Composite actions shared by the stage workflows (prepare, agent setup, publish). |
 | `.github/workflows/router.yml` | Reusable workflow (`workflow_call`): the router job. |
-| `.github/workflows/stage.yml`, `stage-oidc.yml` | Reusable workflows: the `prepare`, `agent` and `publish` jobs, one file per auth mode. `stage-oidc.yml` arrives in phase 4. |
+| `.github/workflows/stage.yml`, `stage-oidc.yml` | Reusable workflows: the `prepare`, `agent` and `publish` jobs, one file per auth mode. `stage-oidc.yml` is **deferred** (absent). |
 | `.github/workflows/verify.yml` | Reusable workflow: the `prepare`, `verify` and `report` jobs. The factory's restricted CI. |
 | `scripts/sandboxed.sh` | Runs one configured command in bubblewrap with a clean environment (the verify job). |
-| `templates/` | The three caller workflows (router, stage, control). The CLI, `scripts/render-callers.ts` and the Terraform module all render these. |
-| `presets/` | Toolchain presets (`node.json`, `python.json`, `go.json`): default setup, commands and risky paths. |
-| `terraform/modules/factory-repo/`, `terraform/examples/` | The optional module and its examples. |
+| `.github/workflows/control.yml`, `setup.yml` | Reusable workflows: the signed pause record and verified status (`control.yml`), and setup verification (`setup.yml`). |
+| `templates/` | The four caller workflows (router, stage, control, setup). The CLI and `scripts/render-callers.ts` render these (the Terraform module would too: **deferred**). |
+| `presets/` | **Deferred (absent).** Toolchain presets (`node.json`, `python.json`, `go.json`): default setup, commands and risky paths. |
+| `terraform/modules/factory-repo/`, `terraform/examples/` | **Deferred (absent).** The optional module and its examples. |
 | `tests/` | `node:test` suites, plus `terraform test` with a mock provider. |
-| `docs/` | Quick start, runbook, config reference, security model, upgrade notes. |
-| `LICENSE`, `CHANGELOG.md` | MIT. One changelog entry per release. |
+| `docs/` | `quick-start.md`, `runbook.md`, `configuration.md`, `security.md`, this design, and `validation/` (the record of what is implemented and which live gates are PENDING). |
+| `LICENSE`, `CHANGELOG.md` | MIT. One changelog entry per release (none published yet). |
 
 Releases are git tags. Target repos pin a commit SHA, so a moved tag can't change what runs. The pin is the one
 `uses: <factory repo>/.github/workflows/<file>@<sha>` line in each caller job. The reusable workflows check out their
@@ -83,7 +93,7 @@ A repo runs the factory when these exist. Nothing else is required, and any tool
 
 | What | Detail |
 |---|---|
-| Three caller workflows | `.github/workflows/factory-router.yml`, `factory-stage.yml` and `factory-control.yml` (the signed pause record and `status`) on the default branch, rendered from `templates/`. All three pin one commit. A legacy install without the control caller gets an `upgrade` diagnostic from `doctor`, and a release that guards writes refuses to write until it is installed. |
+| Four caller workflows | `.github/workflows/factory-router.yml`, `factory-stage.yml`, `factory-control.yml` (the signed pause record and `status`) and `factory-setup.yml` (setup verification) on the default branch, rendered from `templates/`. All four pin one commit. A legacy install without the setup caller still dispatches, and `doctor` says to run `upgrade`. A legacy install without the control caller gets an `upgrade` diagnostic from `doctor`, and a release that guards writes refuses to write until it is installed. |
 | Config | `.github/factory.json` on the default branch. |
 | Labels | The `agent:*` stage labels and the three triage labels. |
 | `.gitignore` | Lists `.factory/`, the agents' working directory. Git already ignores it in the agent job, but linters that read `.gitignore` don't know that. |
@@ -97,7 +107,7 @@ merges, with or without it.
 
 ## Files in each target repo
 
-Three files. None of them contains factory logic.
+Five files (the first four are caller workflows: `factory-control.yml` and `factory-setup.yml` are described in the install contract above). None of them contains factory logic.
 
 1. **`.github/workflows/factory-router.yml`.** It holds the triggers: issue labels, issue comments, PR reviews,
    `pull_request_target` closed, the sweep cron, and `workflow_dispatch` with optional `report_*` inputs. There is no
@@ -115,7 +125,7 @@ Three files. None of them contains factory logic.
 ```json
 {
   "version": 1,
-  "roles": { "queue": ["adamwardecki", "@maintain"], "approve": ["adamwardecki"] },
+  "roles": { "queue": ["adamwardecki"], "approve": ["adamwardecki"] },
   "concurrency": { "maxActive": 1 },
   "defaultBranch": "main",
   "toolchain": { "node": "24.x" },
@@ -124,8 +134,7 @@ Three files. None of them contains factory logic.
     "test": "npm test",
     "lint": "npm run lint",
     "typecheck": "npm run typecheck",
-    "testFile": "node --no-warnings --test",
-    "extra": ["npm run test:node", "npm run lint:fix"]
+    "testFile": "node --no-warnings --test"
   },
   "riskyPaths": ["plugin/hooks/**", "plugin/servers/tracker/src/db.ts"],
   "prSkill": ".claude/skills/create-pr",
@@ -143,29 +152,30 @@ Three files. None of them contains factory logic.
 - **No CI setting.** The factory runs `commands` itself in the verify stage, and the repo's own CI waits for a
   maintainer (see Verify and the repo's CI).
 - **Allowed tools:** each agent's Bash rules come from `commands`, so `"test": "npm test"` becomes
-  `Bash(npm test)`. `commands.extra` lists further commands, allowed exactly as written, for build and fix. No
-  other command can run. The allowlist limits what the agent types; it doesn't contain what a test does once it
+  `Bash(npm test)`. `commands.extra` (further commands, allowed exactly as written, for build and fix) is **deferred**: the
+  parser refuses it. No other command can run. The allowlist limits what the agent types; it doesn't contain what a test does once it
   runs. The read-only token and the environment scrub do that.
 - **Sandbox home:** verify runs install, typecheck, lint and test as separate sandboxed commands that share one
   home directory for the job, so a `pip install --user` or a tool cache from the install is still there for the
   test. The runner's tool cache is read-only, so a Python repo should install into a virtualenv in the workspace
   (`python -m venv .venv && .venv/bin/pip install -r requirements.txt`, and `.venv/bin/pytest` as the test command).
-- **Toolchain setup:** `toolchain` covers the built-in setups (`node`, `python`, `go`). For anything else (Rust, a
-  monorepo, a test database), the agent job also runs the repo's own composite action at the fixed path
-  `.github/actions/factory-setup`, if it exists. It runs from the default branch's checkout, before the switch to
+- **Toolchain setup:** `toolchain` covers the built-in setups (`node` and `python`; `go` is **deferred**). For anything else (Rust, a
+  monorepo, a test database), the design had the agent job also run the repo's own composite action at the fixed path
+  `.github/actions/factory-setup`, if it exists (**deferred**: not implemented; configuration version 2's pinned `setup` scripts are
+  the nearest thing, and are not advertised). It runs from the default branch's checkout, before the switch to
   the PR branch, and `.github/**` is a risky path, so an agent can't change it.
 - **`prSkill` is optional.** If set, it names a repo skill the builder follows for PR conventions. If not, the
   builder uses `skills/factory-pr`: run the configured test and lint commands, write an imperative title and a
   body with what changed, why, and a Validation section.
-- **`preset` is optional.** `"preset": "node"` (or `python`, `go`) fills in `toolchain`, `commands` and extra
+- **`preset` is optional (deferred: the parser refuses it, and `presets/` does not exist).** `"preset": "node"` (or `python`, `go`) fills in `toolchain`, `commands` and extra
   risky paths. Explicit fields override the preset. A repo with neither a preset nor `commands` fails config
   validation with a message naming the missing fields.
-- **`triageLabels` is optional.** It renames the three triage labels for repos that already use other names.
+- **`triageLabels` is optional (deferred: the parser refuses it).** It renames the three triage labels for repos that already use other names.
 - **Names fixed at install time:** the label prefix (`agent:`) and the branch prefix (`factory/issue-`) are inputs
   of the caller workflows, not `factory.json` fields, because the router's trigger filter needs them before any
   code runs. They have one source: the caller.
 - **Matt Pocock's repo conventions are optional.** The stage skills carry defaults when the repo has no
-  `docs/agents/`. The CLI offers to add `.claude/settings.json` with the skills pin for local sessions, and never
+  `docs/agents/`. (Deferred:) the CLI offers to add `.claude/settings.json` with the skills pin for local sessions, and never
   overwrites an existing one; it prints the lines to merge instead. (Phase 5: the pin format for local sessions
   isn't settled yet.)
 
@@ -446,7 +456,9 @@ All factory writes now come from `github-actions[bot]`, the same as any other wo
 - **Key rotation** (`rotate-key`): markers signed with the old key stop verifying, so issues in flight lose their
   state. Planned rotation: `pause`, wait until `doctor` shows nothing in flight, rotate, `resume`. After a
   suspected leak: rotate at once; the router blocks each issue in flight with the reason `key-rotated`, and
-  re-adding `agent:queued` starts it over.
+  re-adding `agent:queued` starts it over. (Known problem, found in review of the later control record: the rotation also retires
+  the control record, which keeps the factory paused, so that block may never be written; see the
+  [runbook](runbook.md#rotating-the-signing-key).)
 - **What signatures don't stop:** someone with write access can put an older, validly signed state comment back.
   The security doc says so. Approvals are tied to a head SHA, which limits what that buys.
 - **Commands** (`/approve`, `/stop`, `/retry`), `agent:queued` labels, changes-requested reviews and notes in the
@@ -496,31 +508,9 @@ When a PR becomes ready, the router asks for one review:
 - **Otherwise no request.** A repo with a `CODEOWNERS` file also gets GitHub's own code-owner requests when the PR
   leaves draft, independent of the factory.
 
-## Parallel issues
+## Parallel issues: deferred
 
-`concurrency.maxActive` (1 to 5, default 1) caps how many issues may be in an active stage at once: planning,
-building, ci, in-review or fixing.
-
-- **One admission queue.** Every move from an inactive stage to an active one passes through the cap: `/approve`,
-  `/retry`, a changes-requested review, the sweep's retries, rebases and queued issues. Why: today only the start
-  of a queued issue checks capacity, so approving one issue while another runs gives two active issues.
-  - A move that doesn't fit saves the issue in a new inactive stage, `waiting`, which records the stage it was
-    entering. Nothing is dispatched.
-  - `startNext` resumes waiting issues before it starts queued ones, oldest first, and re-checks each through
-    `onward()`, because the PR may have moved while it waited.
-  - The router loads every issue before it decides an event, so the event is admitted against the real count.
-- **Waiting on a person** (`awaiting-approval`, `ready`) doesn't take a slot, as today.
-- **Rebases for conflicting ready PRs** take a slot like any other stage, ahead of queued issues. A rebase that
-  blocks at the rebase cap doesn't use a slot, so a queued issue can start in the same pass.
-- **One run per issue at a time:** each stage run has the concurrency group `factory-stage-<issue>`, with
-  cancel-in-progress off. Two dispatches for the same issue never overlap; runs for different issues run side by
-  side.
-- **The router stays serial** (see Router), so two runs can't both fill the last slot.
-- **Conflicts:** issues that touch the same files will conflict once the first one merges. The existing rebase path
-  handles that: the conflicting ready PR goes back to the fixer, up to `maxRebases`. Keeping overlapping issues
-  apart up front is v2.
-- **Rate limits:** every active issue draws on the same Claude credential. With a subscription
-  (`oauth_token` mode), `maxActive` above 2 will hit rate limits during busy fix loops; the quick start says so.
+Not implemented: `concurrency.maxActive` above 1 is refused by the config parser ("not supported by this factory release yet"), so this release runs one active issue at a time. The design moved, unchanged, to "Deferred work" at the end of this document.
 
 ## Claude credential
 
@@ -539,50 +529,29 @@ The mode is an install-time choice. Switching modes re-renders the stage caller;
   jobs API, which a dispatched report can't fake. The agent's own test code could write that output file and fake
   it; the worst it buys is a block instead of a retry.
 
-**`oidc`: workload identity federation.**
-- **Inputs:** `organization_id`, `federation_rule_id`, `service_account_id` and `workspace_id`. These are IDs, not
-  secrets, so they're stored as Actions variables (`FACTORY_ANTHROPIC_*`).
-- **The `agent` job** passes the action's `anthropic_organization_id`, `anthropic_federation_rule_id`,
-  `anthropic_service_account_id` and `anthropic_workspace_id` inputs. The action exchanges the job's GitHub OIDC
-  token (audience `https://api.anthropic.com`) for short-lived Anthropic credentials. No Claude secret exists in
-  the repo or anywhere to rotate.
-- **Only the agent job gets `id-token: write`, and only in this mode.** A reusable workflow can't grant itself
-  more than its caller does, and GitHub checks a nested job's `id-token` permission even when the job is skipped.
-  So there are two stage workflows, `stage.yml` and `stage-oidc.yml`, which share composite actions, and the
-  installer renders the stage caller for one of them. The prepare job, the publish job and the router never get
-  `id-token`.
-- **One-time setup in the Claude Console**, by hand:
-  - create a service account in the API organisation;
-  - create a federation rule for that service account. Match the subject prefix
-    `repo:<owner>/<repo>:ref:refs/heads/<default branch>`, so only runs dispatched on the default branch qualify.
-    If the Console can match other claims, also require `job_workflow_ref` to start with
-    `<factory repo>/.github/workflows/stage-oidc.yml@`, so only the factory's stage workflow gets credentials. If
-    it can't, the runbook says so: then any workflow on the default branch of that repo can use the rule.
-  - note the organisation, rule, service account and workspace IDs.
-- **Billing:** usage is billed per token to the API organisation. Rate limits are the organisation's, separate from
-  the maintainer's subscription. Separate workspaces with spend limits keep repos from sharing one budget.
-- **Exposure:** an agent that gets code execution could request its own OIDC token while the job runs. It could
-  only use it against Anthropic under this rule, or against a cloud provider that already trusts this repo's
-  OIDC tokens. The runbook says to keep other trust policies for the repo narrower than "any workflow".
+**`oidc`: workload identity federation: deferred.** Not implemented: there is no `stage-oidc.yml`, and permission levels in `roles`
+(which need this mode) are refused. The design moved, unchanged, to "Deferred work" at the end of this document.
 
 ## Installing: the CLI
 
-`node cli/factory.ts <command> --repo <owner>/<name>`, run from a clone of `agent-factory` at a release tag. It
-needs Node 22.18+ and an authenticated `gh` with the `workflow` scope. It holds no state: every command reads the
+`node cli/factory.ts <command> --repo <owner>/<name>`. Adopters run the CLI from the release archive that `install.sh`
+installs (`factory.mjs` in `$FACTORY_HOME/current`); the factory's own developers run it from a clone, whose HEAD must exist on
+GitHub. Either way it needs Node 22.18+ and an authenticated `gh` with the `repo` and `workflow` scopes. It holds no state: every command reads the
 repo and acts on what it finds, so running it twice is safe: the second run writes nothing.
 
 - **`init`** installs the contract:
   1. Runs the `doctor` checks that can fail before anything exists, and stops on an error.
   2. Creates the labels that are missing. Sets `FACTORY_DRY_RUN` to `1` if it's unset. Generates
      `FACTORY_SIGNING_KEY` if the secret is missing. Turns on "Actions may create pull requests".
-  3. Opens a pull request from `factory/install` with the three caller workflows (router, stage and control), the `.factory/` line in
+  3. Opens a pull request from `factory/install` with the four caller workflows (router, stage, control and setup), the `.factory/` line in
      `.gitignore` and, if the repo has none, a first `factory.json` from the flags (`--queue`, `--test`,
-     `--install`, `--lint`, `--typecheck`, `--node`, `--python`; `--preset` arrives with presets in phase 5). The
+     `--install`, `--lint`, `--typecheck`, `--node`, `--python`; `--preset` is **deferred** with presets). The
      flags are checked with the router's own config parser before init writes anything. A pull request, not a push
      to the default branch, so the installer needs no bypass of branch rules and the maintainer reviews what will
      run.
-  4. Prints what's left: the Claude credential, and going live with `gh variable set FACTORY_DRY_RUN --body 0`.
-  - `--protect-default-branch` (phase 5) also adds a ruleset requiring one approving review, if no rule requires
+  4. Prints what's left: the Claude credential, and running `verify-setup`; how to go live (`gh variable set FACTORY_DRY_RUN --body 0`) is
+     printed only once setup is verified, and is always the person's own step.
+  - `--protect-default-branch` (**deferred**, not implemented) would also add a ruleset requiring one approving review, if no rule requires
     one yet. Not in phase 2: rulesets return 403 on a private repo on the Free plan, so the sandbox can't check it.
 - **`doctor`** checks a repo and prints errors and warnings. It reads workflow files as text, because there's no
   YAML parser; its warnings are hints, not proofs.
@@ -601,10 +570,17 @@ repo and acts on what it finds, so running it twice is safe: the second run writ
   | The default branch doesn't require an approving review | warning |
   | A CLA or DCO check is required | warning |
   | `FACTORY_DRY_RUN` and `FACTORY_PAUSED` values; issues in flight | info |
-- **`upgrade <sha>`** opens a pull request that re-renders the callers at a new pin. It refuses a release whose
+- **`upgrade <sha|tag> [--plan]`** resolves the release once to a full SHA, prints the plan, and (without `--plan`) opens a pull
+  request that re-renders the callers at the new pin. `doctor --status` adds a verified look at in-flight state. It refuses a release whose
   interface or state version the repo can't move to in one step, and names the version to go through. Moving to a
   new state version also waits until no issue in flight still holds a state older than the pinned release's.
   `init` never moves a pin: it leaves installed callers as they are and says to run `upgrade`.
+- **`verify-setup [--allow-model-usage] [--no-wait]`** dispatches the setup workflow on the default branch (the baseline environment in the
+  sandbox and one minimal request per configured model) and prints the readiness, derived from remote facts. It uses Claude
+  subscription usage only for the model probe, which only a configured `roles.queue` login can run; it writes nothing and never
+  sets `FACTORY_DRY_RUN`. See `validation/setup-verification.md` (all gates PENDING).
+- **`set-dry-run`** is the reviewed step of a protocol-changing upgrade: with the factory paused and the upgrade merged, it sets
+  `FACTORY_DRY_RUN=1` and nothing else.
 - **`rotate-key`** replaces the signing key (see Trust).
 - **`pause`**, **`resume`** and **`status`** drive the control workflow. `pause` sets `FACTORY_PAUSED`, dispatches the
   workflow in `pause` mode, finds the exact run by a nonce in its title, checks the run (workflow path, default branch,
@@ -621,6 +597,11 @@ repo and acts on what it finds, so running it twice is safe: the second run writ
   runs with the callers merged. `gh variable set FACTORY_PAUSED --body 1` still pauses new jobs by itself.
 
 ### Upgrading through the bridge
+
+> **Superseded in part (task 5.3).** The numbered steps below are the original bridge procedure. The drain procedure in the
+> [runbook](runbook.md#upgrading-and-draining) is the current one: it adds `/stop` for each active issue, `doctor --status` while
+> paused, an explicit `set-dry-run`, and setup verification after the resume, and activation stays a separate, manual step. This
+> path has still not been run against a real repository.
 
 A release that writes state version 2 (failures, the latest result and the `environment`, `cancelled` and `unclassified`
 block reasons) can only be installed from a **bridge** release: one whose `release.json` declares the `fresh-control`
@@ -642,39 +623,9 @@ state and refuse to write on one they cannot read, so old publishers never run a
    write on it, so roll back only after those issues are stopped or finished. This path has not been run against a real
    repository (gate X, and the stop-between-writes trial, gate Y, in `docs/validation/control-record.md`, are PENDING).
 
-## Terraform module `factory-repo` (optional)
+## Terraform module `factory-repo` (optional): deferred
 
-For people who keep many repos in Terraform. It meets the same install contract and renders the same templates.
-It manages settings, and files only on request. It holds no secret, so any backend will do.
-
-**Inputs:**
-- `repository`, `factory_repository` (default `adamwardecki/agent-factory`), `factory_ref` (a 40-character SHA, rendered into each caller's `uses:` line);
-- `config`: the first `factory.json`, used only when the repo has none;
-- `manage_files` (default `true`);
-- `rulesets = { default_branch = true, restrict_other_branches = false }`, `required_checks`,
-  `extra_bypass_actors`;
-- `sweep_cron`;
-- `claude_auth` (default `{ mode = "oauth_token" }`; see Claude credential).
-
-**Resources:**
-
-| Resource | What |
-|---|---|
-| `github_repository_file` × 3 (`manage_files`) | The three caller workflows, committed to the default branch (the module must add `factory-control.yml`, which `scripts/render-callers.ts` now renders with the others). With `manage_files = false`, `init` and `upgrade` own them through pull requests. |
-| `github_repository_file` (`manage_files`) | `factory.json`, created once (`overwrite_on_create = false`) with `ignore_changes` on its content. The repo owns it afterwards. |
-| `github_issue_label` | The `agent:*` and triage labels. |
-| `github_actions_variable` | `FACTORY_DRY_RUN`, created as `1` with `ignore_changes` on its value, so going live isn't drift. `FACTORY_PAUSED` is never managed. |
-| `github_actions_variable` (OIDC only) | `FACTORY_ANTHROPIC_ORGANIZATION_ID`, `…_FEDERATION_RULE_ID`, `…_SERVICE_ACCOUNT_ID`, `…_WORKSPACE_ID`. |
-| `github_workflow_repository_permissions` | Lets Actions create PRs (`can_approve_pull_request_reviews = true`; the only switch GitHub has). Default workflow permissions stay `read`. |
-| `github_repository_ruleset` (`rulesets.default_branch`) | Default branch: 1 approving review, stale approvals dismissed, approval of the latest push, `required_checks`, squash only, maintainer bypass. Set it to `false` in a repo that already protects its default branch. |
-| `github_repository_ruleset` × 2 (`rulesets.restrict_other_branches`) | All other branches except `factory/issue-*`, and tags: creations and updates restricted to the bypass list. Off by default. Why: these rules contained an App token that agents held. Now the only writer is `publish.ts`, which pushes one fixed ref, and in a team repo the rules would block everyone's branches and other workflows' tags. |
-
-**What the module doesn't do:**
-- **The signing key and the Claude token.** `node cli/factory.ts init` (or `rotate-key`) sets the key, and
-  `gh secret set` the token. Neither passes through Terraform, so neither lands in state.
-- **The provider token:** a PAT with the `repo` and `workflow` scopes. With `manage_files = true` it must be able to
-  bypass the default-branch rules, because `github_repository_file` commits straight to that branch. With
-  `manage_files = false` it needs admin access only.
+Not implemented: there is no `terraform/` directory in this repository. The design moved, unchanged, to "Deferred work" at the end of this document.
 
 ## Migrating `job-tracker-mcp`
 
@@ -953,6 +904,9 @@ token, the signing key and `FACTORY_DRY_RUN=0`.
 
 ## Limitations
 
+The bullets below that mention `oidc` mode or parallel issues describe the deferred designs; the shipped limits (one active issue, the
+subscription credential, the agent-stage install that is not sandboxed) are in [security](security.md) and the README.
+
 - **Chrome in tests needs `--no-sandbox`:** Chrome's own sandbox can't start inside bubblewrap, which both
   the verify sandbox and the agent job's env scrub use. A test that starts Chrome has to pass `--no-sandbox` when
   `CI` is set (both set it), as `job-tracker-mcp`'s guard test does.
@@ -1002,14 +956,20 @@ the installers may assume the original maintainer.
 - **Repo-agnostic defaults:** the presets, the default PR skill, and the built-in risky-path baseline. A repo with
   no `AGENTS.md` still works: the stage skills say to follow `AGENTS.md`, `CONTRIBUTING.md` or `README.md`, in that
   order, if present.
-- **Quick start** (`docs/quick-start.md`), aimed at someone who has never seen the factory:
-  1. Clone `agent-factory` at the latest release.
-  2. `node cli/factory.ts init --repo you/your-repo --preset node --queue your-github-login`, then
-     merge the pull request it opens.
-  3. Set the Claude credential: `claude setup-token` plus `gh secret set`, or the OIDC Console steps.
-  4. `node cli/factory.ts doctor --repo you/your-repo`, and fix what it reports.
-  5. Label an issue `agent:queued` and check the dry-run log in Actions.
-  6. `gh variable set FACTORY_DRY_RUN --body 0`.
+- **Quick start** ([docs/quick-start.md](quick-start.md)) exists and describes the installer that shipped (the release archive and
+  `install.sh`, `init --plan`/`--yes`, `verify-setup` before activation). The plan below is the original and is **superseded**: it
+  had the adopter clone `agent-factory`, use `--preset node` (deferred) and go live right after a dry-run.
+  <details><summary>Original quick start plan (superseded)</summary>
+
+    1. Clone `agent-factory` at the latest release.
+    2. `node cli/factory.ts init --repo you/your-repo --preset node --queue your-github-login`, then
+       merge the pull request it opens.
+    3. Set the Claude credential: `claude setup-token` plus `gh secret set`, or the OIDC Console steps.
+    4. `node cli/factory.ts doctor --repo you/your-repo`, and fix what it reports.
+    5. Label an issue `agent:queued` and check the dry-run log in Actions.
+    6. `gh variable set FACTORY_DRY_RUN --body 0`.
+
+  </details>
 - **Versioning:**
   - Semantic versioning on tags.
   - A breaking change to `factory.json` bumps its `version` field and the major version. The router refuses a
@@ -1028,7 +988,7 @@ the installers may assume the original maintainer.
     the diff first;
   - that tests have network access;
   - what an adopter must review before turning on "Actions may create PRs".
-- **Credential guidance:** subscription mode is for the adopter's own personal repos. OIDC is for anything their
+- **Credential guidance (OIDC is deferred):** subscription mode is for the adopter's own personal repos. OIDC is for anything their
   employer owns or pays for, and for any repo where more than one person may queue. Each adopter's runs bill to
   their own plan or API organisation.
 - **Support boundary:** issues against `agent-factory` itself are triaged by hand, never by the factory. Its own
@@ -1057,10 +1017,121 @@ phase that ships a feature, validation refuses the values that need it.
    renew the Claude token. Install the sandbox with `init`
    and run the three trial issues.
 3. **Adopt:** migrate `job-tracker-mcp` as above.
-4. **Teams:** permission levels, the `queue`/`approve` split in live use, `stage-oidc.yml` and the OIDC checks,
+4. **Teams (deferred, not built):** permission levels, the `queue`/`approve` split in live use, `stage-oidc.yml` and the OIDC checks,
    `maxActive` above 1.
-5. **Package for others:** `.github/actions/factory-setup`, `commands.extra`, `triageLabels`, the label and branch
-   prefixes, presets, the default PR skill, the no-built-in-owner test, the quick start, the security model doc,
-   `LICENSE`, `CHANGELOG.md` and the first tagged release. Check it with a fresh repo set up only from the quick
-   start.
-6. **Terraform:** the optional `factory-repo` module, its examples and `terraform test`.
+5. **Package for others (partly done):** the quick start, the security model doc, `LICENSE` and `CHANGELOG.md` exist; no release is
+   tagged or published. Deferred: `.github/actions/factory-setup`, `commands.extra`, `triageLabels`, the label and branch
+   prefixes, presets, the default PR skill, the no-built-in-owner test and the first tagged release. The original check stands
+   as a goal: a fresh repo set up only from the quick start.
+6. **Terraform (deferred, not built):** the optional `factory-repo` module, its examples and `terraform test`.
+
+## Deferred work: designed, not implemented
+
+Everything in this section was designed and is **not implemented** in this repository. It is kept as the history of the design,
+word for word as it stood, not as a description of what the software does. What the software does today is in the
+[quick start](quick-start.md), [configuration](configuration.md), [runbook](runbook.md) and [security](security.md) pages and in
+the [CHANGELOG](../CHANGELOG.md); `tests/adoption.test.ts` checks the capability list and the commands those pages name against
+`release.json` and the CLI's usage text. No live gate has passed: [the PENDING index](validation/adoption-release.md#pending-gate-index)
+lists them.
+
+| Designed here | State |
+|---|---|
+| OIDC credential mode, `stage-oidc.yml`, permission levels (`@write`, `@maintain`, `@admin`) in `roles` | refused by the parser or absent |
+| `concurrency.maxActive` above 1, the admission queue's `waiting` use, parallel issues | the parser refuses it; the router keeps one active issue |
+| The Terraform module `factory-repo` and `terraform/` examples | absent |
+| `preset` and `presets/` (`node`, `python`, `go`), `triageLabels`, `commands.extra`, `toolchain.go`, `.github/actions/factory-setup` | `preset`, `triageLabels`, `commands.extra` and `toolchain.go` are refused by the parser; the others are absent |
+| `--preset`, `--protect-default-branch` and `.claude/settings.json` skill-pin offers in `init` | absent |
+| Dependabot bumping the pin; a no-built-in-owner grep test | absent |
+| Configuration version 2 and the monorepo working directory | **parsed, not advertised**: `release.json` lists `configVersions: [1]` until the Linux sandbox CI job is green and the gates in `validation/environment-v2.md` hold |
+| A signed release or independent trust root; a telemetry service | not built; the release checksum is integrity only, and the architecture spec adds no telemetry |
+
+### Terraform module (deferred)
+
+For people who keep many repos in Terraform. It meets the same install contract and renders the same templates.
+It manages settings, and files only on request. It holds no secret, so any backend will do.
+
+**Inputs:**
+- `repository`, `factory_repository` (default `adamwardecki/agent-factory`), `factory_ref` (a 40-character SHA, rendered into each caller's `uses:` line);
+- `config`: the first `factory.json`, used only when the repo has none;
+- `manage_files` (default `true`);
+- `rulesets = { default_branch = true, restrict_other_branches = false }`, `required_checks`,
+  `extra_bypass_actors`;
+- `sweep_cron`;
+- `claude_auth` (default `{ mode = "oauth_token" }`; see Claude credential).
+
+**Resources:**
+
+| Resource | What |
+|---|---|
+| `github_repository_file` × 3 (`manage_files`) | The three caller workflows, committed to the default branch (the module must add `factory-control.yml`, which `scripts/render-callers.ts` now renders with the others). With `manage_files = false`, `init` and `upgrade` own them through pull requests. |
+| `github_repository_file` (`manage_files`) | `factory.json`, created once (`overwrite_on_create = false`) with `ignore_changes` on its content. The repo owns it afterwards. |
+| `github_issue_label` | The `agent:*` and triage labels. |
+| `github_actions_variable` | `FACTORY_DRY_RUN`, created as `1` with `ignore_changes` on its value, so going live isn't drift. `FACTORY_PAUSED` is never managed. |
+| `github_actions_variable` (OIDC only) | `FACTORY_ANTHROPIC_ORGANIZATION_ID`, `…_FEDERATION_RULE_ID`, `…_SERVICE_ACCOUNT_ID`, `…_WORKSPACE_ID`. |
+| `github_workflow_repository_permissions` | Lets Actions create PRs (`can_approve_pull_request_reviews = true`; the only switch GitHub has). Default workflow permissions stay `read`. |
+| `github_repository_ruleset` (`rulesets.default_branch`) | Default branch: 1 approving review, stale approvals dismissed, approval of the latest push, `required_checks`, squash only, maintainer bypass. Set it to `false` in a repo that already protects its default branch. |
+| `github_repository_ruleset` × 2 (`rulesets.restrict_other_branches`) | All other branches except `factory/issue-*`, and tags: creations and updates restricted to the bypass list. Off by default. Why: these rules contained an App token that agents held. Now the only writer is `publish.ts`, which pushes one fixed ref, and in a team repo the rules would block everyone's branches and other workflows' tags. |
+
+**What the module doesn't do:**
+- **The signing key and the Claude token.** `node cli/factory.ts init` (or `rotate-key`) sets the key, and
+  `gh secret set` the token. Neither passes through Terraform, so neither lands in state.
+- **The provider token:** a PAT with the `repo` and `workflow` scopes. With `manage_files = true` it must be able to
+  bypass the default-branch rules, because `github_repository_file` commits straight to that branch. With
+  `manage_files = false` it needs admin access only.
+
+
+### Parallel issues (deferred)
+
+`concurrency.maxActive` (1 to 5, default 1) caps how many issues may be in an active stage at once: planning,
+building, ci, in-review or fixing.
+
+- **One admission queue.** Every move from an inactive stage to an active one passes through the cap: `/approve`,
+  `/retry`, a changes-requested review, the sweep's retries, rebases and queued issues. Why: today only the start
+  of a queued issue checks capacity, so approving one issue while another runs gives two active issues.
+  - A move that doesn't fit saves the issue in a new inactive stage, `waiting`, which records the stage it was
+    entering. Nothing is dispatched.
+  - `startNext` resumes waiting issues before it starts queued ones, oldest first, and re-checks each through
+    `onward()`, because the PR may have moved while it waited.
+  - The router loads every issue before it decides an event, so the event is admitted against the real count.
+- **Waiting on a person** (`awaiting-approval`, `ready`) doesn't take a slot, as today.
+- **Rebases for conflicting ready PRs** take a slot like any other stage, ahead of queued issues. A rebase that
+  blocks at the rebase cap doesn't use a slot, so a queued issue can start in the same pass.
+- **One run per issue at a time:** each stage run has the concurrency group `factory-stage-<issue>`, with
+  cancel-in-progress off. Two dispatches for the same issue never overlap; runs for different issues run side by
+  side.
+- **The router stays serial** (see Router), so two runs can't both fill the last slot.
+- **Conflicts:** issues that touch the same files will conflict once the first one merges. The existing rebase path
+  handles that: the conflicting ready PR goes back to the fixer, up to `maxRebases`. Keeping overlapping issues
+  apart up front is v2.
+- **Rate limits:** every active issue draws on the same Claude credential. With a subscription
+  (`oauth_token` mode), `maxActive` above 2 will hit rate limits during busy fix loops; the quick start says so.
+
+
+### The `oidc` credential mode (deferred)
+
+**`oidc`: workload identity federation.**
+- **Inputs:** `organization_id`, `federation_rule_id`, `service_account_id` and `workspace_id`. These are IDs, not
+  secrets, so they're stored as Actions variables (`FACTORY_ANTHROPIC_*`).
+- **The `agent` job** passes the action's `anthropic_organization_id`, `anthropic_federation_rule_id`,
+  `anthropic_service_account_id` and `anthropic_workspace_id` inputs. The action exchanges the job's GitHub OIDC
+  token (audience `https://api.anthropic.com`) for short-lived Anthropic credentials. No Claude secret exists in
+  the repo or anywhere to rotate.
+- **Only the agent job gets `id-token: write`, and only in this mode.** A reusable workflow can't grant itself
+  more than its caller does, and GitHub checks a nested job's `id-token` permission even when the job is skipped.
+  So there are two stage workflows, `stage.yml` and `stage-oidc.yml`, which share composite actions, and the
+  installer renders the stage caller for one of them. The prepare job, the publish job and the router never get
+  `id-token`.
+- **One-time setup in the Claude Console**, by hand:
+  - create a service account in the API organisation;
+  - create a federation rule for that service account. Match the subject prefix
+    `repo:<owner>/<repo>:ref:refs/heads/<default branch>`, so only runs dispatched on the default branch qualify.
+    If the Console can match other claims, also require `job_workflow_ref` to start with
+    `<factory repo>/.github/workflows/stage-oidc.yml@`, so only the factory's stage workflow gets credentials. If
+    it can't, the runbook says so: then any workflow on the default branch of that repo can use the rule.
+  - note the organisation, rule, service account and workspace IDs.
+- **Billing:** usage is billed per token to the API organisation. Rate limits are the organisation's, separate from
+  the maintainer's subscription. Separate workspaces with spend limits keep repos from sharing one budget.
+- **Exposure:** an agent that gets code execution could request its own OIDC token while the job runs. It could
+  only use it against Anthropic under this rule, or against a cloud provider that already trusts this repo's
+  OIDC tokens. The runbook says to keep other trust policies for the repo narrower than "any workflow".
+

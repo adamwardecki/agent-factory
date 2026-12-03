@@ -3,7 +3,12 @@
 Turns GitHub issues labelled `agent:queued` into reviewed pull requests, with Claude Code agents running in GitHub
 Actions. A maintainer queues issues and merges PRs; agents plan, build, review and fix in between.
 
-**Status:** pre-release.
+**Status:** pre-release. Nothing has been published, and **no live gate of the adoption work has passed**: every gate in
+[the PENDING index](docs/validation/adoption-release.md#pending-gate-index) is still pending (the one live probe that was run, of
+the pause variable, failed and was replaced by the signed control record; gate 24 is an open decision). Start with a disposable
+repository.
+Docs: [quick start](docs/quick-start.md), [configuration](docs/configuration.md), [runbook](docs/runbook.md),
+[security and trust model](docs/security.md), [changelog](CHANGELOG.md).
 
 ```text
 agent:queued → planning → (awaiting-approval) → building → ci → in-review → fixing ↻ → ready → you merge
@@ -29,7 +34,9 @@ curl -fsSL https://raw.githubusercontent.com/adamwardecki/agent-factory/main/ins
 
 The installer needs a published release (the latest GitHub release of this repository with `agent-factory.tar.gz` and
 `agent-factory.tar.gz.sha256` attached); without one it stops with "Could not find a published release". Maintainers can
-check with `npm run check-published -- OWNER/NAME` before merging anything that depends on it.
+check with `npm run check-published -- OWNER/NAME` before merging anything that depends on it. **No release has been
+published yet, so the one-line install does not work until a maintainer publishes one** (tag naming and the release label
+are undecided: see the [runbook](docs/runbook.md#publishing-a-release-maintainers)).
 
 The interactive wizard detects your GitHub repository, username and npm scripts, then lets you edit the defaults.
 It creates missing labels and settings, opens an installation PR, and guides you through adding the Claude token.
@@ -37,16 +44,29 @@ It downloads a published release archive, checks its checksum and extracts it in
 `~/.local/share/agent-factory`); nothing is cloned into your project. The previous installation stays usable if a
 download or extraction fails.
 
-Review and merge the installation PR, then label an issue `agent:queued` using your configured queue login.
-Check the `factory-router` run in the Actions tab: new installations start in dry-run mode, which logs proposed
-actions without starting agents. When it looks right, enable processing:
+Review and merge the installation PR, then run the installer again, or `init --yes`: it creates the control issue
+the signed pause record lives on, and runs the doctor checks. Add the Claude credential (`claude setup-token`, then
+`gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo OWNER/REPO`). New installations start in **dry run**, which logs proposed actions
+without starting agents, and the installer does not say how to go live until setup is verified:
+
+```bash
+FACTORY=~/.local/share/agent-factory/current/factory.mjs
+node --no-warnings "$FACTORY" verify-setup --repo OWNER/REPO --allow-model-usage
+```
+
+**This uses Claude subscription usage**: one minimal request per distinct configured model (no tools, no repository
+context, one turn, nothing recorded), and only a login in `roles.queue` can run it. Without `--allow-model-usage` (or a
+yes at the terminal prompt) only the environment is verified and the readiness stays `verification-partial`. It also runs
+your install, typecheck, lint and test commands on the default branch in the secret-free sandbox. It never changes
+`FACTORY_DRY_RUN`. When the readiness says `ready-dry-run`, activate **yourself**, explicitly:
 
 ```bash
 gh variable set FACTORY_DRY_RUN --body 0 --repo OWNER/REPO
 ```
 
-Replace `OWNER/REPO` with your repository. Remove and re-add `agent:queued` to start immediately, or wait for the
-scheduled sweep (every 30 minutes by default). Re-running setup preserves existing configuration, secrets and pins.
+Then label an issue `agent:queued` using your configured queue login. Remove and re-add `agent:queued` to start
+immediately, or wait for the scheduled sweep (every 30 minutes by default). Re-running setup preserves existing
+configuration, secrets and pins. The full walk-through, with the readiness states, is the [quick start](docs/quick-start.md).
 
 To select a repository explicitly, install a specific revision, or check an installation:
 
@@ -89,17 +109,19 @@ specify, and exits 2 naming the flag when one is missing or the repository is am
 managers' lockfiles and no `--install`). An open installation PR is reported as `incomplete` (exit 0): nothing is
 installed until it is merged. When everything is on the default branch, `init --yes` runs the doctor checks; an error
 exits 1 and no instruction to go live is printed. Otherwise the CLI prints the remaining setup steps, including the
-Claude secret and dry-run activation.
+Claude secret; how to go live is printed only once setup is verified (`verify-setup`).
 
 The other commands:
 
 | Command | Does |
 |---|---|
-| `doctor` | Checks the repo against the install contract: access, the Actions policy and settings, branch rules, the config, the callers' pin, labels and secrets. Exits 1 on an error. |
-| `upgrade <sha>` | Opens a pull request that moves the callers to another commit of this repo. Refuses one more than one interface or state version away. |
-| `pause [--cancel-active]`, `resume` | `pause` sets `FACTORY_PAUSED`, then has the control workflow append a signed pause record and reports whether it is **confirmed** or **variable only**. A job that starts after `pause` stops at its first guard; a job already running stops at its next guard once the record is readable (normally one workflow run, tens of seconds), and a write already sent can still finish. An authorized `/stop` still works while paused; `/approve`, `/retry` and new dispatches write nothing. `--cancel-active` also cancels the factory's own queued and running stage runs and reports any that could not be cancelled. `resume` checks a fresh verified status first, writes the unpaused record, and removes the variable only after that is confirmed; if anything fails the pause stays in force. |
-| `status [--issue N] [--json]` | What the control workflow verified: the control record, every issue in flight with its signature status, and the active runs. The signing key stays in GitHub, so the CLI shows only what a verified run reported, never unsigned issue text. |
-| `rotate-key` | Replaces `FACTORY_SIGNING_KEY`. Refuses while issues are in flight; `--now`, after a leak, blocks them with `key-rotated`. |
+| `doctor [--status]` | Checks the repo against the install contract: access, the Actions policy and settings, branch rules, the config, every caller reference and its pin, labels and secrets, and the readiness. Exits 1 on an error. `--status` also asks the control workflow for a verified report (a read-only dispatch: no model, no write) and checks signatures, active runs and in-flight state against the installed release and any open upgrade PR. |
+| `verify-setup [--allow-model-usage] [--no-wait]` | Runs the setup workflow on the default branch (its environment, and a minimal request to each configured model) and prints the readiness. The model probe uses Claude subscription usage; see above. Writes nothing to the repository. |
+| `upgrade <sha\|tag> [--plan]` | Resolves the release once to a full SHA, shows the plan (compatibility, caller and configuration changes, what verification needs, the drain steps) and opens one pull request; `--plan` opens nothing. Never merges, resumes, changes `FACTORY_DRY_RUN` or rewrites the configuration. A step that changes the protocol is refused while anything is active or the factory is not paused: see the [runbook](docs/runbook.md#upgrading-and-draining). |
+| `set-dry-run` | The reviewed step of a protocol-changing upgrade: after the merge, with the factory paused, sets `FACTORY_DRY_RUN=1` and nothing else. Then `resume`, `verify-setup`, and activate yourself. |
+| `pause [--cancel-active]`, `resume` | `pause` sets `FACTORY_PAUSED`, then has the control workflow append a signed pause record and reports whether it is **confirmed** or **variable only**. A job that starts after `pause` stops at its first guard; a job already running stops at its next guard once the record is readable (the design expectation is about one workflow run, tens of seconds; not yet observed), and a write already sent can still finish. An authorized `/stop` still works while paused; `/approve`, `/retry` and new dispatches write nothing. `--cancel-active` also cancels the factory's own queued and running stage runs and reports any that could not be cancelled. `resume` checks a fresh verified status first, writes the unpaused record, and removes the variable only after that is confirmed; if anything fails the pause stays in force. |
+| `status [--issue N] [--json]` | What the control workflow verified: the control record, every issue in flight with its signature status and the same words its comment shows, and the active runs. The signing key stays in GitHub, so the CLI shows only what a verified run reported, never unsigned issue text. |
+| `rotate-key [--now]` | Replaces `FACTORY_SIGNING_KEY`. Refuses while issues are in flight; `--now` overrides that, and has a known problem with issues in flight (the control record is retired, so the factory stays paused): see the [runbook](docs/runbook.md#rotating-the-signing-key). |
 
 When the subscription token expires, the next stage stops before Claude's first model call: the factory blocks the
 issue and comments how to renew the token. `/retry` once it's renewed.
@@ -110,8 +132,8 @@ Comment on the issue or its PR. `roles.queue` in `.github/factory.json` may `/re
 people unless you list others) may `/approve` and `/stop`.
 
 - `/approve`: continue past a risky plan or diff.
-- `/stop`: block the issue now and cancel its run.
-- `/retry`: restart a blocked issue.
+- `/stop`: block the issue now and cancel its run. It works while the factory is paused.
+- `/retry`: restart a blocked issue, as a new attempt; a stopped attempt is never resumed.
 
 ## Working on this repo
 
@@ -147,5 +169,12 @@ Before a first trial:
 - A test that starts Chrome needs `--no-sandbox` when `CI` is set: Chrome's own sandbox can't start inside the
   factory's.
 - Agents can't add a dependency: the factory installs from the default branch's lockfile.
+- The build and fix stages install dependencies **unsandboxed**, as the default branch's own code (open decision, gate 24 in
+  `docs/validation/environment-v2.md`); only verification and setup verification run repository commands in the secret-free
+  sandbox. See [security](docs/security.md).
+- Configuration version 2 and monorepo support are parsed but **not advertised**: stay on version 1 until the Linux sandbox CI
+  job is green and its gates hold ([configuration](docs/configuration.md#version-2-and-monorepos-parsed-not-advertised)).
+- `ready` means the factory's verification and agent review passed for one commit. The repository's own required checks, branch
+  protection and human review are not assessed.
 - This release supports the subscription token only, logins (not permission levels) in `roles`, and one issue at a
   time.
