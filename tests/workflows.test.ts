@@ -855,7 +855,7 @@ test('the probe has the credential and nothing else: no checkout, no upload, no 
   assert.match(job, /uses: anthropics\/claude-code-action@[0-9a-f]{40} # v/);
   assert.match(read('.github/workflows/stage.yml'), new RegExp(`anthropics/claude-code-action@${/claude-code-action@([0-9a-f]{40})/.exec(job)?.[1]}`), 'the pin the agent job uses');
   assert.match(job, /github_token: \$\{\{ github\.token \}\}/, 'an explicit token, so the action does not ask for an OIDC one');
-  assert.match(job, /claude_args: >-\n\s+--model \$\{\{ matrix\.model \}\}\n\s+--max-turns 1\n\s+--tools ""\n/);
+  assert.match(job, /claude_args: >-\n\s+--model \$\{\{ matrix\.model \}\}\n\s+--max-turns 1\n\s+--tools=\n/);
   assert.match(job, /prompt: Reply with the single word ok\./);
   // The raw output is deleted, and never uploaded or printed by a step of ours.
   assert.match(job, /- name: Discard the raw output\n\s+if: \$\{\{ always\(\) \}\}/);
