@@ -12,11 +12,13 @@ import { CONTROL_ISSUE_VARIABLE, CONTROL_MARKER, fetchThread, parseControlBody }
 import { activeStageRuns, type ControlIssue, type ControlReport, type Mode, parseControlReport, REPORT_ARTIFACT, REPORT_FILE } from '../router/control-report.ts';
 import { cancelRun, defaultBranch, GitHubError, readRepoFile } from '../router/github.ts';
 import { dig, num, rows, str } from '../router/json.ts';
+import type { ReleaseManifest } from '../router/release-manifest.ts';
 import { projectStatus, renderStatus, type StatusView } from '../router/status.ts';
 import { errorText } from '../router/util.ts';
 import { CONTROL_CALLER } from '../scripts/render-callers.ts';
+import { installedProblems, releaseAt } from './compatibility.ts';
 import { type Host, MAX_ARTIFACT_BYTES } from './host.ts';
-import { CALLER_PATHS, createVariable, deleteVariable, getVariable, parsePin, SIGNING_SECRET, secretNames, setVariable } from './repo.ts';
+import { createVariable, deleteVariable, getVariable, parsePin, readCallers, SIGNING_SECRET, secretNames, setVariable } from './repo.ts';
 import { readZipFile } from './zip.ts';
 
 export const CONTROL_WORKFLOW_PATH = `.github/workflows/${CONTROL_CALLER}`;
@@ -348,9 +350,11 @@ export async function pauseFactory(h: Host, o: { cancelActive?: boolean } = {}, 
 
 // ---- resume ---------------------------------------------------------------------------------------------------------
 
-// What stops a resume, from a fresh status report and the installed callers. A signature that is not ok, a state this
-// release cannot read, a run that no in-flight issue's current attempt owns, or callers that are not one release.
-export function resumeBlockers(r: ControlReport, pins: { path: string; sha: string | null }[]): string[] {
+// What stops a resume, from a fresh status report, the installed callers and the installed release. A signature that is not ok, a
+// state this release cannot read, a run that no in-flight issue's current attempt owns, callers that are not one release (every
+// reference of every caller counts, not the first), and any active attempt the installed release cannot run or that another release
+// started: after an upgrade merged while an attempt lived, resuming would only make every prepare and publish for it refuse.
+export function resumeBlockers(r: ControlReport, pins: { path: string; sha: string | null; problem?: string }[], installed?: { release: ReleaseManifest; sha: string } | null): string[] {
   const blockers: string[] = [];
   if (!r.inspected) blockers.push('the report did not inspect the issues');
   for (const i of r.issues) {
@@ -360,17 +364,24 @@ export function resumeBlockers(r: ControlReport, pins: { path: string; sha: stri
   const owned = new Set(r.issues.map((i: ControlIssue) => i.runId).filter((x): x is number => x !== null));
   for (const id of r.activeRunIds) if (!owned.has(id)) blockers.push(`run ${id} is active but is not the current attempt of any issue in flight; cancel it or wait for it, then resume`);
   for (const p of pins) {
-    if (p.sha === null) blockers.push(`${p.path} is missing or pins no factory commit`);
+    if (p.problem) blockers.push(`${p.path} cannot be read: ${p.problem}`);
+    else if (p.sha === null) blockers.push(`${p.path} is missing or pins no factory commit`);
     else if (p.sha !== r.factorySha) blockers.push(`${p.path} pins ${p.sha.slice(0, 7)}, not ${r.factorySha.slice(0, 7)}: the installed callers are not one release`);
+  }
+  if (installed) {
+    for (const problem of installedProblems(installed.release, installed.sha, r)) if (!blockers.some((b) => b.startsWith(problem.split(':')[0] ?? ''))) blockers.push(`${problem}; it belongs to an incompatible protocol`);
   }
   return blockers;
 }
 
-export async function installedPins(h: Host, base: string): Promise<{ path: string; sha: string | null }[]> {
-  const out: { path: string; sha: string | null }[] = [];
-  for (const path of CALLER_PATHS) {
-    const text = await readRepoFile(h.gh, path, base);
-    out.push({ path, sha: text === null ? null : (parsePin(text)?.sha ?? null) });
+// Every reference of every installed caller as [path, sha] (a caller with two references appears twice); a missing file, or one this
+// cannot read, as an entry with no sha.
+export async function installedPins(h: Host, base: string): Promise<{ path: string; sha: string | null; problem?: string }[]> {
+  const out: { path: string; sha: string | null; problem?: string }[] = [];
+  for (const c of await readCallers(h.gh, base)) {
+    if (c.problem) out.push({ path: c.path, sha: null, problem: c.problem });
+    else if (c.pins.length === 0) out.push({ path: c.path, sha: null });
+    else for (const pin of c.pins) out.push({ path: c.path, sha: pin.sha });
   }
   return out;
 }
@@ -400,7 +411,15 @@ export async function resumeFactory(h: Host, env: ControlEnv = realControlEnv())
     if (!(err instanceof ControlRunError)) throw err;
     return { code: 1, lines: [`not resumed: no verified status report (${err.message}); ${PAUSE_VARIABLE} stays set and the pause is still in force`, ...where(err)] };
   }
-  const blockers = resumeBlockers(inspected.report, await installedPins(h, base));
+  // The release the callers pin is what has to run what is in flight: its manifest (or what its constants say) against the signed state.
+  let installed: { release: ReleaseManifest; sha: string } | null = null;
+  try {
+    installed = { release: (await releaseAt(h.factory, inspected.report.factorySha)).manifest, sha: inspected.report.factorySha };
+  } catch (err) {
+    if (err instanceof GitHubError) throw err;
+    return { code: 1, lines: [`not resumed: the installed release ${inspected.report.factorySha.slice(0, 7)} cannot be read (${why(err)}); ${PAUSE_VARIABLE} stays set and the pause is still in force`] };
+  }
+  const blockers = resumeBlockers(inspected.report, await installedPins(h, base), installed);
   if (blockers.length > 0) return { code: 1, lines: ['not resumed: the pause is still in force', ...blockers.map((b) => `  ${b}`), `status run: ${inspected.run.url}`] };
 
   // Nothing was ever recorded: after the same checks the variable is the only pause there is.

@@ -262,6 +262,8 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
         repo.pulls.push(pr);
         return { number: pr.number };
       }
+      // Without a head filter: every open pull request, as the listing shows them (number, head branch and its repository).
+      if (!q.has('head')) return repo.pulls.filter((p) => p.state === 'open' && (Number(q.get('page') ?? '1') === 1)).map((p) => ({ number: p.number, head: { ref: p.head, repo: { full_name: name } } }));
       const [owner, head] = (q.get('head') ?? '').split(':');
       if (owner !== name.split('/')[0]) return [];
       return repo.pulls.filter((p) => p.state === 'open' && p.head === head).map((p) => ({ number: p.number }));

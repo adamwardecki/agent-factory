@@ -1,7 +1,7 @@
 // The agent factory's installer. Run from a clone of agent-factory at the commit to pin:
 //   node --no-warnings cli/factory.ts <command> --repo <owner/name> [flags]
-// Commands: init [--plan [--json] | --yes], doctor, upgrade <sha>, rotate-key [--now], pause [--cancel-active], resume, status [--issue N] [--json],
-// verify-setup [--allow-model-usage] [--no-wait].
+// Commands: init [--plan [--json] | --yes], doctor [--status], upgrade <sha|tag> [--plan], set-dry-run, rotate-key [--now], pause [--cancel-active], resume,
+// status [--issue N] [--json], verify-setup [--allow-model-usage] [--no-wait].
 // Needs Node 22.18+ and a logged-in gh with the repo and workflow scopes. Run from a release archive (install.sh), init pins
 // the commit the archive was built from and the factory repo is the one that published it; run from a clone of
 // agent-factory, they are the clone's HEAD and origin. --ref and --factory say otherwise. The pin never comes from the
@@ -11,19 +11,19 @@ import { execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { type ControlEnv, realControlEnv, statusFactory } from './control.ts';
-import { doctor, hasErrors, report } from './doctor.ts';
+import { type ControlEnv, fetchControlReport, realControlEnv, statusFactory } from './control.ts';
+import { type DoctorOptions, doctor, hasErrors, report } from './doctor.ts';
 import { isEntryPoint } from './entry.ts';
 import { checkRepo, type Host, realHost } from './host.ts';
 import { type InitOptions, planInit } from './init.ts';
 import { describePlan, type InstallPlan, inputBlockers, planDocument } from './install-plan.ts';
 import { applyDeps, finish, runInstall } from './install-run.ts';
-import { pause, resume, rotateKey } from './keys.ts';
+import { pause, resume, rotateKey, setDryRun } from './keys.ts';
 import { factorySource, resolveRelease } from './release.ts';
-import { upgrade } from './upgrade.ts';
+import { describeUpgrade, planUpgrade, UpgradeRefused, upgrade } from './upgrade.ts';
 import { type Io, readinessView, verifySetupCommand } from './verify-setup.ts';
 
-const USAGE = `usage: node --no-warnings cli/factory.ts <init|doctor|upgrade <sha>|rotate-key [--now]|pause [--cancel-active]|resume|status [--issue <n>] [--json]|verify-setup [--allow-model-usage] [--no-wait]> --repo <owner/name>
+const USAGE = `usage: node --no-warnings cli/factory.ts <init|doctor [--status]|upgrade <sha|tag> [--plan]|set-dry-run|rotate-key [--now]|pause [--cancel-active]|resume|status [--issue <n>] [--json]|verify-setup [--allow-model-usage] [--no-wait]> --repo <owner/name>
   init flags, for a first .github/factory.json when the repo has none:
     --queue <login,...> --test <command> [--install <command>] [--lint <command>] [--typecheck <command>]
     [--node <version>] [--python <version>]
@@ -31,6 +31,14 @@ const USAGE = `usage: node --no-warnings cli/factory.ts <init|doctor|upgrade <sh
   init --plan [--json]: show what would change, and write nothing (--json prints one JSON document and nothing else)
   init --yes: apply the plan those flags give, without a prompt; exit 2 when a flag it needs is missing or ambiguous.
     Without --plan or --yes, init shows the plan and applies nothing. For a guided install, use install.sh.
+  doctor: reads only. --status also asks the control workflow for a verified status report (it dispatches a read-only run: no model, no write) and
+    checks signatures, active runs and the in-flight state against the installed release and any open upgrade pull request.
+  upgrade <sha|tag>: resolves the release once to a full SHA, shows the plan (compatibility, caller and configuration changes, what verification
+    needs, and the order of the drain procedure) and opens one pull request; --plan shows the plan and opens nothing. It never merges, never resumes,
+    never changes FACTORY_DRY_RUN and never rewrites the configuration. A step that changes the protocol is refused while anything is active or the
+    factory is not paused.
+  set-dry-run: the reviewed step of a protocol-changing upgrade: after the merge and \`doctor --status\` while paused, sets FACTORY_DRY_RUN=1 (never 0,
+    never the pause); then \`resume\`, then \`verify-setup\`. Activation is a separate step of yours.
   pause: --cancel-active also cancels the factory's queued and running stage runs (verified as its own)
   status: --issue <n> shows one issue, --json prints the verified report
   verify-setup: runs the setup workflow on the default branch (its environment, and a minimal request to each configured model) and says
@@ -169,6 +177,7 @@ const parse = (args: string[]) =>
     'allow-model-usage': { type: 'boolean', default: false },
     'no-wait': { type: 'boolean', default: false },
     'cancel-active': { type: 'boolean', default: false },
+    status: { type: 'boolean', default: false },
     issue: { type: 'string' },
     json: { type: 'boolean', default: false },
     plan: { type: 'boolean', default: false },
@@ -227,16 +236,43 @@ export async function main(argv: string[], hostFor: (repo: string, factory: stri
 
   switch (command) {
     case 'doctor': {
-      const findings = await doctor(h);
+      let o: DoctorOptions = {};
+      if (values.status) {
+        try {
+          o = { control: { report: (await fetchControlReport(h, control.nonce(), 'status', control)).report } };
+        } catch (err) {
+          o = { control: { error: err instanceof Error ? err.message.split('\n')[0] ?? 'unknown error' : String(err) } };
+        }
+      }
+      const findings = await doctor(h, o);
       out(report(findings));
       return hasErrors(findings) ? 1 : 0;
     }
     case 'init':
       return initCommand(h, values, out, control);
     case 'upgrade': {
-      if (!arg) throw new Error('upgrade needs the commit SHA to move to');
-      out((await upgrade(h, arg)).message);
-      return 0;
+      if (!arg) throw new Error('upgrade needs the release to move to: a full commit SHA or a release tag');
+      if (values.plan) {
+        const plan = await planUpgrade(h, arg, { env: control });
+        for (const line of describeUpgrade(plan)) out(line);
+        return plan.blockers.length > 0 ? 1 : 0;
+      }
+      try {
+        const r = await upgrade(h, arg, { env: control });
+        for (const line of describeUpgrade(r.plan)) out(line);
+        out(r.message);
+        return 0;
+      } catch (err) {
+        if (!(err instanceof UpgradeRefused)) throw err;
+        for (const line of describeUpgrade(err.plan)) out(line);
+        out('not upgraded: nothing was changed');
+        return 1;
+      }
+    }
+    case 'set-dry-run': {
+      const o = await setDryRun(h, { env: control });
+      for (const line of o.lines) out(line);
+      return o.code;
     }
     case 'rotate-key':
       out(await rotateKey(h, values.now));

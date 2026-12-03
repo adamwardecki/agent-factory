@@ -37,6 +37,10 @@ export type ControlIssue = {
   state?: FactoryState;
   // The state was written by a later release: this one cannot read it, and says so instead of guessing.
   newer?: true;
+  // The version the newest state comment was written in, when its signature is ok (also for a state this release cannot read):
+  // the one fact a compatibility check needs about a state it may not be able to parse. A control workflow from before this field
+  // leaves it out, and the reader then falls back to the version the state itself would be written in (markers.ts versionFor).
+  recordVersion?: number;
   pr: number | null;
   prHead: string | null;
   // The active stage run for the state's current attempt, when there is one.
@@ -89,7 +93,7 @@ export function factsOf(mode: Mode, result: Result, s: ControlState): ControlFac
 // The newest state comment by the factory's identity, with its signature status. A comment by anyone else is not a state
 // whatever it says, and an unsigned or altered one is reported, not skipped, so a report never shows an older state that
 // the router would skip over while the newest one is damaged.
-function newestState(comments: readonly { author: string; body: string }[], issue: number, key: string): Pick<ControlIssue, 'signature' | 'state' | 'newer'> {
+function newestState(comments: readonly { author: string; body: string }[], issue: number, key: string): Pick<ControlIssue, 'signature' | 'state' | 'newer' | 'recordVersion'> {
   for (let i = comments.length - 1; i >= 0; i--) {
     const c = comments[i];
     if (!c || c.author !== ROUTER_LOGIN) continue;
@@ -97,9 +101,11 @@ function newestState(comments: readonly { author: string; body: string }[], issu
     if (version === null) continue;
     const signature = check(key, issue, 'state', c.body);
     if (signature !== 'ok') return { signature };
-    if (version > STATE_VERSION) return { signature, newer: true };
+    // A version that is not a whole number above zero reads as MAX_SAFE_INTEGER (markers.ts stateVersion): it names nothing.
+    const recordVersion = version < Number.MAX_SAFE_INTEGER ? version : undefined;
+    if (version > STATE_VERSION) return { signature, newer: true, ...(recordVersion === undefined ? {} : { recordVersion }) };
     const state = parseState(c.body);
-    return state ? { signature, state } : { signature: 'bad' };
+    return state ? { signature, state, recordVersion: version } : { signature: 'bad' };
   }
   return { signature: 'none' };
 }
@@ -177,7 +183,7 @@ const text = (v: unknown, what: string, max = 300): string => (typeof v === 'str
 
 function parseIssue(raw: unknown, repo: string): ControlIssue {
   if (!isRecord(raw)) return bad('an issue entry is not an object');
-  keys(raw, ['number', 'signature', 'state', 'newer', 'pr', 'prHead', 'runId', 'links'], 'an issue entry');
+  keys(raw, ['number', 'signature', 'state', 'newer', 'recordVersion', 'pr', 'prHead', 'runId', 'links'], 'an issue entry');
   const number = whole(raw.number, 'issue number');
   const signature = SIGNATURES.find((s) => s === raw.signature);
   if (!signature) return bad(`issue #${number} has an unknown signature status`);
@@ -198,6 +204,12 @@ function parseIssue(raw: unknown, repo: string): ControlIssue {
   if (raw.newer !== undefined) {
     if (raw.newer !== true) bad('newer must be true when present');
     out.newer = true;
+  }
+  if (raw.recordVersion !== undefined) {
+    if (signature !== 'ok') bad(`issue #${number} has a record version without a verified signature`);
+    const v = whole(raw.recordVersion, 'recordVersion');
+    if (v < 1) bad('recordVersion must be at least 1');
+    out.recordVersion = v;
   }
   if (!Array.isArray(raw.links) || raw.links.length > 16) return bad(`issue #${number}'s links are not a short list`);
   for (const l of raw.links) {

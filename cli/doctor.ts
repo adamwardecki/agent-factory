@@ -3,23 +3,31 @@
 
 import { CONFIG_PATH, ConfigError, isDryRun, isPaused } from '../router/config.ts';
 import { CONTROL_ISSUE_VARIABLE } from '../router/control-record.ts';
+import type { ControlReport } from '../router/control-report.ts';
 import { defaultBranch, GitHubError, readRepoFile } from '../router/github.ts';
 import { dig, rows, str } from '../router/json.ts';
+import { type ReleaseManifest, ReleaseManifestError } from '../router/release-manifest.ts';
 import { parseRepoConfig } from '../router/repo-config.ts';
 import { CONTROL_CALLER, SETUP_CALLER } from '../scripts/render-callers.ts';
+import { assessCompatibility, configProblem, evaluatePolicy, installedProblems, releaseAt, thirdPartyActions } from './compatibility.ts';
 import type { Host } from './host.ts';
 import {
-  CALLER_PATHS,
+  type CallerPin,
+  type CallerRead,
   CLAUDE_SECRET,
+  callerInterfaces,
   commitExists,
+  FACTORY_WORKFLOWS,
   getVariable,
   INSTALL_BRANCH,
   issuesInFlight,
   labelNames,
   labelProblems,
   openPullFrom,
-  parsePin,
+  openUpgradePulls,
+  readCallers,
   releaseVersions,
+  resolveCommit,
   SIGNING_SECRET,
   secretNames,
   wrongCaseMessage,
@@ -49,20 +57,57 @@ async function access(h: Host): Promise<Finding[]> {
   return out;
 }
 
-// GitHub's allowed-actions patterns: * matches anything, the rest is literal.
-const glob = (pattern: string) => new RegExp(`^${pattern.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\/]/g, '\\$&')).join('.*')}$`);
+// The references the allowed-actions policy has to admit for these callers: every factory workflow reference they carry (the actual
+// repository, workflow and commit, not a stand-in) and the third-party actions the pinned releases use, read from their files.
+// With no callers yet, only the unpinned stand-ins can be named.
+export type Needed = { refs: string[]; unpinned: string[]; note: string | null };
+export async function neededActions(h: Host, pins: readonly CallerPin[]): Promise<Needed> {
+  const refs = new Set<string>();
+  const shas = new Set<string>();
+  for (const p of pins) {
+    refs.add(`${p.repository}/.github/workflows/${p.workflow}@${p.sha}`);
+    shas.add(p.sha);
+  }
+  let note: string | null = null;
+  let anyRead = false;
+  for (const sha of shas) {
+    if (!(await commitExists(h.factory, sha))) continue;
+    const found = await thirdPartyActions(h.factory, sha);
+    if (found.readable > 0) anyRead = true;
+    for (const r of found.refs) refs.add(r);
+  }
+  // Nothing pinned yet, or a release whose files cannot be read: the actions are still needed, at a commit nobody can name.
+  const unpinned = pins.length === 0 ? [`${h.factory.repo}/.github/workflows/stage.yml@`, 'anthropics/claude-code-action@'] : anyRead ? [] : ['anthropics/claude-code-action@'];
+  if (pins.length > 0 && !anyRead) note = 'the files of the pinned release could not be read, so the third-party actions it uses are judged by name only, not by the commits it pins';
+  return { refs: [...refs].sort(), unpinned, note };
+}
 
-async function actions(h: Host): Promise<Finding[]> {
+// The allowed-actions policy against what is needed. Unknown policy syntax is an explicit "unresolved", never a guess either way.
+export async function actions(h: Host, needed: Needed): Promise<Finding[]> {
   const p = await h.gh.call('GET', `/repos/${h.gh.repo}/actions/permissions`);
   if (dig(p, 'enabled') !== true) return [{ level: 'error', check: 'actions', message: 'GitHub Actions is turned off for this repo' }];
   const allowed = str(dig(p, 'allowed_actions'));
   if (allowed === 'local_only') return [{ level: 'error', check: 'actions', message: 'Actions only allows actions from this repo; the factory needs its own repo, actions/* and anthropics/claude-code-action' }];
   if (allowed !== 'selected') return [];
   const sel = await h.gh.call('GET', `/repos/${h.gh.repo}/actions/permissions/selected-actions`);
-  const patterns = rows(dig(sel, 'patterns_allowed')).map(str).map(glob);
-  const needed = [`${h.factory.repo}/.github/workflows/stage.yml@0000000000000000000000000000000000000000`, 'anthropics/claude-code-action@0000000000000000000000000000000000000000'];
+  const patterns = rows(dig(sel, 'patterns_allowed')).map(str);
   const out: Finding[] = [];
-  for (const n of needed) if (!patterns.some((re) => re.test(n))) out.push({ level: 'error', check: 'actions', message: `the allowed-actions policy doesn't admit ${n.split('@')[0]}` });
+  const stand = needed.unpinned.map((u) => `${u}${'0'.repeat(40)}`);
+  const verdict = evaluatePolicy(patterns, [...needed.refs, ...stand]);
+  if (verdict.unknown.length > 0) {
+    out.push({ level: 'info', check: 'actions', message: `the allowed-actions policy uses syntax doctor does not evaluate (${verdict.unknown.map((u) => JSON.stringify(u)).join(', ')}); whether it admits ${needed.refs.length + stand.length} needed action reference${needed.refs.length + stand.length === 1 ? '' : 's'} is unresolved, so none is reported as admitted or refused` });
+  } else {
+    for (const n of verdict.missing) {
+      // A reference whose commit is not known yet: a pattern that names this action at a specific commit may admit the real one.
+      const prefix = n.slice(0, n.length - 40);
+      if (stand.includes(n) && patterns.some((pt) => pt.startsWith(prefix))) {
+        out.push({ level: 'info', check: 'actions', message: `the allowed-actions policy admits ${prefix.slice(0, -1)} only at specific commits; whether it admits the one the callers will pin is unresolved until they are installed` });
+        continue;
+      }
+      out.push({ level: 'error', check: 'actions', message: `the allowed-actions policy doesn't admit ${stand.includes(n) ? prefix.slice(0, -1) : n}` });
+    }
+  }
+  if (needed.note !== null) out.push({ level: 'info', check: 'actions', message: needed.note });
   if (dig(sel, 'github_owned_allowed') !== true) out.push({ level: 'error', check: 'actions', message: 'the allowed-actions policy doesn\'t admit actions made by GitHub (actions/checkout and others)' });
   return out;
 }
@@ -112,7 +157,139 @@ async function branchRules(h: Host): Promise<Finding[]> {
   });
 }
 
-async function contract(h: Host, base: string): Promise<Finding[]> {
+// One caller file: whether it is there, and everything it references. Every reference counts, not the first: a second one at another
+// commit would be run by the factory as a different release.
+async function callerFindings(h: Host, base: string, read: CallerRead, present: Set<string>, install: number | null, pending: (what: string) => Finding): Promise<Finding[]> {
+  const { path, text } = read;
+  if (text === null) {
+    // The other callers are installed and this one is not: an install from before this caller existed. Unsigned status is
+    // never trusted, so a release that guards writes refuses to write until `upgrade` installs the control caller. The
+    // setup caller is not needed for work (established dispatch is unaffected) but setup verification cannot run without it.
+    const legacy = present.size > 0 && install === null;
+    const message = legacy && path.endsWith(`/${CONTROL_CALLER}`)
+      ? `${path} is missing on ${base}; this install predates signed control: run \`upgrade <sha>\` to install it (until then a factory release that guards writes refuses to write)`
+      : legacy && path.endsWith(`/${SETUP_CALLER}`)
+        ? `${path} is missing on ${base}; this install predates setup verification: run \`upgrade <sha>\` to install it (ordinary dispatch is unaffected, but setup cannot be verified until then)`
+        : null;
+    return [message === null ? pending(path) : { level: 'error', check: 'callers', message }];
+  }
+  if (read.problem) return [{ level: 'error', check: 'callers', message: `${path} uses syntax doctor does not read, so what it pins cannot be shown: ${read.problem}` }];
+  if (read.pins.length === 0) return [{ level: 'error', check: 'callers', message: `${path} has no pinned \`uses: <owner>/<repo>/.github/workflows/<file>@<sha>\` line` }];
+  const out: Finding[] = [];
+  const at = (p: CallerPin) => `${p.repository}/.github/workflows/${p.workflow}@${p.sha.slice(0, 7)}`;
+  const distinct = new Set(read.pins.map((p) => `${p.repository}@${p.sha}`));
+  if (distinct.size > 1) out.push({ level: 'error', check: 'callers', message: `${path} references different pins (${read.pins.map(at).join(', ')}); a caller runs one release, so the factory refuses to write until they agree: run \`upgrade <sha>\`` });
+  for (const p of read.pins) if (!FACTORY_WORKFLOWS.includes(p.workflow)) out.push({ level: 'error', check: 'callers', message: `${path} references ${p.workflow}, which is not a workflow of the factory` });
+  const seen = new Set<string>();
+  for (const pin of read.pins) {
+    if (seen.has(`${pin.repository}@${pin.sha}`)) continue;
+    seen.add(`${pin.repository}@${pin.sha}`);
+    if (pin.repository !== h.factory.repo) {
+      out.push({ level: 'warning', check: 'callers', message: `${path} pins ${pin.repository}, not ${h.factory.repo}` });
+      continue;
+    }
+    if (!(await commitExists(h.factory, pin.sha))) {
+      out.push({ level: 'error', check: 'callers', message: `${path} pins ${pin.sha}, which isn't a commit of ${pin.repository}` });
+      continue;
+    }
+    // The release the callers pin is what has to understand them, whatever this clone is at.
+    const speaks = (await releaseVersions(h.factory, pin.sha)).interface;
+    const says = callerInterfaces(text);
+    if (says.length === 0) out.push({ level: 'error', check: 'callers', message: `${path} speaks caller interface unknown; the release it pins speaks ${speaks}` });
+    for (const i of new Set(says)) if (i !== speaks) out.push({ level: 'error', check: 'callers', message: `${path} speaks caller interface ${i}; the release it pins speaks ${speaks}` });
+  }
+  return out;
+}
+
+// What the pinned release itself says about the installation: callers that do not agree with each other, a release that predates
+// the guards, a configuration version it does not read, a moved version tag, and (when a verified status report is given) what is in
+// flight against it, and what an open upgrade pull request would do if it were merged now.
+async function releaseFindings(h: Host, reads: CallerRead[], configText: string | null, options: DoctorOptions): Promise<Finding[]> {
+  const out: Finding[] = [];
+  const pins = reads.flatMap((r) => r.pins.map((p) => ({ ...p, path: r.path })));
+  const shas = [...new Set(pins.map((p) => p.sha))];
+  if (shas.length > 1) {
+    const by = (sha: string) => [...new Set(pins.filter((p) => p.sha === sha).map((p) => p.path.split('/').pop()))].join(', ');
+    out.push({ level: 'error', check: 'callers', message: `the installed callers pin different commits (${shas.map((s) => `${s.slice(0, 7)}: ${by(s)}`).join('; ')}); every guard refuses to write while they differ: run \`upgrade <sha>\` to move them together` });
+    return out;
+  }
+  const sha = shas[0];
+  if (sha === undefined || !(await commitExists(h.factory, sha))) return out;
+  let release: { manifest: ReleaseManifest; inferred: boolean };
+  try {
+    release = await releaseAt(h.factory, sha);
+  } catch (err) {
+    if (!(err instanceof ReleaseManifestError)) throw err;
+    return [...out, { level: 'error', check: 'release', message: `the pinned release ${sha.slice(0, 7)} has a release.json this CLI cannot read (${err.message}); nothing is assumed about it` }];
+  }
+  const { manifest, inferred } = release;
+  if (!manifest.capabilities.includes('fresh-control')) {
+    out.push({ level: 'error', check: 'release', message: `the pinned release ${sha.slice(0, 7)} ${inferred ? 'predates release manifests and' : `(${manifest.version})`} does not carry the fresh-control guards (stop and publication guards): its publishers cannot be stopped by a pause. Upgrade to a bridge release first, then to the one you want` });
+  }
+  if (configText !== null) {
+    try {
+      const version = (JSON.parse(configText) as { version?: unknown }).version;
+      const problem = typeof version === 'number' ? configProblem(version, manifest) : null;
+      if (problem) out.push({ level: 'warning', check: 'compatibility', message: problem });
+    } catch {
+      // The config check above reports an unreadable file.
+    }
+  }
+  out.push(...(await movedTags(h, sha, manifest)));
+  return [...out, ...(await controlFindings(h, sha, manifest, options))];
+}
+
+// A version label is a name for one commit. The factory has no fixed tag convention, so a tag named like the pinned release's label
+// (with or without a leading v) that now resolves to another commit is one that moved or was reused: what a person reads as "the
+// release" is not what runs. No such tag is not a finding.
+async function movedTags(h: Host, sha: string, manifest: ReleaseManifest): Promise<Finding[]> {
+  const out: Finding[] = [];
+  for (const tag of [manifest.version, `v${manifest.version}`]) {
+    let now: string;
+    try {
+      now = await resolveCommit(h.factory, tag);
+    } catch (err) {
+      if (err instanceof GitHubError || (err instanceof Error && /is not a commit, tag or branch/.test(err.message))) continue;
+      throw err;
+    }
+    if (now !== sha) out.push({ level: 'error', check: 'release', message: `the tag ${tag} of ${h.factory.repo} now points at ${now.slice(0, 7)}, but the callers pin ${sha.slice(0, 7)} (release ${manifest.version}): the tag moved, or the pin is not the release it was reviewed as` });
+  }
+  return out;
+}
+
+// The checks that need a verified look at what is in flight (the control workflow's status report). Opt-in: asking for one
+// dispatches a workflow, which a doctor that only reads does not do by itself.
+async function controlFindings(h: Host, sha: string, manifest: ReleaseManifest, options: DoctorOptions): Promise<Finding[]> {
+  const c = options.control;
+  if (c === undefined) return [];
+  if ('error' in c) return [{ level: 'info', check: 'control', message: `no verified status report (${c.error}); signatures, active runs and in-flight state were not checked` }];
+  const report = c.report;
+  const out: Finding[] = [];
+  for (const i of report.issues) {
+    if (i.signature !== 'ok' && i.signature !== 'none') out.push({ level: 'error', check: 'control', message: `#${i.number}: its state is signed ${JSON.stringify(i.signature)}, so it is not trusted; the router will not act on it` });
+  }
+  const problems = installedProblems(manifest, sha, report).filter((p) => !/state is signed/.test(p));
+  for (const p of problems) out.push({ level: 'error', check: 'control', message: `${p}${report.paused ? '' : '; the factory is not paused: pause it now'}` });
+  // An open upgrade pull request is a merge that has not happened: what merging it now would do to what is in flight.
+  for (const { pr, branch } of await openUpgradePulls(h.gh)) {
+    const callers = await readCallers(h.gh, branch);
+    const target = [...new Set(callers.flatMap((r) => r.pins.map((p) => p.sha)))];
+    if (target.length !== 1 || target[0] === undefined || target[0] === sha) continue;
+    let to: ReleaseManifest;
+    try {
+      to = (await releaseAt(h.factory, target[0])).manifest;
+    } catch (err) {
+      if (!(err instanceof ReleaseManifestError)) throw err;
+      out.push({ level: 'error', check: 'upgrade', message: `upgrade PR #${pr} moves the callers to ${target[0].slice(0, 7)}, whose release.json cannot be read (${err.message})` });
+      continue;
+    }
+    const a = assessCompatibility(manifest, to, report);
+    for (const b of a.blockers) out.push({ level: 'error', check: 'upgrade', message: `merging upgrade PR #${pr} (to ${to.version}) now would be unsafe: ${b}` });
+  }
+  return out;
+}
+
+async function contract(h: Host, base: string, reads: CallerRead[], options: DoctorOptions): Promise<Finding[]> {
   const out: Finding[] = [];
   const install = await openPullFrom(h.gh, INSTALL_BRANCH);
   const pending = (what: string): Finding =>
@@ -131,37 +308,9 @@ async function contract(h: Host, base: string): Promise<Finding[]> {
     }
   }
 
-  const present = new Set<string>();
-  for (const path of CALLER_PATHS) if ((await readRepoFile(h.gh, path, base)) !== null) present.add(path);
-  for (const path of CALLER_PATHS) {
-    const text = await readRepoFile(h.gh, path, base);
-    if (text === null) {
-      // The other callers are installed and this one is not: an install from before this caller existed. Unsigned status is
-      // never trusted, so a release that guards writes refuses to write until `upgrade` installs the control caller. The
-      // setup caller is not needed for work (established dispatch is unaffected) but setup verification cannot run without it.
-      const legacy = present.size > 0 && install === null;
-      if (legacy && path.endsWith(`/${CONTROL_CALLER}`)) out.push({ level: 'error', check: 'callers', message: `${path} is missing on ${base}; this install predates signed control: run \`upgrade <sha>\` to install it (until then a factory release that guards writes refuses to write)` });
-      else if (legacy && path.endsWith(`/${SETUP_CALLER}`)) out.push({ level: 'error', check: 'callers', message: `${path} is missing on ${base}; this install predates setup verification: run \`upgrade <sha>\` to install it (ordinary dispatch is unaffected, but setup cannot be verified until then)` });
-      else out.push(pending(path));
-      continue;
-    }
-    const pin = parsePin(text);
-    if (!pin) {
-      out.push({ level: 'error', check: 'callers', message: `${path} has no pinned \`uses: <owner>/<repo>/.github/workflows/<file>@<sha>\` line` });
-      continue;
-    }
-    if (pin.factoryRepo !== h.factory.repo) {
-      out.push({ level: 'warning', check: 'callers', message: `${path} pins ${pin.factoryRepo}, not ${h.factory.repo}` });
-      continue;
-    }
-    if (!(await commitExists(h.factory, pin.sha))) {
-      out.push({ level: 'error', check: 'callers', message: `${path} pins ${pin.sha}, which isn't a commit of ${pin.factoryRepo}` });
-      continue;
-    }
-    // The release the callers pin is what has to understand them, whatever this clone is at.
-    const speaks = (await releaseVersions(h.factory, pin.sha)).interface;
-    if (pin.interface !== speaks) out.push({ level: 'error', check: 'callers', message: `${path} speaks caller interface ${pin.interface ?? 'unknown'}; the release it pins speaks ${speaks}` });
-  }
+  const present = new Set(reads.filter((r) => r.text !== null).map((r) => r.path));
+  for (const read of reads) out.push(...(await callerFindings(h, base, read, present, install, pending)));
+  out.push(...(await releaseFindings(h, reads, config, options)));
 
   const gitignore = (await readRepoFile(h.gh, '.gitignore', base)) ?? '';
   if (!/^\/?\.factory\/?$/m.test(gitignore)) out.push({ level: 'warning', check: 'install', message: '.gitignore doesn\'t list .factory/; linters that read .gitignore will trip over the agents\' working directory' });
@@ -234,7 +383,7 @@ async function running(h: Host): Promise<Finding[]> {
 export async function preflight(h: Host): Promise<Finding[]> {
   const first = await access(h);
   if (hasErrors(first)) return first;
-  return [...first, ...(await actions(h)), ...(await pullRequestSetting(h, true)), ...(await branchRules(h))];
+  return [...first, ...(await actions(h, await neededActions(h, []))), ...(await pullRequestSetting(h, true)), ...(await branchRules(h))];
 }
 
 // Setup readiness, as information. It never makes doctor fail: an established installation keeps working when its onboarding
@@ -254,6 +403,10 @@ async function readiness(h: Host, ready: boolean, now: () => Date): Promise<Find
 
 export type DoctorOptions = {
   now?: () => Date;
+  // A verified status report from the control workflow (cli/control.ts fetchControlReport), or why there is none. Given, doctor also
+  // checks the signatures, the state and the active attempts against the installed release, and an open upgrade pull request
+  // against both. Absent, doctor reads only and says nothing about them: fetching one runs a workflow.
+  control?: { report: ControlReport } | { error: string };
   // Whether to add the setup readiness. The installation's own final check (install-run's finish) leaves it out: what it
   // concludes is the installation's, and the command that ran it says the readiness once.
   readiness?: boolean;
@@ -263,15 +416,28 @@ export async function doctor(h: Host, o: DoctorOptions = {}): Promise<Finding[]>
   const base = await defaultBranch(h.gh);
   const first = await access(h);
   if (hasErrors(first)) return first;
+  const reads = await readCallers(h.gh, base);
   const checks = [
     ...first,
-    ...(await actions(h)),
+    ...(await actions(h, await neededActions(h, reads.flatMap((r) => r.pins)))),
+    ...(await upgradePullActions(h)),
     ...(await pullRequestSetting(h, false)),
     ...(await branchRules(h)),
-    ...(await contract(h, base)),
+    ...(await contract(h, base, reads, o)),
     ...(await defaultBranchRules(h, base)),
   ];
   return [...checks, ...(await running(h)), ...(o.readiness === false ? [] : await readiness(h, !hasErrors(checks), o.now ?? (() => new Date())))];
+}
+
+// The same policy check for the commit an open upgrade pull request would pin, so a policy that admits today's pins and not the
+// next ones is found before the merge rather than by a run that cannot start.
+async function upgradePullActions(h: Host): Promise<Finding[]> {
+  const out: Finding[] = [];
+  for (const { pr, branch } of await openUpgradePulls(h.gh)) {
+    const pins = (await readCallers(h.gh, branch)).flatMap((r) => r.pins);
+    for (const f of (await actions(h, await neededActions(h, pins))).filter((x) => !/made by GitHub/.test(x.message))) out.push({ ...f, message: `upgrade PR #${pr}: ${f.message}` });
+  }
+  return out;
 }
 
 const ORDER: Record<Level, number> = { error: 0, warning: 1, info: 2 };

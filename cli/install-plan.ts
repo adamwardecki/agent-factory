@@ -66,6 +66,19 @@ export type FilesOperation = Op & {
 // control caller on the default branch (`when`), and the signing key.
 export type ControlInitOperation = Op & { kind: 'control-init'; variable: string; expected: null; when: 'now' | 'after-merge' | 'after-upgrade'; requires: { callerPath: string; secret: string } };
 
+// The one dry-run setting an upgrade plan carries: FACTORY_DRY_RUN=1 as a reviewed operation of its own, applied by a person's command after the
+// merge and the post-merge doctor and before the resume, never by the upgrade itself. `expected` is the value the plan was made against
+// (null: unset); it is never set to anything but 1 here, and the pause is not touched.
+export const dryRunOperation = (current: string | null, summary = `set ${DRY_RUN_VARIABLE}=1 (dry run), so the resumed factory runs setup verification before it works`): SettingOperation => ({
+  kind: 'setting',
+  key: `setting:variable:${DRY_RUN_VARIABLE}`,
+  setting: 'variable',
+  summary,
+  name: DRY_RUN_VARIABLE,
+  expected: current,
+  desired: '1',
+});
+
 export type Operation = SettingOperation | LabelOperation | SecretCreateOperation | FilesOperation | ControlInitOperation;
 
 export type InstallPlan = {
@@ -238,7 +251,7 @@ export function planInstall(s: RepositoryInspection, o: InitOptions, release: Re
   }
   for (const name of labels.missing) operations.push({ kind: 'label', key: `label:${name}`, summary: `create the label ${name}`, name, expected: null });
   const dryRun = settings.variables[DRY_RUN_VARIABLE] ?? null;
-  if (dryRun === null) operations.push({ kind: 'setting', key: `setting:variable:${DRY_RUN_VARIABLE}`, setting: 'variable', summary: `set ${DRY_RUN_VARIABLE}=1 (dry run)`, name: DRY_RUN_VARIABLE, expected: null, desired: '1' });
+  if (dryRun === null) operations.push(dryRunOperation(null, `set ${DRY_RUN_VARIABLE}=1 (dry run)`));
   if (!settings.secrets.includes(SIGNING_SECRET)) operations.push({ kind: 'secret-create', key: `secret:${SIGNING_SECRET}`, summary: `generate the ${SIGNING_SECRET} secret`, name: SIGNING_SECRET, expected: null });
 
   const changed = files.filter((f) => state(f.path).base !== f.content);

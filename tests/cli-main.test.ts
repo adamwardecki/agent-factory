@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { LOCK_REF } from '../cli/apply-install.ts';
 import { main } from '../cli/factory.ts';
-import { factoryWith, installed, PIN } from './cli-fixtures.ts';
+import { factoryWith, installed, NEXT, PIN } from './cli-fixtures.ts';
 import { controlWorld } from './control-world.ts';
 import { fake, fakeRepo } from './fake-github.ts';
 import { state, stateComment } from './guard-fixtures.ts';
@@ -49,6 +49,39 @@ test('the CLI runs status, pause and resume, with their flags and exit codes', a
   assert.equal(resumed.code, 0, resumed.out);
   assert.equal(w.f.repo.variables.has('FACTORY_PAUSED'), false);
   assert.match((await run('--help')).out, /pause \[--cancel-active\]\|resume\|status/);
+});
+
+test('the CLI runs upgrade --plan (writes nothing), upgrade, set-dry-run and doctor --status, with their exit codes', async () => {
+  const w = controlWorld({ change: (f) => { f.repo.variables.set('FACTORY_PAUSED', '1'); f.repo.variables.set('FACTORY_DRY_RUN', '0'); } });
+  const run = async (...args: string[]) => {
+    const out: string[] = [];
+    const code = await main([...args, '--repo', 'o/app', '--factory', 'o/agent-factory'], () => w.host, (l) => out.push(l), w.env);
+    return { code, out: out.join('\n') };
+  };
+  const plan = await run('upgrade', NEXT, '--plan');
+  assert.equal(plan.code, 0, plan.out);
+  assert.match(plan.out, /^Compatibility: allowed/m);
+  assert.match(plan.out, /factory-router\.yml: aaaaaaa -> bbbbbbb/);
+  assert.deepEqual(w.f.writes, [], '--plan writes nothing');
+  const opened = await run('upgrade', NEXT);
+  assert.equal(opened.code, 0, opened.out);
+  assert.match(opened.out, /opened upgrade PR #100/);
+  // An upgrade stops there: the pause stays, nothing is resumed, and FACTORY_DRY_RUN is the person's.
+  assert.equal(w.f.repo.variables.get('FACTORY_PAUSED'), '1');
+  assert.equal(w.f.repo.variables.get('FACTORY_DRY_RUN'), '0');
+  assert.ok(w.dispatches.every((d) => d.mode === 'status'), 'it only ever asked for a status');
+  // The upgrade is not merged: the dry-run step refuses, and says why.
+  const early = await run('set-dry-run');
+  assert.equal(early.code, 1);
+  assert.match(early.out, /not set: FACTORY_DRY_RUN is unchanged/);
+  assert.equal(w.f.repo.variables.get('FACTORY_DRY_RUN'), '0');
+  const doc = await run('doctor', '--status');
+  assert.equal(doc.code, 0, doc.out);
+  assert.match(doc.out, /paused \(FACTORY_PAUSED is "1"\)/, 'the post-merge doctor reads a paused factory and does not mind');
+  assert.ok(w.dispatches.filter((d) => d.mode === 'status').length >= 3, 'doctor --status asked the control workflow');
+  const refused = await run('upgrade', 'v404', '--plan').catch((e: unknown) => String(e));
+  assert.match(String(refused), /not a commit, tag or branch/);
+  assert.match((await run('--help')).out, /upgrade <sha\|tag> \[--plan\]\|set-dry-run/);
 });
 
 // ---- init: --plan, --json and --yes ------------------------------------------------------------------------------

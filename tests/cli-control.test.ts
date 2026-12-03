@@ -10,7 +10,7 @@ import { upgrade } from '../cli/upgrade.ts';
 import { ROUTER_LOGIN } from '../router/config.ts';
 import { renderState } from '../router/markers.ts';
 import { sign } from '../router/sign.ts';
-import { NEXT, PIN } from './cli-fixtures.ts';
+import { factoryWith, NEXT, PIN } from './cli-fixtures.ts';
 import { ATTEMPT, type ControlWorld, controlWorld, HEAD, type Plan, stageRun, state, stateComment } from './control-world.ts';
 import { zipOf } from './zip-fixture.ts';
 
@@ -275,6 +275,53 @@ test('resume refuses an unknown signature, a newer state, a run no issue owns, a
   }
 });
 
+// What resume rechecks after an upgrade merged while something was in flight: every reference of every caller, and whether the release
+// the callers now pin can run the attempts that are still there.
+const READS_3 = { manifestVersion: 1, version: '1.0.0-state3', minimumNode: '22.18.0', configVersions: [1], callerInterface: 1, stateReadVersions: [1, 2, 3], stateWriteVersion: 3, outputVersions: [1, 2], capabilities: ['fresh-control'], callers: ['factory-router.yml', 'factory-stage.yml', 'factory-control.yml', 'factory-setup.yml'] };
+
+test('resume rechecks every reference of every caller, not the first', async () => {
+  // The stage caller's second reference (the verify job) is the one that moved.
+  const w = controlWorld({ change: all(pausedVar, (f) => f.repo.branches.get('main')?.set('.github/workflows/factory-stage.yml', (f.repo.branches.get('main')?.get('.github/workflows/factory-stage.yml') ?? '').replace(/(verify\.yml@)a{40}/, `$1${NEXT}`))) });
+  const out = await resumeFactory(w.host, w.env);
+  assert.equal(out.code, 1);
+  assert.match(text(out), /factory-stage\.yml pins bbbbbbb, not aaaaaaa: the installed callers are not one release/);
+  assert.equal(paused(w), '1');
+  // And a caller whose syntax it cannot read blocks, rather than counting as nothing.
+  const quoted = controlWorld({ change: all(pausedVar, (f) => f.repo.branches.get('main')?.set('.github/workflows/factory-router.yml', (f.repo.branches.get('main')?.get('.github/workflows/factory-router.yml') ?? '').replace(/uses: (\S+)/, 'uses: "$1"'))) });
+  assert.match(text(await resumeFactory(quoted.host, quoted.env)), /factory-router\.yml cannot be read: line \d+ is not a reference this CLI reads/);
+});
+
+test('resume refuses an active attempt that belongs to an incompatible protocol, and lets one the installed release can run go on', async () => {
+  const attempt = (sha: string | null) => (f: ControlWorld['f']) => {
+    f.factory.commits = factoryWith({ [PIN]: [1, 3], [NEXT]: [1, 3] }, { [PIN]: READS_3, [NEXT]: READS_3 }).commits;
+    f.repo.issues.push({ number: 7, labels: ['agent:building'], author: 'alice', thread: [stateComment(state('building', sha === null ? {} : { protocol: { factorySha: sha, outputVersion: 2, stateVersion: 3 } }), 7)] });
+  };
+  const run = (sha: string | null) => {
+    const w = controlWorld({ change: all(pausedVar, attempt(sha)) });
+    w.stageRuns.push(stageRun(100, `factory-build #7 ${ATTEMPT}`));
+    return w;
+  };
+  // Started by the release that was replaced: its prepare and publish are refused by every other release.
+  const other = run(NEXT);
+  const refused = await resumeFactory(other.host, other.env);
+  assert.equal(refused.code, 1);
+  assert.match(text(refused), /#7 has a running attempt \(mhs1abc\) started by release bbbbbbb, but the callers pin aaaaaaa.*incompatible protocol/s);
+  assert.equal(paused(other), '1');
+  assert.deepEqual(other.dispatches.map((d) => d.mode), ['status'], 'no resume was dispatched');
+  // Started by the installed release, or legacy and read by it: it goes on.
+  assert.equal((await resumeFactory(run(PIN).host, run(PIN).env)).code, 0);
+  const legacy = run(null);
+  assert.equal((await resumeFactory(legacy.host, legacy.env)).code, 0);
+  // An installed release that cannot read the contract the attempt was started under.
+  const reads1 = controlWorld({ change: all(pausedVar, (f) => f.repo.issues.push({ number: 7, labels: ['agent:building'], author: 'alice', thread: [stateComment(state('building', { protocol: { factorySha: PIN, outputVersion: 2, stateVersion: 3 } }), 7)] })) });
+  assert.match(text(await resumeFactory(reads1.host, reads1.env)), /#7 holds state version 3, which the installed release .* does not read.*incompatible protocol/s);
+  // A release whose manifest cannot be read is not guessed at.
+  const broken = controlWorld({ change: all(pausedVar, (f) => { f.factory.commits = factoryWith({ [PIN]: [1, 1] }, { [PIN]: '{ nope' }).commits; }) });
+  const out = await resumeFactory(broken.host, broken.env);
+  assert.equal(out.code, 1);
+  assert.match(text(out), /the installed release aaaaaaa cannot be read/);
+});
+
 test('an active run that is the current attempt of an issue in flight is compatible', async () => {
   const w = controlWorld({ change: all(pausedVar, (f) => f.repo.issues.push({ number: 7, labels: ['agent:building'], author: 'alice', thread: [stateComment(state('building'), 7)] })) });
   w.stageRuns.push(stageRun(100, `factory-build #7 ${ATTEMPT}`));
@@ -532,10 +579,10 @@ test('init creates the control record once the callers are merged, and says what
 
 test('upgrade reminds an uninitialised repo to create the control record after the merge', async () => {
   const w = controlWorld({ change: noControlVar });
-  const r = await upgrade(w.host, NEXT);
+  const r = await upgrade(w.host, NEXT, { env: w.env });
   assert.match(r.message, /run init again to create the control record/);
   const set = controlWorld();
-  assert.doesNotMatch((await upgrade(set.host, NEXT)).message, /control record/);
+  assert.doesNotMatch((await upgrade(set.host, NEXT, { env: set.env })).message, /control record/);
 });
 
 void HEAD;

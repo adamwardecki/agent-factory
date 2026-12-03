@@ -14,30 +14,44 @@ import { join } from 'node:path';
 import { readRepoFile } from '../router/github.ts';
 import type { ReleaseManifest } from '../router/release-manifest.ts';
 import { isRecord } from '../router/util.ts';
+import { CALLERS } from '../scripts/render-callers.ts';
+import { inferManifest } from './compatibility.ts';
 import { checkRepo, type Host, repoFromRemote } from './host.ts';
-import { releaseManifest, resolveCommit } from './repo.ts';
+import { releaseManifest, releaseVersions, resolveCommit } from './repo.ts';
 
 export type ResolvedRelease = {
   repo: string; // owner/name of the factory repo the callers pin
   sha: string; // the full commit the callers pin
   templates: Record<string, string>; // caller file name -> template text at that commit
   manifest: ReleaseManifest;
+  // True when the release has no release.json and the manifest was inferred from its constants (cli/compatibility.ts inferManifest):
+  // only an upgrade or a doctor accepts such a release, and only as a source or an intermediate step.
+  inferred?: true;
 };
 
 // The release `ref` (a full SHA, a tag or a branch) means in the host's factory repo, read once: its commit, and its
 // manifest and every caller template the manifest lists, at that commit. A release without a readable manifest is
-// refused: what it installs and what it speaks is unknown, and nothing is assumed.
-export async function resolveRelease(h: Host, ref: string): Promise<ResolvedRelease> {
+// refused: what it installs and what it speaks is unknown, and nothing is assumed. `allowLegacy` is for the upgrade command, whose
+// source or intermediate release may be from before manifests: the manifest is then inferred from the release's own constants
+// (no capability is assumed, the callers are the templates that exist at that commit) and the result says so.
+export async function resolveRelease(h: Host, ref: string, o: { allowLegacy?: boolean } = {}): Promise<ResolvedRelease> {
   const sha = await resolveCommit(h.factory, ref);
-  const manifest = await releaseManifest(h.factory, sha);
-  if (manifest === null) throw new Error(`${h.factory.repo}@${sha} has no release.json, so what it installs is unknown; use a release that has one`);
+  const declared = await releaseManifest(h.factory, sha);
+  if (declared === null && o.allowLegacy !== true) throw new Error(`${h.factory.repo}@${sha} has no release.json, so what it installs is unknown; use a release that has one`);
   const templates: Record<string, string> = {};
-  for (const name of manifest.callers) {
+  if (declared === null) {
+    for (const name of CALLERS) {
+      const text = await readRepoFile(h.factory, `templates/${name}`, sha);
+      if (text !== null) templates[name] = text;
+    }
+    return { repo: h.factory.repo, sha, templates, manifest: inferManifest(await releaseVersions(h.factory, sha), Object.keys(templates)), inferred: true };
+  }
+  for (const name of declared.callers) {
     const text = await readRepoFile(h.factory, `templates/${name}`, sha);
     if (text === null) throw new Error(`${h.factory.repo}@${sha} has no templates/${name}, which its release.json says it installs`);
     templates[name] = text;
   }
-  return { repo: h.factory.repo, sha, templates, manifest };
+  return { repo: h.factory.repo, sha, templates, manifest: declared };
 }
 
 // ---- the release this CLI came from ------------------------------------------------------------------------------------

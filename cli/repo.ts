@@ -107,14 +107,100 @@ export async function issuesInFlight(gh: Gh): Promise<number[]> {
   return [...out].sort((a, b) => a - b);
 }
 
-// What a rendered caller pins. Read as text: the CLI has no YAML parser, so this matches the lines the templates write.
+// What a rendered caller pins. Read as text: the CLI has no YAML parser, so this matches the lines the templates write, and
+// refuses (never skips) every other way a `uses:` could be written.
+
+// The reusable workflows the factory ships, which callers reference.
+export const FACTORY_WORKFLOWS: readonly string[] = ['router.yml', 'stage.yml', 'verify.yml', 'control.yml', 'setup.yml'];
+
+export type CallerPin = { workflow: string; repository: string; sha: string };
+
+export class CallerSyntaxError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CallerSyntaxError';
+  }
+}
+
+// One reference as the templates write it: unquoted, a full commit SHA, at most a trailing comment.
+const STRICT_USES = /^[ \t]*(?:-[ \t]+)?uses:[ \t]+([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)\/\.github\/workflows\/([A-Za-z0-9._-]+\.yml)@([0-9a-f]{40})[ \t]*(?:#.*)?$/;
+// The same line with any other ref: named so a tag or branch gets its own message.
+const ANY_REF = /^[ \t]*(?:-[ \t]+)?uses:[ \t]+[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/\.github\/workflows\/[A-Za-z0-9._-]+\.yml@(\S+?)[ \t]*(?:#.*)?$/;
+// Anything that looks like a `uses` key (block, flow or quoted) or names a workflow path, outside a comment.
+const LOOSE_USES = /(?:^|[\s{,[])["']?uses["']?[ \t]*:|\.github\/workflows\//;
+
+// Every reusable-workflow reference of a caller, in file order. Each non-comment line that mentions `uses:` or a workflow path has
+// to be one the strict form explains: a quoted value, an expression, a flow mapping, a value on the next line, an anchor, a tag or a
+// branch is an error, because a line this cannot read is a line it cannot vouch for. A file with no reference returns [].
+export function readCallerPins(text: string): CallerPin[] {
+  const out: CallerPin[] = [];
+  for (const [i, raw] of text.split(/\r?\n/).entries()) {
+    if (/^[ \t]*#/.test(raw)) continue;
+    const strict = STRICT_USES.exec(raw);
+    if (strict?.[1] && strict[2] && strict[3]) {
+      out.push({ repository: strict[1], workflow: strict[2], sha: strict[3] });
+      continue;
+    }
+    const code = raw.replace(/[ \t]+#.*$/, '');
+    if (!LOOSE_USES.test(code)) continue;
+    const loose = ANY_REF.exec(raw);
+    if (loose?.[1]) throw new CallerSyntaxError(`line ${i + 1} references ${loose[1]}, which is not a full commit SHA: ${JSON.stringify(raw.trim().slice(0, 120))}`);
+    throw new CallerSyntaxError(`line ${i + 1} is not a reference this CLI reads (quoted, an expression, a flow mapping, an anchor or a value on another line): ${JSON.stringify(raw.trim().slice(0, 120))}`);
+  }
+  return out;
+}
+
+// The `interface:` input of every job of a caller, in file order.
+export const callerInterfaces = (text: string): number[] => [...text.matchAll(/^[ \t]+interface:[ \t]+(\d+)[ \t]*$/gm)].map((m) => Number(m[1]));
+
 export type Pin = { factoryRepo: string; sha: string; interface: number | null; cron: string | null };
+// The one pin a caller carries, for the code that moves or compares whole callers: null unless every reference is readable and they
+// all name the same repository and commit (a caller that disagrees with itself has no single pin; doctor says which lines).
 export function parsePin(text: string): Pin | null {
-  const uses = /uses: ([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)\/\.github\/workflows\/[a-z-]+\.yml@([0-9a-f]{40})/.exec(text);
-  if (!uses?.[1] || !uses[2]) return null;
-  const iface = /^\s+interface: (\d+)\s*$/m.exec(text);
+  let pins: CallerPin[];
+  try {
+    pins = readCallerPins(text);
+  } catch (err) {
+    if (err instanceof CallerSyntaxError) return null;
+    throw err;
+  }
+  const first = pins[0];
+  if (!first || pins.some((p) => p.sha !== first.sha || p.repository !== first.repository)) return null;
+  const interfaces = [...new Set(callerInterfaces(text))];
   const cron = /^\s+- cron: '([^']+)'\s*$/m.exec(text);
-  return { factoryRepo: uses[1], sha: uses[2], interface: iface?.[1] ? Number(iface[1]) : null, cron: cron?.[1] ?? null };
+  return { factoryRepo: first.repository, sha: first.sha, interface: interfaces.length === 1 ? (interfaces[0] ?? null) : null, cron: cron?.[1] ?? null };
+}
+
+// Every caller file on a ref: its text, every reference it carries, and why it cannot be read (null text is a file that is not there).
+export type CallerRead = { path: string; text: string | null; pins: CallerPin[]; problem: string | null };
+export async function readCallers(gh: Gh, ref: string): Promise<CallerRead[]> {
+  const out: CallerRead[] = [];
+  for (const path of CALLER_PATHS) {
+    const text = await readRepoFile(gh, path, ref);
+    if (text === null) {
+      out.push({ path, text, pins: [], problem: null });
+      continue;
+    }
+    try {
+      out.push({ path, text, pins: readCallerPins(text), problem: null });
+    } catch (err) {
+      if (!(err instanceof CallerSyntaxError)) throw err;
+      out.push({ path, text, pins: [], problem: err.message });
+    }
+  }
+  return out;
+}
+
+// The open pull requests the upgrade command opened (their branch is `factory/upgrade-<sha7>`), as [number, branch].
+export const UPGRADE_BRANCH_PREFIX = 'factory/upgrade-';
+export async function openUpgradePulls(gh: Gh): Promise<{ pr: number; branch: string }[]> {
+  const out: { pr: number; branch: string }[] = [];
+  for (const p of await paged(gh, `/repos/${gh.repo}/pulls?state=open`)) {
+    const branch = str(dig(p, 'head', 'ref'));
+    const pr = num(dig(p, 'number'));
+    if (pr !== null && branch.startsWith(UPGRADE_BRANCH_PREFIX) && str(dig(p, 'head', 'repo', 'full_name')) === gh.repo) out.push({ pr, branch });
+  }
+  return out;
 }
 
 // The interface and state versions of a factory release, read from the release itself.
