@@ -19,10 +19,13 @@ import { type Action, type Ctx, decideEvent, type FactoryEvent, next, settle, st
 import { parseEvent } from './events.ts';
 import { client, collaboratorRole, defaultBranch, type Gh, getRun, pullBranch, readRepoFile, runJobs } from './github.ts';
 import { type Apply, applyActions, isStopSave, reportConfigError } from './mutations.ts';
+import { currentRelease, newAttemptProtocol } from './protocol.ts';
 import { parseAuthMode, parseRepoConfig, type RepoConfig } from './repo-config.ts';
 import { checkReport } from './report.ts';
 import { loadAll, type Trust } from './snapshot.ts';
 import { errorText } from './util.ts';
+
+const SHA = /^[0-9a-f]{40}$/;
 
 function env(name: string): string {
   const v = process.env[name];
@@ -68,9 +71,12 @@ export async function main(gh: Gh = client(env('GITHUB_TOKEN'), env('GITHUB_REPO
   const control = controlWith(config.roles);
   const ap: Apply = { ref, dry, control, factorySha };
   const authority = createAuthority(config.roles, (login) => collaboratorRole(gh, login));
-  const trust: Trust = { key, authority };
+  const trust: Trust = { key, authority, release: currentRelease() };
   const now = new Date();
-  const base: Ctx = { now, risky: config.riskyPaths, limits: config.limits, can: (role, login) => authority.known(role, login), fallbackReviewer: authority.reviewer, defaultBranch: ref, reserved: 0 };
+  // An attempt is bound to the running commit. Without a full SHA there is none to bind it to, and nothing is started: the router
+  // is held to what a stop needs (below), as the pin guard would hold every other write, and a stop must still go through.
+  const protocol = SHA.test(factorySha) ? newAttemptProtocol(factorySha) : null;
+  const base: Ctx = { now, risky: config.riskyPaths, limits: config.limits, can: (role, login) => authority.known(role, login), fallbackReviewer: authority.reviewer, defaultBranch: ref, reserved: 0, protocol };
 
   // Paused, or unable to tell: the router still reads, and an authorized /stop still takes effect, but it starts nothing.
   let held: ControlBlocked | null = null;
@@ -80,6 +86,11 @@ export async function main(gh: Gh = client(env('GITHUB_TOKEN'), env('GITHUB_REPO
     if (!(err instanceof ControlBlocked)) throw err;
     held = err;
     console.log(`The factory is not running work (${err.reason}: ${err.message}). Only an authorized /stop is processed.`);
+  }
+
+  if (!held && !protocol) {
+    held = new ControlBlocked('pin-mismatch', `the running factory commit ${JSON.stringify(factorySha.slice(0, 50))} is not a full commit SHA, so the installed callers cannot be compared with it`);
+    console.log(`The factory is not running work (${held.reason}: ${held.message}). Only an authorized /stop is processed.`);
   }
 
   const parsed = parseEvent(env('GITHUB_EVENT_NAME'), JSON.parse(readFileSync(env('GITHUB_EVENT_PATH'), 'utf8')), repo);
@@ -120,7 +131,7 @@ export async function main(gh: Gh = client(env('GITHUB_TOKEN'), env('GITHUB_REPO
   let reserved = 0;
   for (const [n, l] of all) {
     if (!l.newerState) continue;
-    console.log(`::warning::Issue #${n}: its state was written by a newer agent-factory release than this pin; left alone. Pin that release or newer.`);
+    console.log(`::warning::Issue #${n}: its state was written by a newer agent-factory release than this pin, or its attempt runs under a protocol this release does not read; left alone. Pin that release or newer, or let the attempt finish under the release that started it.`);
     if (l.snap.labels.some((x) => ACTIVE_STAGES.map(stageLabel).includes(x))) reserved++;
     all.delete(n);
   }

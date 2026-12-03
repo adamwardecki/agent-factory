@@ -5,6 +5,7 @@ import { applyInstall } from '../cli/apply-install.ts';
 import { planInstall } from '../cli/install-plan.ts';
 import { resolveRelease } from '../cli/release.ts';
 import { CALLER_INTERFACE, STATE_VERSION } from '../router/config.ts';
+import { acceptProtocol, newAttemptProtocol, OUTPUT_WRITE_VERSION } from '../router/protocol.ts';
 import { MANIFEST_FIELDS, MANIFEST_PATTERNS, parseReleaseManifest, ReleaseManifestError, readReleaseManifest } from '../router/release-manifest.ts';
 import { authorizeProbe, prepareSetup } from '../router/setup-verification.ts';
 import { packageRelease } from '../scripts/package-release.ts';
@@ -20,10 +21,13 @@ test('release.json is a valid manifest and says what this release really speaks'
   assert.equal(m.manifestVersion, 1);
   assert.equal(m.callerInterface, CALLER_INTERFACE);
   assert.equal(m.stateWriteVersion, STATE_VERSION);
-  assert.deepEqual(m.stateReadVersions, [STATE_VERSION - 1, STATE_VERSION], 'a release reads its own state version and the one before');
+  // A state is written with the lowest version that can hold it (markers.ts versionFor): the plain state of a healthy issue stays at 1
+  // and a failure is 2, so a release that writes 3 must read all three, or an upgrade would strand the issues that hold the lower ones.
+  assert.deepEqual(m.stateReadVersions, [1, 2, 3], 'every state version up to the one it writes');
+  assert.deepEqual(m.stateReadVersions, Array.from({ length: STATE_VERSION }, (_, i) => i + 1));
   assert.ok(m.capabilities.includes('failure-classification'), 'this release classifies failures');
   assert.deepEqual(m.callers, [...CALLERS], 'the callers the installer writes');
-  assert.deepEqual(m.outputVersions, [1]);
+  assert.deepEqual(m.outputVersions, [1, OUTPUT_WRITE_VERSION], 'it accepts the legacy contract and writes the newest');
   assert.deepEqual(m.configVersions, [1]);
   assert.ok(m.capabilities.includes('fresh-control'), 'the guards the bridge introduced are still declared');
   const engines = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { engines: { node: string } }).engines.node;
@@ -46,7 +50,7 @@ test('the validator fails closed: unknown, missing and malformed fields are erro
     ['configVersions', [0]],
     ['callerInterface', '1'],
     ['stateReadVersions', [1.5]],
-    ['stateWriteVersion', 3],
+    ['stateWriteVersion', 4],
     ['outputVersions', 'all'],
     ['capabilities', ['Fresh Control']],
     ['capabilities', [1]],
@@ -117,12 +121,37 @@ test('every declared capability is something this release has, and none claims w
       for (const f of ['.github/workflows/setup.yml', 'templates/factory-setup.yml']) assert.ok(existsSync(new URL(`../${f}`, import.meta.url)), f);
       assert.ok(m.callers.includes('factory-setup.yml'), 'its caller is in the inventory');
     },
+    // The release advertises contract 2 and state 3 only because every piece that has to agree on them does, and each is read here from
+    // the shipped file rather than from the test's own idea of it.
+    'structured-outputs': () => {
+      const file = (f: string) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+      // It writes the newest contract and reads the older one, and what it starts is something it runs.
+      assert.deepEqual(m.outputVersions, [1, OUTPUT_WRITE_VERSION]);
+      assert.equal(m.stateWriteVersion, STATE_VERSION);
+      assert.ok(acceptProtocol(m, newAttemptProtocol('a'.repeat(40))), 'an attempt this release starts is one it accepts');
+      assert.ok(acceptProtocol(m, { factorySha: null, outputVersion: 1, stateVersion: 2 }), 'and a legacy attempt is still accepted');
+      // Workflows: prepare releases the contract from the signed state, the publish job takes it from prepare, the agent is told it.
+      assert.match(file('actions/prepare/action.yml'), /\n {2}output-version: \{ value: '\$\{\{ steps\.prep\.outputs\.output-version \}\}' \}/);
+      assert.match(file('.github/workflows/stage.yml'), /output-version: \$\{\{ needs\.prepare\.outputs\.output-version \}\}/);
+      assert.match(file('actions/publish/action.yml'), /OUTPUT_VERSION: \$\{\{ inputs\.output-version \}\}/);
+      assert.match(file('actions/agent-setup/action.yml'), /> \.factory\/output-contract/);
+      // Skills: each stage says what it writes under contract 2, and the publisher reads exactly those files.
+      const written: Record<string, string[]> = { plan: ['plan.json', 'plan.md'], review: ['review.json', 'review.md'], build: ['completion.json'], fix: ['completion.json'] };
+      for (const [stage, names] of Object.entries(written)) {
+        const skill = file(`skills/factory-${stage}/SKILL.md`);
+        assert.match(skill, /## Output contract 2/, stage);
+        assert.match(skill, /\.factory\/output-contract/, stage);
+        for (const n of names) assert.ok(skill.includes(n), `${stage} writes ${n}`);
+      }
+      // The state it writes is the one the CLI reads this manifest for.
+      assert.match(file('router/config.ts'), new RegExp(`^export const STATE_VERSION = ${m.stateWriteVersion};`, 'm'));
+    },
   };
   assert.deepEqual([...m.capabilities].sort(), Object.keys(proof).sort(), 'a capability needs proof here, and proof needs a capability');
   for (const c of m.capabilities) proof[c]?.();
-  // Environment v2 and sidecars arrive in later slices; until then nothing may claim them, and the config stays at 1. The
-  // guard stays as it is on purpose: `setup-verification` verifies the v1 environment and is not the normalized one's v2.
-  for (const c of m.capabilities) assert.doesNotMatch(c, /v2|sidecar|environment|structured|contract/, `${c} would claim a later slice`);
+  // Environment v2 arrives in a later slice; until then nothing may claim it, and the config stays at 1. The guard stays as it is on
+  // purpose: `setup-verification` verifies the v1 environment and is not the normalized one's v2. The one name it is relaxed for is
+  // `structured-outputs`, which this slice delivers and proves above; any other capability that sounds like a later slice still fails.
+  for (const c of m.capabilities.filter((x) => x !== 'structured-outputs')) assert.doesNotMatch(c, /v2|sidecar|environment|structured|contract/, `${c} would claim a later slice`);
   assert.deepEqual(m.configVersions, [1]);
-  assert.deepEqual(m.outputVersions, [1]);
 });

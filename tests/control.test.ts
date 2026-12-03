@@ -10,6 +10,7 @@ import type { Gh } from '../router/github.ts';
 import { renderState } from '../router/markers.ts';
 import { guardPublication } from '../router/mutations.ts';
 import type { PublishInput } from '../router/publish.ts';
+import { parseReleaseManifest } from '../router/release-manifest.ts';
 import { sign } from '../router/sign.ts';
 import { fake, fakeRepo } from './fake-github.ts';
 import { AFTER, ATTEMPT, BEFORE, controlCaller, controls, FAILURE, ISSUE, KEY, NOT_PAUSED, OTHER_SHA, PAUSED, PR, person, RESULT, routerCaller, SHA, stageCaller, state, world } from './guard-fixtures.ts';
@@ -25,6 +26,7 @@ const input = (extra: Partial<PublishInput> = {}): PublishInput => ({
   fixReason: null,
   defaultBranch: 'main',
   factorySha: SHA,
+  preparedSha: SHA,
   outputVersion: 1,
   runId: '9001',
   runAttempt: 1,
@@ -252,4 +254,36 @@ test('the reasons are stable and say what stopped the write', async () => {
   const w = world();
   await assert.rejects(guardPublication(input(), controls(w, PAUSED).deps), (e: unknown) => e instanceof ControlBlocked && e.reason === 'paused' && /paused/.test(e.message));
   await assert.rejects(guardPublication(input({ factorySha: OTHER_SHA }), controls(w).deps), (e: unknown) => e instanceof ControlBlocked && e.reason === 'pin-mismatch' && /reconcil/.test(e.message));
+});
+
+// ---- the attempt's protocol --------------------------------------------------------------------------------------------------
+
+const bound = (extra: Partial<{ factorySha: string; outputVersion: 1 | 2 }> = {}) => state('building', { protocol: { factorySha: SHA, outputVersion: 2, stateVersion: 3, ...extra } });
+
+test('a publication whose run is the attempt\'s protocol is let through, and any other is not', async () => {
+  const same = world(bound());
+  await guardPublication(input({ outputVersion: 2 }), controls(same).deps);
+  // The contract the publisher was given is not the one the signed state names: a workflow that passed the wrong one, or a state rewritten.
+  assert.equal(await reason(guardPublication(input({ outputVersion: 1 }), controls(world(bound())).deps)), 'protocol-mismatch');
+  assert.equal(await reason(guardPublication(input({ outputVersion: 2 }), controls(world(bound({ outputVersion: 1 }))).deps)), 'protocol-mismatch');
+  // A legacy attempt runs under contract 1 only.
+  await guardPublication(input({ outputVersion: 1 }), controls(world(state('building'))).deps);
+  assert.equal(await reason(guardPublication(input({ outputVersion: 2 }), controls(world(state('building'))).deps)), 'protocol-mismatch');
+});
+
+test('a release other than the one that started the attempt cannot publish, and neither can a publisher that did not prepare it', async () => {
+  // The callers pin the running commit, so the pin check passes and the protocol is what stops it.
+  const other = { pins: { 'factory-router.yml': routerCaller(OTHER_SHA), 'factory-stage.yml': stageCaller(OTHER_SHA), 'factory-control.yml': controlCaller(OTHER_SHA) } };
+  assert.equal(await reason(guardPublication(input({ outputVersion: 2, factorySha: OTHER_SHA, preparedSha: OTHER_SHA }), controls(world(bound(), other)).deps)), 'protocol-mismatch');
+  // The same holds for a legacy attempt: prepare and publish must be one commit, and an unknown one matches nothing.
+  assert.equal(await reason(guardPublication(input({ preparedSha: OTHER_SHA }), controls(world(state('building'))).deps)), 'protocol-mismatch');
+  assert.equal(await reason(guardPublication(input({ preparedSha: '' }), controls(world(state('building'))).deps)), 'protocol-mismatch');
+  // It is a guard that could not make the run safe, not a stop: the job fails and says why.
+  await assert.rejects(guardPublication(input({ outputVersion: 1 }), controls(world(bound())).deps), (e: unknown) => e instanceof ControlBlocked && e.unverified && /contract 2, but this run was given 1/.test(e.message));
+});
+
+test('a release that does not read the attempt\'s contract or state cannot publish for it, whatever its callers pin', async () => {
+  const old = parseReleaseManifest({ manifestVersion: 1, version: '1.0.0-old', minimumNode: '22.18.0', configVersions: [1], callerInterface: 1, stateReadVersions: [1, 2], stateWriteVersion: 2, outputVersions: [1], capabilities: [], callers: ['factory-router.yml'] });
+  assert.equal(await reason(guardPublication(input({ outputVersion: 2 }), controls(world(bound()), NOT_PAUSED, { release: old }).deps)), 'protocol-mismatch');
+  await guardPublication(input({ outputVersion: 1 }), controls(world(state('building')), NOT_PAUSED, { release: old }).deps);
 });

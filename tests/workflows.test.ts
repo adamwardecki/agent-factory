@@ -624,7 +624,7 @@ test('every step the router classifies a failed run by exists, under that name, 
   for (const name of [FS.callerInterface, FS.prepare, FS.refused, FS.pinMismatch, FS.dependencyChange]) has(stage, 'prepare', name);
   for (const name of [FS.setupNode, FS.setupPython, FS.agentSetup, FS.headCheck, FS.agent, CREDENTIAL_STEP, LIMIT_STEP]) has(stage, 'agent', name);
   for (const name of [FS.publish, FS.contract, STOPPED_STEP]) has(stage, 'publish', name);
-  for (const name of [FS.callerInterface, FS.prepare, FS.refused, FS.dependencyChange]) has(verify, 'prepare', name);
+  for (const name of [FS.callerInterface, FS.prepare, FS.refused, FS.pinMismatch, FS.dependencyChange]) has(verify, 'prepare', name);
   for (const name of [FS.setupNode, FS.setupPython, FS.sandbox, FS.install, FS.typecheck, FS.lint, FS.test]) has(verify, 'verify', name);
 });
 
@@ -948,4 +948,44 @@ test('the rendered setup caller is dispatch-only with the nonce and the opt-in a
   assert.equal(caller.match(/interface: 1/g)?.length, 1, 'the interface is not a dispatch input');
   assert.match(caller, /FACTORY_SIGNING_KEY: \$\{\{ secrets\.FACTORY_SIGNING_KEY \}\}\n\s+CLAUDE_CODE_OAUTH_TOKEN: \$\{\{ secrets\.CLAUDE_CODE_OAUTH_TOKEN \}\}/);
   assert.doesNotMatch(caller, /dispatch.*control_issue|inputs\.(control_issue|paused|interface)|github\.actor|id-token|\$\$\{|[^$]\{factory/);
+});
+
+// ---- the attempt's protocol travels from the signed state to the publisher, and to the agent, by trusted routes only ------------
+
+test('the protocol reaches the publisher from prepare\'s outputs, and never from the artifact or the agent job', () => {
+  const stage = read('.github/workflows/stage.yml');
+  const prepare = read('actions/prepare/action.yml');
+  for (const out of ['output-version', 'prepared-sha']) {
+    assert.match(prepare, new RegExp(`\\n  ${out}: \\{ value: '\\$\\{\\{ steps\\.prep\\.outputs\\.${out} \\}\\}' \\}`), `the prepare action releases ${out}`);
+    assert.match(section(stage, 'prepare'), new RegExp(`\\n      ${out}: \\$\\{\\{ steps\\.prep\\.outputs\\.${out} \\}\\}`), `and the prepare job exposes it`);
+    assert.match(section(stage, 'publish'), new RegExp(`\\n          ${out}: \\$\\{\\{ needs\\.prepare\\.outputs\\.${out} \\}\\}`), `the publish job takes ${out} from prepare`);
+  }
+  // The publish action maps them to the environment the publisher reads, and takes nothing of the sort from factory-out.
+  const publish = read('actions/publish/action.yml');
+  assert.match(publish, /OUTPUT_VERSION: \$\{\{ inputs\.output-version \}\}/);
+  assert.match(publish, /PREPARED_SHA: \$\{\{ inputs\.prepared-sha \}\}/);
+  assert.match(publish, /\n {2}output-version: \{ required: true \}\n {2}prepared-sha: \{ required: true \}/);
+  assert.doesNotMatch(section(stage, 'agent'), /output-version|OUTPUT_VERSION|prepared-sha/, 'the agent job neither gives nor changes the protocol');
+  assert.doesNotMatch(section(stage, 'publish'), /output-version: \$\{\{ (?!needs\.prepare\.outputs\.output-version)/, 'no other source for the output version');
+});
+
+test('the agent is told its output contract from prepare\'s artifact, for every stage, over whatever the checkout holds', () => {
+  const setup = read('actions/agent-setup/action.yml');
+  // No stage is exempt: the planner has no context.md, and still needs the contract.
+  assert.doesNotMatch(setup, /if: inputs\.stage != 'plan'/);
+  assert.match(setup, /name: factory-in\n\s+path: \.factory\/in/);
+  const removal = setup.indexOf('rm -rf .factory/in .factory/output-contract');
+  assert.ok(removal >= 0 && removal < setup.indexOf('name: factory-in'), 'what a repository committed there is removed before the artifact is downloaded');
+  assert.match(setup, /\[\[ "\$contract" == 1 \|\| "\$contract" == 2 \]\]/, 'only a known contract is written');
+  assert.ok(setup.indexOf('rm -rf .factory/output-contract\n') > setup.indexOf('contract=$(cat .factory/in/output-contract)'), 'the file is recreated, never written through a link');
+  assert.match(setup, /printf '%s\\n' "\$contract" > \.factory\/output-contract/);
+  // The skills read exactly that file.
+  for (const f of SKILLS) assert.match(read(f), /\.factory\/output-contract/, f);
+});
+
+test('verify prepares under the running commit too, so a release that did not start the attempt cannot run it', () => {
+  const verify = read('.github/workflows/verify.yml');
+  assert.match(section(verify, 'prepare'), /factory-sha: \$\{\{ job\.workflow_sha \}\}/);
+  assert.match(section(verify, 'prepare'), /- name: Installed callers do not match this release\n\s+if: \$\{\{ steps\.prep\.outputs\.pin-mismatch == 'true' \}\}/);
+  assert.doesNotMatch(section(verify, 'prepare'), /control-issue|paused:/, 'it still captures no pause: verify guards nothing it writes');
 });

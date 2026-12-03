@@ -23,11 +23,15 @@ import {
   runJobs,
 } from './github.ts';
 import { dig, num } from './json.ts';
-import { attemptOf, BRIEF_MARKER, type FactoryState, parseBriefTouches, parseCommand, parseReview, parseState, stateVersion } from './markers.ts';
+import { attemptOf, BRIEF_MARKER, type FactoryState, parseBriefTouches, parseCommand, parseReview, parseState, stateVersion, versionFor } from './markers.ts';
+import { acceptProtocol, protocolOf } from './protocol.ts';
+import type { ReleaseManifest } from './release-manifest.ts';
 import { runSnapshot } from './report.ts';
 import { check, verify } from './sign.ts';
+import { readPlanRecord, readReviewRecord } from './stage-output.ts';
 
-export type Trust = { key: string; authority: Authority };
+// release: the manifest of the release that is running. With it, an attempt whose protocol that release does not read is left alone.
+export type Trust = { key: string; authority: Authority; release?: ReleaseManifest };
 // newerState: the state comment was written by a later factory release. The router leaves such an issue alone.
 export type Loaded = { snap: IssueSnapshot; stateCommentId: number | null; prNodeId: string | null; newerState: boolean };
 export type Edits = ReadonlyMap<string, Edit>;
@@ -35,8 +39,11 @@ export type Edits = ReadonlyMap<string, Edit>;
 export type FoundState = { found: { id: number; state: FactoryState } | null; retiredKey: boolean; newer: boolean };
 
 // The newest state comment that verifies. A state comment signed with another key id means the signing key was
-// replaced: older comments were signed with that key too, so the state is gone, and the caller is told why.
-export function stateFrom(comments: readonly Comment[], issue: number, key: string): FoundState {
+// replaced: older comments were signed with that key too, so the state is gone, and the caller is told why. A state whose attempt
+// runs under a protocol the named release does not read is reported as newer, like one that release's successor wrote: it is not
+// the release's to advance (the stage jobs and the publisher refuse it for the same reason). The guards that name no release read
+// every state they can parse.
+export function stateFrom(comments: readonly Comment[], issue: number, key: string, release?: ReleaseManifest): FoundState {
   for (let i = comments.length - 1; i >= 0; i--) {
     const c = comments[i];
     if (!c || c.author !== ROUTER_LOGIN) continue;
@@ -47,6 +54,7 @@ export function stateFrom(comments: readonly Comment[], issue: number, key: stri
     if (sig !== 'ok') continue;
     if (version > STATE_VERSION) return { found: null, retiredKey: false, newer: true };
     const state = parseState(c.body);
+    if (state && release && !acceptProtocol(release, protocolOf(state, versionFor(state)))) return { found: null, retiredKey: false, newer: true };
     if (state) return { found: { id: c.id, state }, retiredKey: false, newer: false };
   }
   return { found: null, retiredKey: false, newer: false };
@@ -56,16 +64,43 @@ export function briefComment(comments: readonly Comment[], issue: number, key: s
   return comments.findLast((c) => c.author === ROUTER_LOGIN && c.body.trimStart().startsWith(BRIEF_MARKER) && verify(key, issue, 'brief', c.body));
 }
 
-export function briefFrom(comments: readonly Comment[], issue: number, key: string): IssueSnapshot['brief'] {
-  const c = briefComment(comments, issue, key);
-  const touches = c ? parseBriefTouches(c.body) : null;
-  return c && touches ? { id: c.id, touches, at: c.at, attempt: attemptOf(c.body) } : null;
+// Which format a record is read in. A record of the attempt that is running is read as that attempt's contract says: contract 2 needs
+// the signed result record and never falls back to Markdown, and any other contract never reads a result record, so one planted in
+// prose decides nothing. A record of an earlier attempt (the brief a build works from, a review a fix reads) is read in the format it
+// is in: with a result record it is structured, without one it is a legacy record, which stays readable.
+type Reading = 'structured' | 'legacy' | 'either';
+function readingOf(state: FactoryState | null | undefined, attempt: string | null): Reading {
+  if (!state?.attempt || attempt !== state.attempt) return 'either';
+  return state.protocol?.outputVersion === 2 ? 'structured' : 'legacy';
 }
 
-export function reviewFrom(reviews: readonly Review[], issue: number, key: string): IssueSnapshot['review'] {
+export function briefFrom(comments: readonly Comment[], issue: number, key: string, state?: FactoryState | null): IssueSnapshot['brief'] {
+  const c = briefComment(comments, issue, key);
+  if (!c) return null;
+  const attempt = attemptOf(c.body);
+  const reading = readingOf(state, attempt);
+  const record = reading === 'legacy' ? null : readPlanRecord(c.body);
+  if (record === 'invalid') return null;
+  if (record) {
+    // The record the current attempt wrote carries the release that started it.
+    if (reading === 'structured' && record.stamp.release !== state?.protocol?.factorySha) return null;
+    return { id: c.id, touches: record.touches, at: c.at, attempt };
+  }
+  if (reading === 'structured') return null;
+  const touches = parseBriefTouches(c.body);
+  return touches ? { id: c.id, touches, at: c.at, attempt } : null;
+}
+
+export function reviewFrom(reviews: readonly Review[], issue: number, key: string, state?: FactoryState | null): IssueSnapshot['review'] {
   const r = reviews.findLast((x) => x.author === ROUTER_LOGIN && parseReview(x.body) !== null && verify(key, issue, 'review', x.body));
   const marker = r ? parseReview(r.body) : null;
-  return r && marker ? { blocking: marker.blocking, at: r.at, sha: marker.sha, attempt: marker.attempt } : null;
+  if (!r || !marker) return null;
+  const reading = readingOf(state, marker.attempt);
+  const record = reading === 'legacy' ? null : readReviewRecord(r.body);
+  if (record === 'invalid') return null;
+  if (record && reading === 'structured' && record.stamp.release !== state?.protocol?.factorySha) return null;
+  if (!record && reading === 'structured') return null;
+  return { blocking: record ? record.blocking : marker.blocking, at: r.at, sha: marker.sha, attempt: marker.attempt };
 }
 
 // GraphQL reports a bot editor without the [bot] suffix.
@@ -123,7 +158,7 @@ export async function load(gh: Gh, issue: number, trust: Trust, now: Date): Prom
   // decide.ts asks authority.known(); look the queuer up now so the answer is there.
   if (queuedBy) await trust.authority.check('queue', queuedBy.login);
 
-  const { found, retiredKey, newer } = stateFrom(comments, issue, trust.key);
+  const { found, retiredKey, newer } = stateFrom(comments, issue, trust.key, trust.release);
   const state = found?.state ?? null;
   const prNumber = state?.pr ?? (await findPull(gh, issue));
   const raw = prNumber ? await pullSnapshot(gh, prNumber) : null;
@@ -145,11 +180,11 @@ export async function load(gh: Gh, issue: number, trust: Trust, now: Date): Prom
       retiredKey,
       labels,
       queuedBy,
-      brief: briefFrom(comments, issue, trust.key),
+      brief: briefFrom(comments, issue, trust.key, state),
       pr: raw
         ? { number: raw.number, headSha: raw.headSha, branchSha: branchSha ?? undefined, open: raw.open, base: raw.base, draft: raw.draft, conflicting: raw.conflicting, files: raw.files, signed, attempt: signed ? attemptOf(raw.body) : null }
         : null,
-      review: reviewFrom(reviews, issue, trust.key),
+      review: reviewFrom(reviews, issue, trust.key, state),
       lastCommand: await commandFrom(all, edits, trust.authority),
       lastStop: await stopFrom(all, edits, trust.authority),
       lastChangesRequested: await changesRequestedFrom(reviews, trust.authority),

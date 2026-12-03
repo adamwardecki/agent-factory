@@ -9,9 +9,9 @@
 // Every rejection is a ContractError, the one failure the workflow reads as "the agent broke its output contract".
 // schemas/stage-output.schema.json describes the same shapes; tests/stage-output.test.ts runs both against shared fixtures.
 
-import { TRIAGE_READY, TRIAGE_STOP } from './config.ts';
+import { ATTEMPT, TRIAGE_READY, TRIAGE_STOP } from './config.ts';
 import { ContractError, checkText, inert, MAX_TEXT } from './contract.ts';
-import { BRIEF_MARKER, FORBIDDEN_MARKERS, parseBriefTouches, parseReview } from './markers.ts';
+import { attemptOf, BRIEF_MARKER, FORBIDDEN_MARKERS, parseBriefTouches, parseReview } from './markers.ts';
 import { isRecord, oneOf } from './util.ts';
 
 export const OUTPUT_VERSION = 2;
@@ -202,4 +202,80 @@ export function renderReview(review: ReviewResult, reviewMd: string, s: Stamp): 
   const back = parseReview(text);
   if (back?.blocking !== blocking || back.nits !== nits || back.sha !== s.sha || back.attempt !== s.attempt) throw new ContractError('the rendered review does not read back as the findings in review.json');
   return text;
+}
+
+// ---- reading the records back -------------------------------------------------------------------------------------------------
+//
+// What the router (and a later stage) knows of a plan or a review under contract 2 comes from the signed record's result marker, not
+// from its prose: the validated touches and counts, with the identity the publisher stamped. The marker is the line right after the
+// record's own first line (the brief marker, the review marker), the place the renderers put it and nowhere else, so text in the prose
+// can never stand in for it. A record that is not structured is null; one that claims to be and is not consistent is 'invalid', and a
+// reader treats that as no record at all. The signature has already vouched that the publisher wrote it; the checks here are that the
+// record agrees with itself, so that one rendered by anything but the publisher's own code is refused.
+
+const HEX40 = /^[0-9a-f]{40}$/;
+const RESULT_LINE = /^<!-- factory:result (\{.*\}) -->$/;
+export type ResultStamp = { release: string; run: string; runAttempt: number; sha: string; attempt: string };
+
+// The result marker on the line after `first`, parsed to its identity and result. null: there is no marker there. 'invalid': there is,
+// and it is not what resultMarker writes.
+function resultAfter(lines: readonly string[], stage: 'plan' | 'review'): { stamp: ResultStamp; result: unknown } | 'invalid' | null {
+  const line = lines[1]?.trim();
+  if (!line?.startsWith('<!-- factory:result ')) return null;
+  const m = RESULT_LINE.exec(line);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(m?.[1] ?? '');
+  } catch {
+    return 'invalid';
+  }
+  if (!isRecord(raw)) return 'invalid';
+  const keys = ['v', 'stage', 'release', 'run', 'runAttempt', 'sha', 'attempt', 'result'];
+  if (Object.keys(raw).length !== keys.length || !keys.every((k) => k in raw)) return 'invalid';
+  const { v, release, run, runAttempt, sha, attempt, result } = raw;
+  if (v !== OUTPUT_VERSION || raw.stage !== stage) return 'invalid';
+  if (typeof release !== 'string' || !HEX40.test(release) || typeof sha !== 'string' || !HEX40.test(sha)) return 'invalid';
+  if (typeof run !== 'string' || !/^[1-9]\d{0,19}$/.test(run) || typeof runAttempt !== 'number' || !Number.isSafeInteger(runAttempt) || runAttempt < 1) return 'invalid';
+  if (typeof attempt !== 'string' || !ATTEMPT.test(attempt)) return 'invalid';
+  return { stamp: { release, run, runAttempt, sha, attempt }, result };
+}
+
+export type PlanRecord = { touches: string[]; stamp: ResultStamp };
+
+// A ready brief under contract 2. The touches are the validated ones in the result; the Touches section the publisher rendered from the
+// same list must say the same (a record whose two disagree was not rendered by the publisher), and the attempt the result names must
+// be the one the attempt line names.
+export function readPlanRecord(body: string): PlanRecord | 'invalid' | null {
+  const text = body.replace(/\r\n/g, '\n').trimStart();
+  const lines = text.split('\n');
+  if (lines[0]?.trim() !== BRIEF_MARKER) return null;
+  const found = resultAfter(lines, 'plan');
+  if (found === null || found === 'invalid') return found;
+  let plan: PlanResult;
+  try {
+    plan = readPlanResult(found.result);
+  } catch {
+    return 'invalid';
+  }
+  if (plan.outcome !== TRIAGE_READY || found.stamp.attempt !== attemptOf(text)) return 'invalid';
+  if (JSON.stringify(parseBriefTouches(text)) !== JSON.stringify(plan.touches)) return 'invalid';
+  return { touches: plan.touches, stamp: found.stamp };
+}
+
+export type ReviewRecord = { blocking: number; nits: number; stamp: ResultStamp };
+
+// A review under contract 2. The counts and the commit and attempt of the review marker on its first line must be the ones the result
+// carries: the publisher derives both from the same findings, so a review where they differ was not rendered by it.
+export function readReviewRecord(body: string): ReviewRecord | 'invalid' | null {
+  const text = body.replace(/\r\n/g, '\n').trimStart();
+  const lines = text.split('\n');
+  const marker = parseReview(lines[0] ?? '');
+  if (marker === null) return null;
+  const found = resultAfter(lines, 'review');
+  if (found === null || found === 'invalid') return found;
+  const r = found.result;
+  const exactCounts = isRecord(r) && Object.keys(r).length === 3 && r.version === OUTPUT_VERSION && Number.isInteger(r.blocking) && Number.isInteger(r.nits);
+  if (!exactCounts || r.blocking !== marker.blocking || r.nits !== marker.nits) return 'invalid';
+  if (marker.sha !== found.stamp.sha || marker.attempt !== found.stamp.attempt) return 'invalid';
+  return { blocking: marker.blocking, nits: marker.nits, stamp: found.stamp };
 }

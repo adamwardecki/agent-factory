@@ -10,7 +10,8 @@ import { ROUTER_LOGIN } from '../router/config.ts';
 import { type ControlRecord, recordHash, renderControlRecord } from '../router/control-record.ts';
 import type { Gh } from '../router/github.ts';
 import { main } from '../router/main.ts';
-import type { FactoryState } from '../router/markers.ts';
+import { type FactoryState, parseState } from '../router/markers.ts';
+import { verify } from '../router/sign.ts';
 import { ISSUE, KEY, SHA, state, type World, world } from './guard-fixtures.ts';
 
 const REPO = 'o/app';
@@ -141,6 +142,29 @@ test('not paused, the router queues and starts work as it always did, each write
   assert.equal(w.writes[0], COMMENTS, 'the queued state');
   assert.equal(w.writes.at(-1), DISPATCH, 'then the plan run, once its state is saved');
   assert.equal(process.exitCode, undefined);
+});
+
+test('an attempt the router starts is bound to the running release and its newest output contract, in a signed state 3', async () => {
+  const w = repo(state('queued', { attempt: undefined }), ['agent:queued'], 'resumed');
+  await run(w, sweep);
+  assert.equal(w.writes.at(-1), DISPATCH, 'the plan run starts');
+  const bodies = w.f.repo.issues.find((i) => i.number === ISSUE)?.thread?.filter((c) => c.body.startsWith('<!-- factory:state')) ?? [];
+  const planning = parseState(bodies.at(-1)?.body ?? '');
+  assert.equal(planning?.stage, 'planning');
+  assert.deepEqual(planning?.protocol, { factorySha: SHA, outputVersion: 2, stateVersion: 3 });
+  assert.match(bodies.at(-1)?.body ?? '', /^<!-- factory:state \{"v":3,/);
+  assert.equal(verify(KEY, ISSUE, 'state', bodies.at(-1)?.body ?? ''), true, 'the protocol is inside the signature');
+});
+
+test('a running commit that is not a full SHA starts nothing, fails the run, and still lets an authorized /stop through', async () => {
+  const w = repo(state('building', { protocol: { factorySha: SHA, outputVersion: 2, stateVersion: 3 } }), ['agent:building'], 'resumed');
+  w.say('alice', '/stop');
+  await run(w, comment('/stop'), { FACTORY_SHA: 'main' });
+  assert.deepEqual(w.writes, [STATE_EDIT, LABELS, unlabel('agent:building'), CANCEL], 'the stop is persisted and its run cancelled');
+  assert.equal(process.exitCode, 1, 'a router that cannot name its release is a failure to see');
+  const idle = repo(null, ['agent:queued'], 'resumed');
+  await run(idle, { name: 'issues', payload: { action: 'labeled', issue: { number: ISSUE }, label: { name: 'agent:queued' }, sender: { login: 'alice' } } }, { FACTORY_SHA: 'main' });
+  assert.deepEqual(idle.writes, [], 'nothing is queued, and no attempt starts');
 });
 
 test('an established live install keeps dispatching whatever its onboarding evidence says: the router never asks for it', async () => {

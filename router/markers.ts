@@ -3,6 +3,7 @@
 
 import { ATTEMPT, RUN_WORKFLOWS, type RunWorkflow, STAGES, STATE_VERSION, type Stage } from './config.ts';
 import { type LatestResult, parseFailure, parseLatestResult, type StageFailure } from './failure.ts';
+import { type AttemptProtocol, parseProtocol } from './protocol.ts';
 import { projectStatus, renderStatus } from './status.ts';
 import { isRecord, oneOf } from './util.ts';
 
@@ -48,6 +49,7 @@ export type FactoryState = {
   fixReason?: FixReason;
   queuedBy?: string; // who added agent:queued; asked to review when the PR is ready
   attempt?: string; // id of the current entry into a stage that runs a workflow; only this attempt may publish
+  protocol?: AttemptProtocol; // what the attempt runs under (router/protocol.ts), fixed when it is entered; state version 3
   verifiedSha?: string; // PR head the verify stage last passed on; review and ready need the head to be this one
   resume?: RunWorkflow; // for a waiting issue: the workflow it was about to run when no slot was free
   waits?: number; // waits in a row since the stage was entered (decide.ts MAX_WAITS); version 2
@@ -75,6 +77,7 @@ function json(re: RegExp, body: string): unknown {
 // The version a state is written with: 2 only when it holds something the bridge release (version 1) cannot read, so
 // a repository can move back to the bridge, and the bridge's guards read every state that has no failure to show.
 export function versionFor(s: FactoryState): number {
+  if (s.protocol !== undefined) return 3;
   return s.failure !== undefined || s.latestResult !== undefined || s.waits !== undefined || (s.blockedFor !== undefined && !BRIDGE_BLOCK_REASONS.includes(s.blockedFor)) ? 2 : 1;
 }
 
@@ -82,7 +85,10 @@ export function versionFor(s: FactoryState): number {
 // under it the projection of that state (status.ts). The projection is judged against the commit the state itself records,
 // since a comment cannot know the pull request's head later: it names that commit, and `factory status` judges it against
 // the live head.
-export function renderState(s: FactoryState): string {
+export function renderState(state: FactoryState): string {
+  // The protocol belongs to a running attempt: a state that holds none (a block, a wait) is written without it.
+  const { protocol: _unbound, ...unbound } = state;
+  const s: FactoryState = state.attempt === undefined ? unbound : state;
   // Escape < and > so a field holding `-->` cannot end the comment early and leave the rest as visible text.
   const data = JSON.stringify({ v: versionFor(s), ...s }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
   return `<!-- factory:state ${data} -->\n${renderStatus(projectStatus(s, s.verifiedSha ?? null))}`;
@@ -137,6 +143,15 @@ export function parseState(body: string): FactoryState | null {
   if (oneOf(FIX_REASONS, v.fixReason)) s.fixReason = v.fixReason;
   if (typeof v.queuedBy === 'string' && v.queuedBy !== '') s.queuedBy = v.queuedBy;
   if (attempt(v.attempt)) s.attempt = v.attempt;
+  // State 3 is the one that says what an attempt runs under, so a state-3 record cannot leave a running attempt without it, and an
+  // older record cannot have one. Neither is read as a legacy attempt: a protocol that cannot be read is a state that cannot be.
+  const recordVersion = v.v === undefined ? 1 : (v.v as number);
+  if (v.protocol !== undefined) {
+    const protocol = parseProtocol(v.protocol);
+    if (!protocol || recordVersion < 3 || s.attempt === undefined || protocol.stateVersion > recordVersion) return null;
+    s.protocol = protocol;
+  } else if (recordVersion >= 3 && s.attempt !== undefined) return null;
+  if (v.attempt !== undefined && s.attempt === undefined && recordVersion >= 3) return null;
   if (sha(v.verifiedSha)) s.verifiedSha = v.verifiedSha;
   if (oneOf(RUN_WORKFLOWS, v.resume)) s.resume = v.resume;
   if (count(v.waits) && v.waits > 0) s.waits = v.waits;
@@ -206,7 +221,9 @@ export function attemptOf(body: string): string | null {
 }
 
 // Agent-written text must not carry the factory's own markers: a forged one could pass for the publish job's.
-export const FORBIDDEN_MARKERS = ['factory:sig', 'factory:attempt', 'factory:state'] as const;
+// factory:result is the signed record of a contract-2 plan or review (stage-output.ts): only the publisher writes it, so no attempt's
+// prose can plant a record that would read as one.
+export const FORBIDDEN_MARKERS = ['factory:sig', 'factory:attempt', 'factory:state', 'factory:result'] as const;
 
 export function parseCommand(body: string): Command | null {
   // The word must end at whitespace or the end of the comment: `\b` would read `/approve-not-yet` as an approval.

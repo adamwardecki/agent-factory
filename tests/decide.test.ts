@@ -20,6 +20,7 @@ const NOW = new Date('2026-11-09T12:00:00Z');
 const SINCE = '2026-11-09T11:00:00.000Z';
 // The attempt every helper state, run, brief, PR footer and review carries unless a test says otherwise.
 const A = 'a1';
+const PROTOCOL = { factorySha: 'c'.repeat(40), outputVersion: 2, stateVersion: 3 } as const;
 const ctx: Ctx = {
   now: NOW,
   risky: ['plugin/hooks/**', 'factory/**', 'AGENTS.md', '.claude/**'],
@@ -29,6 +30,7 @@ const ctx: Ctx = {
   fallbackReviewer: 'adamwardecki',
   defaultBranch: 'main',
   reserved: 0,
+  protocol: PROTOCOL,
 };
 const HEAD = 'sha-1';
 const AFTER_VERIFY: readonly Stage[] = ['in-review', 'fixing', 'ready', 'awaiting-approval', 'blocked', 'waiting'];
@@ -1431,12 +1433,14 @@ test('a wait is counted and bounded: after MAX_WAITS the issue blocks with a rea
   }
 });
 
-test('a stage that passes after waiting starts the next one with no waits, and the state is version 1 again', () => {
+test('a stage that passes after waiting starts the next one with no waits, and nothing of the wait is left to read', () => {
   const waiting = waitOnce(st('building', { pr: 51 }), 'usage-limit', 1).saved;
   const next = st('building', { ...waiting, attempt: A });
   const passed = saves(finished(snap(next, { pr: pr() }), run('build', 'success', { identity: ID, url: 'https://example.test/runs/ok' })))[0];
   assert.equal(passed?.waits, undefined);
-  assert.match(renderState(passed ?? next), /"v":1,/);
+  // The next stage runs a workflow, so its state carries the attempt's protocol (state 3); the wait added nothing.
+  assert.match(renderState(passed ?? next), /"v":3,/);
+  assert.equal(passed?.protocol?.outputVersion, 2);
 });
 
 test('a refused prepare caused by a caller pin mismatch is a configuration error: it blocks as environment and says how to fix it', () => {
@@ -1463,21 +1467,24 @@ test('a run stopped by pause --cancel-active, a refused prepare and a stopped pu
   }
 });
 
-test('the latest result is the latest run that did not pass, and a pass clears it and the state is version 1 again', () => {
+test('the latest result is the latest run that did not pass, and a pass clears it', () => {
   const failed = saves(finished(snap(st('building')), failedRun('build', 'output-contract')))[0];
   assert.deepEqual(failed?.latestResult, { stage: 'build', status: 'failed', at: '2026-11-09T11:30:00Z', url: 'https://example.test/runs/build-failure', code: 'output-contract' });
   assert.match(renderState(failed ?? st('building')), /"v":2,/, 'a failure is what version 2 is for');
   assert.equal(saves(finished(snap(st('building')), failedRun('build', 'cancelled')))[0]?.latestResult?.status, 'cancelled');
   assert.equal(saves(finished(snap(st('building')), failedRun('build', 'usage-limit')))[0]?.latestResult?.status, 'failed');
-  // The retry passes: nothing of the earlier failure is left, and the state the bridge can read is what is written.
+  // The retry passes: nothing of the earlier failure is left. The next stage's state is version 3 for its attempt's protocol alone.
   const retried = saves(finished(snap(failed ? { ...failed, runs: [] } : null, { pr: pr() }), run('build', 'success', { identity: ID })))[0];
   assert.equal(retried?.stage, 'ci');
   assert.equal(retried?.latestResult, undefined);
   assert.equal(retried?.failure, undefined);
-  assert.match(renderState(retried ?? st('building')), /"v":1,/);
+  assert.match(renderState(retried ?? st('building')), /"v":3,/);
   // A pass that was never preceded by a failure adds nothing either.
   const clean = saves(finished(snap(st('building'), { pr: pr() }), run('build', 'success', { identity: ID })))[0];
-  assert.match(renderState(clean ?? st('building')), /"v":1,/);
+  assert.match(renderState(clean ?? st('building')), /"v":3,/);
+  // Without the protocol the same states are version 1, which is what the fields themselves need.
+  const { protocol: _bound, ...plain } = clean ?? st('building');
+  assert.match(renderState(plain), /"v":1,/);
   // A snapshot built by hand, without GitHub's identity for the run, leaves the state as it was.
   assert.equal(saves(finished(snap(st('building')), { ...failedRun('build', 'output-contract'), identity: undefined }))[0]?.latestResult, undefined);
 });
@@ -1509,4 +1516,43 @@ test('/retry after an environment, cancelled or unclassified block runs the stag
   // From verify it is verify that runs again, not the fixer.
   const v = saves(finished(VERIFYING(), failedRun('verify', 'install')))[0];
   assert.deepEqual(dispatches(cmd(snap(v ?? null, { pr: pr() }), 'retry')), ['verify']);
+});
+
+test('an attempt is entered under the protocol of the release that starts it; a stage that holds no attempt holds no protocol', () => {
+  const queued = decideEvent({ kind: 'queued', issue: 7, actor: 'adamwardecki' }, snap(null), ctx);
+  assert.equal(saves(queued)[0]?.protocol, undefined, 'queued runs no workflow, so it has no attempt to bind');
+  const started = next([snap(saves(queued)[0] ?? null)], ctx);
+  const planning = saves(started).find((s) => s.stage === 'planning');
+  assert.ok(planning?.attempt);
+  assert.deepEqual(planning.protocol, PROTOCOL);
+  assert.notEqual(planning.protocol, ctx.protocol, 'the state holds its own copy');
+  // Every stage that runs a workflow gets one, every other stage none.
+  for (const stage of ['building', 'fixing', 'in-review', 'ci'] as const) {
+    const to = decideEvent({ kind: 'command', issue: 7, command: 'retry', actor: 'adamwardecki' }, snap(st('blocked', { blockedFrom: stage, blockedFor: 'stuck', pr: 51 }), { pr: pr() }), ctx);
+    const entered = saves(to).find((s) => s.attempt !== undefined);
+    assert.ok(entered, `${stage} is entered`);
+    assert.deepEqual(entered.protocol, PROTOCOL, entered.stage);
+  }
+  const blocked = saves(decideEvent({ kind: 'command', issue: 7, command: 'stop', actor: 'adamwardecki' }, snap(st('building', { protocol: PROTOCOL })), ctx)).at(-1);
+  assert.equal(blocked?.stage, 'blocked');
+  assert.equal(blocked?.protocol, undefined, 'a block holds no attempt, so no protocol');
+});
+
+test('a retry of the same attempt keeps its protocol, and a parked issue loses it with its attempt', () => {
+  const old = { factorySha: 'd'.repeat(40), outputVersion: 2, stateVersion: 3 } as const;
+  const stuck = st('planning', { protocol: old, since: new Date(NOW.getTime() - 20 * 60 * 1000).toISOString() });
+  const redispatch = sweep([snap(stuck)], ctx);
+  assert.deepEqual(dispatches(redispatch), ['plan'], 'the same attempt is dispatched again');
+  assert.equal(saves(redispatch).length, 0, 'and its state, protocol included, is left as it was');
+  // No slot: the issue waits with no attempt, so with no protocol; the next entry gets the then-current one.
+  const full = withActive(1);
+  const parked = saves(next([snap(st('queued'), { labels: [] }), at(8, snap(st('building', { protocol: PROTOCOL })))], full));
+  for (const s of parked) assert.equal(s.stage === 'waiting' ? s.protocol : undefined, undefined);
+});
+
+test('an attempt is never started under an unknown release: entering a workflow stage without a protocol is refused, a stop is not', () => {
+  const unknown: Ctx = { ...ctx, protocol: null };
+  assert.throws(() => next([snap(st('queued', { attempt: undefined }))], unknown), /no protocol/);
+  const stopped = decideEvent({ kind: 'command', issue: 7, command: 'stop', actor: 'adamwardecki' }, snap(st('building', { protocol: PROTOCOL })), unknown);
+  assert.equal(saves(stopped).at(-1)?.stage, 'blocked', 'a stop needs no protocol');
 });

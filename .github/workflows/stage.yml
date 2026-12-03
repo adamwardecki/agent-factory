@@ -26,6 +26,8 @@ jobs:
     permissions: { contents: read, issues: read, pull-requests: read, actions: read }
     outputs:
       attempt: ${{ steps.prep.outputs.attempt }}
+      output-version: ${{ steps.prep.outputs.output-version }}
+      prepared-sha: ${{ steps.prep.outputs.prepared-sha }}
       default-branch: ${{ steps.prep.outputs.default-branch }}
       base-sha: ${{ steps.prep.outputs.base-sha }}
       branch-sha: ${{ steps.prep.outputs.branch-sha }}
@@ -73,13 +75,14 @@ jobs:
         run: |
           echo "::notice::The run refused to start (paused, stopped or superseded); no attempt is spent."
           exit 1
-      # An installed caller pins another factory commit than the one running: a configuration error that resuming does not
+      # An installed caller pins another factory commit than the one running, or the attempt was started by another release or
+      # under an output contract this one does not read (router/protocol.ts): a configuration error that resuming does not
       # cure. The router blocks the issue as an environment failure (router/failure.ts). The name is a contract
       # (FAILURE_STEPS.pinMismatch).
       - name: Installed callers do not match this release
         if: ${{ steps.prep.outputs.pin-mismatch == 'true' }}
         run: |
-          echo "::error::An installed caller workflow pins a different factory commit than this release. Re-render them together (upgrade)."
+          echo "::error::An installed caller workflow pins a different factory commit than this release, or this attempt belongs to another release. Re-render the callers together (upgrade)."
           exit 1
       # The dependency policy rejected the PR head, or a version-2 install that is not frozen: nothing of the branch ran and no
       # input was released. A person must resolve it, so the router blocks the issue as environment, spending no fix round. The name
@@ -220,6 +223,9 @@ jobs:
           paused: ${{ inputs.paused }}
           control-issue: ${{ inputs.control_issue }}
           factory-sha: ${{ job.workflow_sha }}
+          # The protocol comes from prepare's outputs, which come from the attempt's signed state: never from the artifact.
+          output-version: ${{ needs.prepare.outputs.output-version }}
+          prepared-sha: ${{ needs.prepare.outputs.prepared-sha }}
           agent-result: ${{ needs.agent.result }}
           default-branch: ${{ needs.prepare.outputs.default-branch }}
           base-sha: ${{ needs.prepare.outputs.base-sha }}

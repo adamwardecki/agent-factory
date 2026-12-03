@@ -111,11 +111,12 @@ export const MAX_RUNS = 20;
 // any other, and `upgrade` reads it from a release to tell whether the callers can move there in one step.
 export const CALLER_INTERFACE = 1;
 
-// The newest version of the state comment's hidden data. A release reads this version and the one before it, so an
-// upgrade never strands an issue in flight. Version 2 adds the failure and latestResult fields and the block reasons
-// that go with them; a state that has none of those is still written as version 1, which the bridge release reads
-// (renderState). `upgrade` reads this line from a release, so keep its exact shape.
-export const STATE_VERSION = 2;
+// The newest version of the state comment's hidden data. A release reads every version up to it: a state is written with the
+// lowest version that can hold what it says (markers.ts versionFor), so a state of an issue that is going well is still version 1,
+// one that shows a failure or a wait is version 2, and one that carries an attempt's protocol (router/protocol.ts) is version 3. A
+// bridge release reads 1; a release that writes 2 reads 1 and 2; this one reads 1, 2 and 3. `upgrade` reads this line from a
+// release, so keep its exact shape.
+export const STATE_VERSION = 3;
 
 // FACTORY_DRY_RUN: anything but exactly "0" is a dry run, so a typo fails safe. FACTORY_PAUSED: anything but unset,
 // empty or exactly "0" is paused, for the same reason.

@@ -13,6 +13,10 @@ inputs:
   factory-sha: { required: false, default: '' }
 outputs:
   attempt: { value: '${{ steps.prep.outputs.attempt }}' }
+  # What the attempt was started under, read from its signed state (router/protocol.ts) and from nowhere else: the output contract
+  # the publisher reads ('1' for a legacy attempt). prepared-sha is the commit this job ran from: the publisher must be the same one.
+  output-version: { value: '${{ steps.prep.outputs.output-version }}' }
+  prepared-sha: { value: '${{ steps.prep.outputs.prepared-sha }}' }
   default-branch: { value: '${{ steps.prep.outputs.default-branch }}' }
   base-sha: { value: '${{ steps.prep.outputs.base-sha }}' }
   branch-sha: { value: '${{ steps.prep.outputs.branch-sha }}' }

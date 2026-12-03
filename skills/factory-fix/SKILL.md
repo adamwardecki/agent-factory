@@ -29,7 +29,7 @@ You are the fixer in the agent factory. You are on branch `factory/issue-$ARGUME
   as the builder.
 - Never merge. Never fetch. Why: the repo's branches are rebased, a merge commit is refused, and you have no
   credentials to fetch with: every commit you need is already in the checkout.
-- Never write the text `factory:sig`, `factory:attempt` or `factory:state` in your output files. Why: output that
+- Never write the text `factory:sig`, `factory:attempt`, `factory:state` or `factory:result` in your output files. Why: output that
   contains the factory's own markers is refused.
 - **Which output contract applies is the factory's to say.** Read `.factory/output-contract` before you hand over.
   Absent or `1`: hand over as steps 4 and 5 say. `2`: also write `completion.json`, as "Output contract 2" at the end

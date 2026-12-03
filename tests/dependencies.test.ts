@@ -566,7 +566,7 @@ test('collect refuses a build whose bundle changes dependencies, and a fix as we
   const bundle = bundled(w, w.base);
   const target = { run: clone(w) };
   const files: Files = { path: () => bundle, size: () => 1, read: (n) => (n === 'pr.md' ? 'Add a thing\n\nBody.' : 'Done.') };
-  const input = (stage: 'build' | 'fix', extra: Partial<PublishInput> = {}): PublishInput => ({ stage, issue: 7, attempt: 'mhs1abc', baseSha: w.base, branchSha: null, gatedSha: null, pr: null, fixReason: null, defaultBranch: 'main', factorySha: 'f'.repeat(40), outputVersion: 1, runId: '9001', runAttempt: 1, ...extra });
+  const input = (stage: 'build' | 'fix', extra: Partial<PublishInput> = {}): PublishInput => ({ stage, issue: 7, attempt: 'mhs1abc', baseSha: w.base, branchSha: null, gatedSha: null, pr: null, fixReason: null, defaultBranch: 'main', factorySha: 'f'.repeat(40), preparedSha: 'f'.repeat(40), outputVersion: 1, runId: '9001', runAttempt: 1, ...extra });
   assert.throws(() => collect(input('build'), 'k'.repeat(64), files, target.run, ENV), ContractError);
   assert.throws(() => collect(input('fix', { pr: 3, gatedSha: w.base }), 'k'.repeat(64), files, target.run, ENV), ContractError);
   // Not knowing the environment is not a pass.

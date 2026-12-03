@@ -318,3 +318,54 @@ test('the attempt line counts only at the end of the body, just above the signat
   assert.equal(attemptOf(`<!-- factory:attempt quoted1 -->\nmore text`), null, 'a quoted line earlier in the text is not the attempt');
   assert.equal(attemptOf('no attempt'), null);
 });
+
+// ---- state 3: the attempt's protocol --------------------------------------------------------------------------------------
+
+const SHA_A = 'a'.repeat(40);
+const PROTOCOL = { factorySha: SHA_A, outputVersion: 2, stateVersion: 3 } as const;
+const ATTEMPT_ID = 'mhs1abc';
+
+test('an attempt that carries a protocol is written as state 3, and only it is', () => {
+  const planning: FactoryState = { ...STATE, stage: 'planning', attempt: ATTEMPT_ID, protocol: { ...PROTOCOL } };
+  const body = renderState(planning);
+  assert.match(body, /^<!-- factory:state \{"v":3,/);
+  assert.equal(stateVersion(body), 3);
+  assert.deepEqual(parseState(body), planning);
+  // The version still follows what the state holds: no protocol, no state 3.
+  assert.match(renderState({ ...STATE, stage: 'planning', attempt: ATTEMPT_ID }), /"v":1,/);
+  // What is read back renders to the same bytes again, which is what the router compares (mutations.ts canonical).
+  const once = renderState(parseState(body) ?? STATE);
+  assert.equal(renderState(parseState(once) ?? STATE), once);
+  assert.match(once, /"protocol":\{"factorySha":"a+","outputVersion":2,"stateVersion":3\}/);
+  // A failure on a state that has a protocol stays version 3: the version says what the release must read.
+  assert.match(renderState({ ...planning, failure: FAILURE }), /"v":3,/);
+});
+
+test('state 3 is read with its protocol, and states 1 and 2 stay readable as legacy', () => {
+  assert.equal(parseState(marker({ v: 3, stage: 'planning', attempt: ATTEMPT_ID, protocol: PROTOCOL }))?.protocol?.outputVersion, 2);
+  for (const v of [1, 2]) {
+    const legacy = parseState(marker({ v, stage: 'planning', attempt: ATTEMPT_ID }));
+    assert.ok(legacy, `state ${v} is readable`);
+    assert.equal(legacy.protocol, undefined, 'a legacy record has no protocol; it is never given one');
+  }
+});
+
+test('a state-3 attempt without a valid protocol fails closed, and a protocol cannot sit in an older state or on no attempt', () => {
+  const planning = { v: 3, stage: 'planning', attempt: ATTEMPT_ID };
+  assert.equal(parseState(marker(planning)), null, 'state 3 with an attempt and no protocol');
+  for (const bad of [{ ...PROTOCOL, outputVersion: 3 }, { ...PROTOCOL, factorySha: 'abc' }, { ...PROTOCOL, extra: 1 }, { outputVersion: 2, stateVersion: 3 }, 'v2', 2, null]) {
+    assert.equal(parseState(marker({ ...planning, protocol: bad })), null, JSON.stringify(bad));
+  }
+  assert.equal(parseState(marker({ v: 2, stage: 'planning', attempt: ATTEMPT_ID, protocol: PROTOCOL })), null, 'a protocol in a state that predates protocols');
+  assert.equal(parseState(marker({ v: 3, stage: 'ready', protocol: PROTOCOL })), null, 'a protocol with no attempt to belong to');
+  // A state-3 record of a stage that holds no attempt is fine: only a running attempt needs a protocol.
+  assert.ok(parseState(marker({ v: 3, stage: 'ready' })));
+  assert.equal(parseState(marker({ v: 3, stage: 'planning', attempt: ATTEMPT_ID, protocol: { ...PROTOCOL, stateVersion: 4 } })), null, 'an attempt cannot come from a later state than the record');
+});
+
+test('a state with a protocol and no attempt is written without it', () => {
+  // The stages that hold no attempt (a block, a wait) carry no protocol: it belongs to a running attempt.
+  const body = renderState({ ...STATE, stage: 'waiting', protocol: { ...PROTOCOL } });
+  assert.doesNotMatch(body, /protocol/);
+  assert.equal(parseState(body)?.protocol, undefined);
+});

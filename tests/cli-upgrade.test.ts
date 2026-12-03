@@ -21,15 +21,63 @@ test('upgrade opens a pull request with the callers at the new pin, keeping the 
   assert.match((await upgrade(f.host, PIN)).message, /already pin/);
 });
 
-test('upgrade to a newer state version waits until no issue still holds a state older than the pinned release\'s', async () => {
-  const state = (v: number) => `<!-- factory:state {"v":${v},"stage":"ready","since":"2026-11-14T00:00:00.000Z","round":0,"attempts":0,"runs":[]} -->\nFactory: **ready**`;
-  const old = installed((r) => r.issues.push({ number: 7, labels: ['agent:ready'], comments: ['hello', state(1)] }));
+// A release that writes state 3, as this one's release.json says: it reads every version, because a healthy state stays at 1.
+const READS_ALL = { manifestVersion: 1, version: '1.0.0-state3', minimumNode: '22.18.0', configVersions: [1], callerInterface: 1, stateReadVersions: [1, 2, 3], stateWriteVersion: 3, outputVersions: [1, 2], capabilities: ['fresh-control', 'structured-outputs'], callers: ['factory-router.yml', 'factory-stage.yml', 'factory-control.yml', 'factory-setup.yml'] };
+const stateOf = (v: number, extra = '') => `<!-- factory:state {"v":${v},"stage":"ready","since":"2026-11-14T00:00:00.000Z","round":0,"attempts":0,"runs":[]${extra}} -->\nFactory: **ready**`;
+
+test('a state the target release does not read stops the upgrade, and the message says which versions it does', async () => {
+  // The default fixture's target reads 2 and 3 only: a state still at version 1 would be left alone for good.
+  const old = installed((r) => r.issues.push({ number: 7, labels: ['agent:ready'], comments: ['hello', stateOf(1)] }));
   old.factory.commits = factoryWith({ [PIN]: [1, 2], [NEXT]: [1, 3] }).commits;
-  await assert.rejects(upgrade(old.host, NEXT), /#7 still holds state version 1/);
+  await assert.rejects(upgrade(old.host, NEXT), (e: unknown) => e instanceof Error && /#7 still holds state version 1/.test(e.message) && /does not read it \(it reads 2 and 3\)/.test(e.message) && !/reads only/.test(e.message));
   assert.deepEqual(old.writes, []);
-  const moved = installed((r) => r.issues.push({ number: 7, labels: ['agent:ready'], comments: [state(1), state(2)] }));
+  // Once the pinned release has rewritten it (any router run does), it passes.
+  const moved = installed((r) => r.issues.push({ number: 7, labels: ['agent:ready'], comments: [stateOf(1), stateOf(2)] }));
   moved.factory.commits = factoryWith({ [PIN]: [1, 2], [NEXT]: [1, 3] }).commits;
   assert.equal((await upgrade(moved.host, NEXT)).pr, 100);
+  // A state from a release newer than the target is not one it reads either, whichever versions the pinned one had.
+  const future = installed((r) => r.issues.push({ number: 7, labels: ['agent:ready'], comments: [stateOf(4)] }));
+  future.factory.commits = factoryWith({ [PIN]: [1, 2], [NEXT]: [1, 3] }, { [NEXT]: READS_ALL }).commits;
+  await assert.rejects(upgrade(future.host, NEXT), /#7 still holds state version 4.*reads 1, 2 and 3/s);
+});
+
+test('a healthy version-1 state survives the 2-to-3 upgrade: plain states stay at version 1, and the target reads it', async () => {
+  const f = installed((r) => {
+    r.issues.push({ number: 7, labels: ['agent:ready'], comments: [stateOf(1)] });
+    r.issues.push({ number: 8, labels: ['agent:blocked'], comments: [stateOf(2, ',"blockedFrom":"ci","blockedFor":"environment"')] });
+  });
+  f.factory.commits = factoryWith({ [PIN]: [1, 2], [NEXT]: [1, 3] }, { [NEXT]: READS_ALL }).commits;
+  const r = await upgrade(f.host, NEXT);
+  assert.equal(r.pr, 100);
+  assert.match(r.message, /opened upgrade PR #100/);
+});
+
+test('upgrading a still-running attempt that has no protocol is refused: it would finish under a publisher that cannot read its contract', async () => {
+  const running = (stage: string, extra = '') => `<!-- factory:state {"v":2,"stage":"${stage}","since":"2026-11-14T00:00:00.000Z","round":0,"attempts":0,"runs":[],"attempt":"mhs1abc"${extra}} -->\nFactory: **${stage}**`;
+  for (const stage of ['planning', 'building', 'ci', 'in-review', 'fixing']) {
+    const f = installed((r) => r.issues.push({ number: 7, labels: [`agent:${stage}`], comments: [running(stage)] }));
+    f.factory.commits = factoryWith({ [PIN]: [1, 2], [NEXT]: [1, 3] }, { [NEXT]: READS_ALL }).commits;
+    await assert.rejects(upgrade(f.host, NEXT), /#7 has a running attempt \(mhs1abc\) that started before protocols/, stage);
+    assert.deepEqual(f.writes, [], `${stage}: nothing was proposed`);
+  }
+  // A stage that holds no run (waiting for an approval, ready, blocked) has nothing to strand; and an attempt that carries a protocol
+  // already runs under one the next release reads.
+  const idle = installed((r) => r.issues.push({ number: 7, labels: ['agent:awaiting-approval'], comments: [stateOf(1)] }));
+  idle.factory.commits = factoryWith({ [PIN]: [1, 2], [NEXT]: [1, 3] }, { [NEXT]: READS_ALL }).commits;
+  assert.equal((await upgrade(idle.host, NEXT)).pr, 100);
+  const same = installed((r) => r.issues.push({ number: 7, labels: ['agent:planning'], comments: [running('planning')] }));
+  same.factory.commits = factoryWith({ [PIN]: [1, 3], [NEXT]: [1, 3] }, { [PIN]: READS_ALL, [NEXT]: READS_ALL }).commits;
+  assert.equal((await upgrade(same.host, NEXT)).pr, 100, 'no new state version: nothing is stranded');
+});
+
+test('state 1 reaches state 3 only through the release in between', async () => {
+  const f = installed();
+  f.factory.commits = factoryWith({ [PIN]: [1, 1], [NEXT]: [1, 3] }, { [NEXT]: READS_ALL }).commits;
+  await assert.rejects(upgrade(f.host, NEXT), /state version 3, more than one step from 1; upgrade to a release with state version 2 first/);
+  // And the release in between must carry the guards, or old publishers would run against the new state.
+  const unguarded = installed();
+  unguarded.factory.commits = factoryWith({ [PIN]: [1, 2], [NEXT]: [1, 3] }, { [PIN]: { ...READS_ALL, stateReadVersions: [1, 2], stateWriteVersion: 2, capabilities: [] }, [NEXT]: READS_ALL }).commits;
+  await assert.rejects(upgrade(unguarded.host, NEXT), /fresh-control/);
 });
 
 test('upgrade refuses a release more than one version away, a downgrade, and an unknown commit', async () => {

@@ -48,4 +48,4 @@ Until gate 1 passes, `install.sh` on `main` has no release to install: it fails 
 - `curl --max-filesize` bounds a download only when the server states its length; `--max-time` bounds the rest, and the extractor refuses anything over 32 MiB afterwards.
 - `install.sh --ref` takes a release tag only. Pinning another commit is `factory.mjs init --ref <sha|tag|branch>`, resolved through the API against the factory repository; the code that runs is still the installed release's.
 - The manifest the API serves at the resolved commit is not compared with the archive's `release.json` digest at run time (gate 7 does it once, by hand).
-- The release label in `release.json` (`1.0.0-state2.2`) is a maintainer's decision at publication time; it is not derived from a tag.
+- The release label in `release.json` (`1.0.0-state3.1`) is a maintainer's decision at publication time; it is not derived from a tag.

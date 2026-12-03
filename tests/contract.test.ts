@@ -31,7 +31,7 @@ test('PR text: first line is the title', () => {
 test('agent text is refused when it is empty, too long or carries a factory marker', () => {
   assert.throws(() => checkText('', 'fix.md'), /fix\.md is empty/);
   assert.throws(() => checkText('x'.repeat(60_001), 'fix.md'), /limit/);
-  for (const marker of ['<!-- factory:sig 0.0 -->', '<!-- factory:attempt abc -->', '<!-- factory:state {} -->']) {
+  for (const marker of ['<!-- factory:sig 0.0 -->', '<!-- factory:attempt abc -->', '<!-- factory:state {} -->', '<!-- factory:result {} -->']) {
     assert.throws(() => checkText(`Done.\n${marker}`, 'fix.md'), /factory marker/);
   }
 });

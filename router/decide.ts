@@ -22,6 +22,7 @@ import {
 import { type LatestResult, RECOVERY_TEXT, type Route, type RunIdentity, routeOf, type StageFailure } from './failure.ts';
 import { coveredBy, riskyFiles, riskyTouches } from './globs.ts';
 import type { AfterApproval, BlockReason, Command, FactoryState, FixReason } from './markers.ts';
+import type { AttemptProtocol } from './protocol.ts';
 import type { Limits } from './repo-config.ts';
 import { oneOf } from './util.ts';
 
@@ -79,6 +80,9 @@ export type Ctx = {
   defaultBranch: string;
   // Active issues the router can't see, because a newer release wrote their state. They still hold a slot.
   reserved: number;
+  // What a stage entered now runs under (router/protocol.ts): the release that is running and the contract it writes. Null when the
+  // running commit is unknown: no attempt starts then (main.ts holds the router to a stop), and entering one is a bug.
+  protocol: AttemptProtocol | null;
 };
 
 export type FactoryEvent =
@@ -110,11 +114,13 @@ export function initialState(stage: Stage, now: Date): FactoryState {
 // Every entry into a stage with a workflow gets a new attempt id; a stage without one has none.
 function enter(issue: number, prev: FactoryState, stage: Stage, ctx: Ctx, patch: Partial<FactoryState> = {}): Action[] {
   const workflow = RUNNER_FOR[stage];
+  if (workflow && !ctx.protocol) throw new Error(`stage ${stage} was entered with no protocol: an attempt is never started under an unknown release`);
   const attempt = workflow ? attemptId(ctx.now) : undefined;
   // The failure belongs to the stage it stopped; only a block that keeps it says so in its patch.
   // Entering a stage starts its count of waits again, unless the sweep's retry of a waiting stage carries it over.
   const { failure: _stopped, waits: _waited, ...kept } = prev;
-  const state: FactoryState = { ...kept, attempts: 0, failedAt: undefined, resume: undefined, ...patch, stage, since: ctx.now.toISOString(), attempt };
+  // The protocol belongs to the attempt: a stage that runs a workflow starts it under this release's, and any other holds none.
+  const state: FactoryState = { ...kept, attempts: 0, failedAt: undefined, resume: undefined, ...patch, stage, since: ctx.now.toISOString(), attempt, protocol: workflow && ctx.protocol ? { ...ctx.protocol } : undefined };
   const actions: Action[] = [{ kind: 'save', issue, state }];
   // A fresh plan must not inherit the last plan's triage outcome.
   if (stage === 'planning') actions.push({ kind: 'unlabel', issue, labels: [TRIAGE_READY, ...TRIAGE_STOP] });
@@ -487,7 +493,7 @@ function park(actions: readonly Action[]): Action[] {
   return actions.flatMap((a, i): Action[] => {
     if (a.kind === 'dispatch') return [];
     if (a.kind !== 'save' || i !== last) return [a];
-    return [{ ...a, state: { ...a.state, stage: 'waiting', resume: RUNNER_FOR[a.state.stage], attempt: undefined } }];
+    return [{ ...a, state: { ...a.state, stage: 'waiting', resume: RUNNER_FOR[a.state.stage], attempt: undefined, protocol: undefined } }];
   });
 }
 

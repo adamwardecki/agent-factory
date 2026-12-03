@@ -7,7 +7,10 @@
 //   4. When the caller names the running factory commit (FACTORY_SHA), refuses while the factory is paused or its control
 //      cannot be read, or an installed caller pins another commit: the agent never starts, instead of running for an hour
 //      to be stopped by the publisher's guard. That check only saves the run; the publisher's guard decides.
-//   5. For verify and fix, compares the gated PR head's dependency inputs with the baseline (router/dependencies.ts) in the clone at
+//   5. Refuses an attempt whose protocol (router/protocol.ts) this run is not: another release started it, or this release does not read
+//      its output contract. Whatever the protocol says is released as the `output-version` output (with `prepared-sha`, the commit that ran prepare), and written as
+//      <outDir>/output-contract for every stage, the one place an agent is told which contract it writes.
+//   6. For verify and fix, compares the gated PR head's dependency inputs with the baseline (router/dependencies.ts) in the clone at
 // REPO_DIR, and releases nothing when they differ (the dependency-change output).
 // Env: GITHUB_TOKEN, GITHUB_REPOSITORY, FACTORY_SIGNING_KEY, FACTORY_AUTH_MODE, GITHUB_OUTPUT, and optionally FACTORY_SHA,
 // FACTORY_PAUSED, FACTORY_CONTROL_ISSUE and REPO_DIR (required by verify and fix).
@@ -25,7 +28,9 @@ import { readControl } from './control-record.ts';
 import { checkDependencyPolicy, checkInstallPolicy, type DependencyVerdict } from './dependencies.ts';
 import { canonicalJson, type Environment, environmentDigest, normalizeEnvironment } from './environment.ts';
 import { branchHead, client, collaboratorRole, commentEditors, defaultBranch, type Gh, listComments, listReviewComments, listReviews, readRepoFile } from './github.ts';
-import type { FactoryState } from './markers.ts';
+import { type FactoryState, versionFor } from './markers.ts';
+import { type AttemptProtocol, currentRelease, type LegacyProtocol, protocolOf, protocolProblem } from './protocol.ts';
+import type { ReleaseManifest } from './release-manifest.ts';
 import { parseAuthMode, parseRepoConfig, type RepoConfig } from './repo-config.ts';
 import { stateFrom } from './snapshot.ts';
 import { allowedTools } from './tools.ts';
@@ -54,7 +59,8 @@ export function assertCurrent(state: FactoryState | null, workflow: RunWorkflow,
 // step and the router blocks the issue as an environment failure instead of waiting for it.
 export function refuse(err: unknown, outputFile: string | undefined): boolean {
   if (!outputFile) return false;
-  if (err instanceof ControlBlocked && err.reason === 'pin-mismatch') {
+  // A release that is not the attempt's, like a caller pinned to one, is a configuration error that no resume cures.
+  if (err instanceof ControlBlocked && (err.reason === 'pin-mismatch' || err.reason === 'protocol-mismatch')) {
     appendFileSync(outputFile, 'pin-mismatch=true\n');
     return true;
   }
@@ -64,7 +70,17 @@ export function refuse(err: unknown, outputFile: string | undefined): boolean {
   return true;
 }
 
-export type Prepared = { workflow: RunWorkflow; attempt: string; defaultBranch: string; baseSha: string; branchSha: string | null; state: FactoryState };
+// The protocol the attempt runs under, once this run is shown to be the release that started it and one that reads its contract.
+// `factorySha` is the commit the calling workflow is running from. A mismatch is not a refusal: it blocks, since waiting changes neither
+// side. A state that carries no protocol is a legacy attempt, which runs under contract 1 and under whichever release reads it.
+export function assertProtocol(state: FactoryState, factorySha: string, manifest: ReleaseManifest): AttemptProtocol | LegacyProtocol {
+  const protocol = protocolOf(state, versionFor(state));
+  const problem = protocolProblem(protocol, { factorySha, outputVersion: protocol.outputVersion }, manifest);
+  if (problem) throw new ControlBlocked('protocol-mismatch', `${problem}, so this run does not start (finish or stop the attempt under the release that started it, then upgrade)`);
+  return protocol;
+}
+
+export type Prepared = { workflow: RunWorkflow; factorySha?: string; attempt: string; defaultBranch: string; baseSha: string; branchSha: string | null; state: FactoryState };
 
 // The job outputs. Every value is one line: commands were checked for that when factory.json was parsed, and the
 // rest are SHAs, numbers and fixed words.
@@ -78,8 +94,13 @@ export function outputs(p: Prepared, config: RepoConfig): Record<string, string>
     for (const [k, v] of Object.entries(o)) if (/[\r\n]/.test(v)) throw new Error(`the ${k} output has a line break`);
     return o;
   };
+  const protocol = protocolOf(p.state, versionFor(p.state));
   const common = {
     attempt: p.attempt,
+    // What the attempt was started under, from its signed state: the publisher takes both from here, never from an artifact.
+    'output-version': String(protocol.outputVersion),
+    // The commit this prepare job ran from: the publisher must be the same one (router/mutations.ts checkProtocol).
+    'prepared-sha': p.factorySha ?? '',
     'default-branch': p.defaultBranch,
     'base-sha': p.baseSha,
     'branch-sha': p.branchSha ?? '',
@@ -155,6 +176,17 @@ export function fetchMissing(repoDir: string, shas: readonly string[], token?: s
   run(['-c', 'transfer.fsckObjects=true', 'fetch', '--no-tags', '--quiet', 'origin', ...missing], auth);
 }
 
+// The stage's inputs, written fresh into the directory that becomes the factory-in artifact. Whatever an earlier file there held is
+// removed first, links and directories included, and `output-contract` is written for every stage (a plan has no context.md): its
+// value is the trusted attempt's output version and nothing a repository or an earlier run left behind can change it.
+export function writeInputs(outDir: string, p: Prepared, files: { context: string | null; ciRunId: string | null }): void {
+  mkdirSync(outDir, { recursive: true });
+  for (const f of ['context.md', 'ci-run-id', 'output-contract']) rmSync(join(outDir, f), { recursive: true, force: true });
+  if (files.context !== null) writeFileSync(join(outDir, 'context.md'), files.context);
+  if (files.ciRunId !== null) writeFileSync(join(outDir, 'ci-run-id'), `${files.ciRunId}\n`);
+  writeFileSync(join(outDir, 'output-contract'), `${protocolOf(p.state, versionFor(p.state)).outputVersion}\n`);
+}
+
 async function context(gh: Gh, issue: number, key: string, p: Prepared, config: RepoConfig, comments: Awaited<ReturnType<typeof listComments>>): Promise<string | null> {
   if (p.workflow === 'plan' || p.workflow === 'verify') return null;
   const pr = p.state.pr;
@@ -207,25 +239,25 @@ async function main(): Promise<void> {
     await checkControl({ gh, key, readControl: (g, k) => readControl(g, k, process.env.FACTORY_CONTROL_ISSUE), captured: process.env.FACTORY_PAUSED });
     await checkPins(gh, ref, factorySha);
   }
+  // Whether a caller names the running commit or not, an attempt that was started under a release is run only by that release.
+  assertProtocol(state, factorySha, currentRelease());
   const text = await readRepoFile(gh, CONFIG_PATH, ref);
   if (text === null) throw new Error(`${CONFIG_PATH} is missing on ${ref}`);
   const config = parseRepoConfig(JSON.parse(text), parseAuthMode(process.env.FACTORY_AUTH_MODE));
   const baseSha = await branchHead(gh, ref);
   if (!baseSha) throw new Error(`the default branch ${ref} has no head`);
-  const p: Prepared = { workflow, attempt, defaultBranch: ref, baseSha, branchSha: await branchHead(gh, branchFor(issue)), state };
+  const p: Prepared = { workflow, factorySha, attempt, defaultBranch: ref, baseSha, branchSha: await branchHead(gh, branchFor(issue)), state };
 
   const repoDir = process.env.REPO_DIR;
   if (repoDir && (workflow === 'verify' || workflow === 'fix')) fetchMissing(repoDir, [baseSha, gatedHead(state, workflow) ?? baseSha], token, process.env.GITHUB_SERVER_URL);
   if (!releaseOrReject(p, config, outputFile, repoDir ? gitIn(repoDir) : null)) return;
-  mkdirSync(outDir, { recursive: true });
-  for (const f of ['context.md', 'ci-run-id']) rmSync(join(outDir, f), { force: true });
-  const md = await context(gh, issue, key, p, config, comments);
-  if (md !== null) writeFileSync(join(outDir, 'context.md'), md);
+  let ci: string | null = null;
   if (workflow === 'fix' && state.fixReason === 'ci') {
     const id = ciRunId(state, repo);
-    if (id === null) process.stderr.write(`Issue #${issue}: no verify run recorded for this fix round; ci-run-id not written\n`);
-    else writeFileSync(join(outDir, 'ci-run-id'), `${id}\n`);
+    ci = id === null ? null : String(id);
+    if (ci === null) process.stderr.write(`Issue #${issue}: no verify run recorded for this fix round; ci-run-id not written\n`);
   }
+  writeInputs(outDir, p, { context: await context(gh, issue, key, p, config, comments), ciRunId: ci });
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

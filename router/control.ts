@@ -11,6 +11,7 @@ import { notBefore } from './decide.ts';
 import { collaboratorRole, commentEditors, type Gh, GitHubError, listComments, readRepoFile } from './github.ts';
 import { dig } from './json.ts';
 import { type FactoryState, parseCommand } from './markers.ts';
+import type { ReleaseManifest } from './release-manifest.ts';
 import { stateFrom, stopFrom } from './snapshot.ts';
 import { errorText } from './util.ts';
 
@@ -54,8 +55,9 @@ export function isPausedNow(control: ControlState, captured: string | undefined)
 //   stop-withdrawn     the /stop that asked for this stop persistence is no longer pending
 //   pin-mismatch       an installed caller pins another commit than the one running (or the running commit is unknown)
 //   pin-unreadable     the installed callers could not be read, or carry no pin
+//   protocol-mismatch  the attempt runs under a release or an output contract other than this run's (router/protocol.ts)
 //   stop-only          a write that a stop's context is not allowed to make
-export const BLOCK_REASONS = ['paused', 'control-unreadable', 'state-unreadable', 'stale-attempt', 'state-changed', 'stop-requested', 'stop-withdrawn', 'pin-mismatch', 'pin-unreadable', 'stop-only'] as const;
+export const BLOCK_REASONS = ['paused', 'control-unreadable', 'state-unreadable', 'stale-attempt', 'state-changed', 'stop-requested', 'stop-withdrawn', 'pin-mismatch', 'pin-unreadable', 'protocol-mismatch', 'stop-only'] as const;
 export type BlockReason = (typeof BLOCK_REASONS)[number];
 
 export class ControlBlocked extends Error {
@@ -68,7 +70,7 @@ export class ControlBlocked extends Error {
   // Whether the guard could not tell, as against a decision that the work no longer has authority. A caller reports
   // the first as a failure; the second is the factory doing what it was told.
   get unverified(): boolean {
-    return this.reason === 'control-unreadable' || this.reason === 'state-unreadable' || this.reason === 'pin-mismatch' || this.reason === 'pin-unreadable';
+    return this.reason === 'control-unreadable' || this.reason === 'state-unreadable' || this.reason === 'pin-mismatch' || this.reason === 'pin-unreadable' || this.reason === 'protocol-mismatch';
   }
   // Whether the block holds for everything the factory would write, not just for one issue.
   get global(): boolean {
@@ -85,6 +87,8 @@ export type ControlDeps = {
   roles: Roles;
   readControl: (gh: Gh, key: string) => Promise<ControlState>;
   captured: string | undefined;
+  // The manifest of the release that is running; absent, the one shipped beside this code (protocol.ts currentRelease).
+  release?: ReleaseManifest;
 };
 
 // Blocks while the factory is paused: by the signed record, by a retired key or a broken control issue, or by the

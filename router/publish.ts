@@ -12,21 +12,23 @@
 // Env: GITHUB_TOKEN, GITHUB_REPOSITORY, FACTORY_SIGNING_KEY, FACTORY_PAUSED and FACTORY_CONTROL_ISSUE (what the caller
 // captured), FACTORY_SHA (the commit of the reusable workflow that is running), OUT_DIR (the agent's .factory/out),
 // REPO_DIR (a full clone of the target repo), and the prepare job's outputs: STAGE, ISSUE, ATTEMPT, BASE_SHA,
-// BRANCH_SHA, GATED_SHA, PR, FIX_REASON, DEFAULT_BRANCH. OUTPUT_VERSION (1 or 2; absent means 1) names the output contract the attempt
-// was started under: it is an input the workflow gives, never something read from the agent's files. GITHUB_RUN_ID and
+// BRANCH_SHA, GATED_SHA, PR, FIX_REASON, DEFAULT_BRANCH, PREPARED_SHA (the commit that ran prepare). OUTPUT_VERSION (1 or 2; absent
+// means 1) names the output contract the attempt was started under: it comes from prepare's outputs, which come from the signed state,
+// and is never something read from the agent's files. GITHUB_RUN_ID and
 // GITHUB_RUN_ATTEMPT are the job's own.
 
 import { appendFileSync, lstatSync, readFileSync, type Stats } from 'node:fs';
 import { join } from 'node:path';
+import { stale } from './attempt.ts';
 import { ATTEMPT, branchFor, ROUTER_LOGIN, STAGE_WORKFLOWS, type StageWorkflow } from './config.ts';
 import { type BundleOptions, ContractError, checkBundle, checkPlan, checkReview, checkText, type Git, gitIn, inert, MAX_BUNDLE_BYTES, MAX_TEXT, splitPr } from './contract.ts';
-import { ControlBlocked, type ControlDeps } from './control.ts';
+import { ControlBlocked, type ControlDeps, readFresh } from './control.ts';
 import { loadControlRoles } from './control-main.ts';
 import { readControl } from './control-record.ts';
 import { type Environment, parseEnvironment } from './environment.ts';
 import { addLabel, client, createComment, createPull, findOpenPull, listComments, listReviews, postReview, updatePull } from './github.ts';
 import { attemptOf, FIX_REASONS, type FixReason, parseReview, stampReview, withAttempt } from './markers.ts';
-import { guardedGh, guardPublication, type MutationGuard } from './mutations.ts';
+import { checkProtocol, guardedGh, guardPublication, type MutationGuard } from './mutations.ts';
 import { type SigKind, sign, verify } from './sign.ts';
 import { readCompletionResult, readPlanResult, readReviewResult, readStageJson, renderPlan, renderReview, type Stamp } from './stage-output.ts';
 import { errorText, oneOf } from './util.ts';
@@ -45,6 +47,9 @@ export type PublishInput = {
   // The commit of the reusable workflow that is running, from the job's own context (never from the agent's output): every
   // installed caller must pin it, or the guard refuses until they are reconciled.
   factorySha: string;
+  // The commit that ran this attempt's prepare job, from its job outputs (never from the agent's output). It must be the commit that is
+  // publishing: the contract an attempt runs under was fixed by one release, and a publisher of another may not write it.
+  preparedSha: string;
   // The output contract the attempt was started under, from the workflow (never from a file the agent wrote): 1 is the Markdown
   // contract, 2 the JSON sidecars of router/stage-output.ts. A version 2 attempt that did not write its sidecars is an output that
   // broke its contract; it is never read as Markdown, and a version 1 attempt is never read as JSON.
@@ -312,6 +317,7 @@ export function inputFromEnv(env: NodeJS.ProcessEnv): PublishInput {
     fixReason: oneOf(FIX_REASONS, fixReason) ? fixReason : null,
     defaultBranch: env.DEFAULT_BRANCH,
     factorySha: sha('FACTORY_SHA', true) ?? '',
+    preparedSha: sha('PREPARED_SHA', true) ?? '',
     outputVersion,
     runId,
     runAttempt: Number(runAttempt),
@@ -325,13 +331,18 @@ async function main(): Promise<void> {
   const files = fsFiles(out);
   const git = gitIn(need('REPO_DIR'));
   const needsEnvironment = input.stage === 'build' || input.stage === 'fix';
-  const writes = collect(input, key, files, git, needsEnvironment ? parseEnvironment(need('ENVIRONMENT')) : undefined);
   const gh = client(need('GITHUB_TOKEN'), need('GITHUB_REPOSITORY'));
   // Who may /stop comes from factory.json on the default branch; with no roles a stop cannot be recognised, so nothing is
   // published.
   const roles = await loadControlRoles(gh, input.defaultBranch, process.env.FACTORY_AUTH_MODE ?? '');
   if ('error' in roles) throw new Error(`the roles that authorise a /stop could not be loaded, so nothing is published: ${roles.error}`);
   const control: ControlDeps = { gh, key, roles: roles.roles, readControl: (g, k) => readControl(g, k, process.env.FACTORY_CONTROL_ISSUE), captured: process.env.FACTORY_PAUSED };
+  // Before the output is read: a run that is not the attempt's protocol is a mismatch of releases, not an output that broke its
+  // contract, which would be retried and spend attempts. The guard checks it again before every write.
+  // A run that is no longer the current attempt is left to the guard, which stops it quietly.
+  const fresh = await readFresh(control, input.issue, input.pr);
+  if (stale(fresh.state, input.stage, input.attempt) === null) checkProtocol(fresh.state, input, control);
+  const writes = collect(input, key, files, git, needsEnvironment ? parseEnvironment(need('ENVIRONMENT')) : undefined);
   const d: Deps = { git, control, log: (line) => console.log(line) };
   const result = await publish(input, writes, d);
   console.log(`${input.stage} #${input.issue} ${input.attempt}: ${result}`);

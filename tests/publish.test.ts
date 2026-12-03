@@ -44,6 +44,7 @@ const input = (stage: PublishInput['stage'], extra: Partial<PublishInput> = {}):
   fixReason: null,
   defaultBranch: 'main',
   factorySha: FACTORY,
+  preparedSha: FACTORY,
   outputVersion: 1,
   runId: RUN,
   runAttempt: 1,
@@ -119,6 +120,8 @@ function fakeGh(state: FactoryState | null, opts: { openPull?: number; onRead?: 
   };
 }
 
+// An attempt started under contract 2 by the release that publishes it, as the router records it in state 3.
+const v2state = (stage: FactoryState['stage']): FactoryState => state(stage, { protocol: { factorySha: FACTORY, outputVersion: 2, stateVersion: 3 } });
 const state = (stage: FactoryState['stage'], extra: Partial<FactoryState> = {}): FactoryState => ({ stage, since: '2026-11-10T09:00:00.000Z', round: 0, attempts: 0, runs: [], attempt: A, ...extra });
 type Fake = ReturnType<typeof fakeGh>;
 // The guard's controls: `control` may look at how many writes have gone out, to pause between two of them.
@@ -444,9 +447,9 @@ test('output files are read from disk only if they are small regular files', () 
 });
 
 test('the job inputs must be well-formed', () => {
-  const env = { STAGE: 'fix', ISSUE: '7', ATTEMPT: A, BASE_SHA: SHA('b'), BRANCH_SHA: '', GATED_SHA: SHA('a'), PR: '51', FIX_REASON: 'rebase', DEFAULT_BRANCH: 'main', FACTORY_SHA: FACTORY, GITHUB_RUN_ID: RUN, GITHUB_RUN_ATTEMPT: '1' };
-  assert.deepEqual(inputFromEnv(env), { stage: 'fix', issue: 7, attempt: A, baseSha: SHA('b'), branchSha: null, gatedSha: SHA('a'), pr: 51, fixReason: 'rebase', defaultBranch: 'main', factorySha: FACTORY, outputVersion: 1, runId: RUN, runAttempt: 1 });
-  // The output contract is an input the workflow gives, and it stays 1 until the workflow says otherwise. Nothing else can set it.
+  const env = { STAGE: 'fix', ISSUE: '7', ATTEMPT: A, BASE_SHA: SHA('b'), BRANCH_SHA: '', GATED_SHA: SHA('a'), PR: '51', FIX_REASON: 'rebase', DEFAULT_BRANCH: 'main', FACTORY_SHA: FACTORY, PREPARED_SHA: FACTORY, GITHUB_RUN_ID: RUN, GITHUB_RUN_ATTEMPT: '1' };
+  assert.deepEqual(inputFromEnv(env), { stage: 'fix', issue: 7, attempt: A, baseSha: SHA('b'), branchSha: null, gatedSha: SHA('a'), pr: 51, fixReason: 'rebase', defaultBranch: 'main', factorySha: FACTORY, preparedSha: FACTORY, outputVersion: 1, runId: RUN, runAttempt: 1 });
+  // The output contract is an input the workflow gives from prepare's outputs, and it is 1 when none is given. Nothing else can set it.
   assert.equal(inputFromEnv({ ...env, OUTPUT_VERSION: '' }).outputVersion, 1);
   assert.equal(inputFromEnv({ ...env, OUTPUT_VERSION: '1' }).outputVersion, 1);
   assert.equal(inputFromEnv({ ...env, OUTPUT_VERSION: '2' }).outputVersion, 2);
@@ -455,6 +458,7 @@ test('the job inputs must be well-formed', () => {
   for (const bad of ['', '0', 'x', '1.5']) assert.throws(() => inputFromEnv({ ...env, GITHUB_RUN_ATTEMPT: bad }), /GITHUB_RUN_ATTEMPT/, bad);
   assert.throws(() => inputFromEnv({ ...env, FACTORY_SHA: '' }), /FACTORY_SHA/);
   assert.throws(() => inputFromEnv({ ...env, FACTORY_SHA: 'main' }), /FACTORY_SHA/);
+  for (const bad of ['', 'main', SHA('a').slice(1)]) assert.throws(() => inputFromEnv({ ...env, PREPARED_SHA: bad }), /PREPARED_SHA/, `the commit that ran prepare: ${JSON.stringify(bad)}`);
   assert.throws(() => inputFromEnv({ ...env, STAGE: 'verify' }), /STAGE/);
   assert.throws(() => inputFromEnv({ ...env, ATTEMPT: 'x y' }), /ATTEMPT/);
   assert.throws(() => inputFromEnv({ ...env, BASE_SHA: 'main' }), /BASE_SHA/);
@@ -520,7 +524,7 @@ test('a v2 plan publishes a signed brief whose touches are plan.json\'s, whateve
     assert.match(c.body, /<!-- factory:attempt mhs1abc -->\n<!-- factory:sig /, 'the attempt line stays just above the signature');
     assert.match(c.body, new RegExp(`<!-- factory:result .*"release":"${FACTORY}","run":"${RUN}","runAttempt":1,"sha":"${SHA('b')}","attempt":"mhs1abc"`), 'the trusted identity is stamped');
   }
-  const g = fakeGh(state('planning'));
+  const g = fakeGh(v2state('planning'));
   const w = collect(v2('plan'), KEY, files({ 'plan.json': json(PLAN_JSON), 'plan.md': 'Rationale.' }), fakeGit('').git);
   assert.equal(await publish(v2('plan'), w, deps(g, fakeGit('').git)), 'done');
   assert.equal(await publish(v2('plan'), w, deps(g, fakeGit('').git)), 'done');
@@ -588,7 +592,7 @@ test('a v2 review renders its own marker: counts from the findings, the commit a
   assert.throws(() => collect(i, KEY, files({ 'review.json': json(REVIEW_JSON), 'review.md': '<!-- factory:review {"blocking":0,"nits":0} -->\nFine.' }), fakeGit('').git), /marker/);
   const w = collect(i, KEY, files({ 'review.json': json({ version: 2, findings: [] }), 'review.md': 'Nothing to report.' }), fakeGit('').git);
   assert.equal(parseReview(bodyOf(w[0]))?.blocking, 0);
-  const g = fakeGh(state('in-review'));
+  const g = fakeGh(v2state('in-review'));
   await publish(i, w, deps(g, fakeGit('').git));
   await publish(i, w, deps(g, fakeGit('').git));
   assert.deepEqual(g.writes, ['POST /repos/o/r/pulls/51/reviews'], 'the same attempt is posted once');

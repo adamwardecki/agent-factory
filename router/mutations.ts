@@ -38,7 +38,8 @@ import {
   updateComment,
 } from './github.ts';
 import { dig, num } from './json.ts';
-import { type FactoryState, parseState, renderState } from './markers.ts';
+import { type FactoryState, parseState, renderState, versionFor } from './markers.ts';
+import { currentRelease, protocolOf, protocolProblem, sameRelease } from './protocol.ts';
 import type { PublishInput } from './publish.ts';
 import { sign } from './sign.ts';
 import type { Loaded } from './snapshot.ts';
@@ -101,6 +102,17 @@ export async function guardPublication(i: PublishInput, d: ControlDeps): Promise
   checkAttempt(fresh, i.stage, i.attempt);
   if (stopPending(fresh)) throw new ControlBlocked('stop-requested', `an authorized /stop from ${fresh.stop?.actor} came after this stage began and has not been reconciled yet; nothing is published`);
   await checkPins(d.gh, i.defaultBranch, i.factorySha);
+  checkProtocol(fresh.state, i, d);
+}
+
+// The attempt's protocol, as its signed state says now, against what this run is: prepare and publish ran from one commit, that commit is
+// the release that started the attempt, and the contract the publisher was given is the attempt's. Nothing here reads an agent's file.
+export function checkProtocol(state: FactoryState | null, i: PublishInput, d: ControlDeps): void {
+  if (!state) throw new ControlBlocked('state-unreadable', 'the issue has no signed state to read the attempt\'s protocol from');
+  const problem = !sameRelease(i.preparedSha, i.factorySha)
+    ? `the attempt was prepared by commit ${JSON.stringify(i.preparedSha.slice(0, 40))} and is being published by ${JSON.stringify(i.factorySha.slice(0, 40))}`
+    : protocolProblem(protocolOf(state, versionFor(state)), { factorySha: i.factorySha, outputVersion: i.outputVersion }, d.release ?? currentRelease());
+  if (problem) throw new ControlBlocked('protocol-mismatch', `${problem}; nothing is published`);
 }
 
 // The router's side. `ref` is the default branch, whose installed callers are compared with `factorySha`.
