@@ -551,6 +551,16 @@ test('CI runs the installer terminal tests in a job that fails when the harness 
   assert.doesNotMatch(read('tests/fixtures/pty-bin/curl'), /GH_TOKEN|GITHUB_TOKEN|authorization|\bexec\b|command curl|\/usr\/bin\/curl|\bwget\b/i);
 });
 
+test('CI runs the bootstrap and terminal tests on macOS, where Bash is 3.2, and fails when they cannot run', () => {
+  const job = section(read('.github/workflows/ci.yml'), 'installer-macos');
+  assert.match(job, /runs-on: macos-latest/);
+  assert.match(job, /FACTORY_PTY_REQUIRED: '1'/);
+  assert.match(job, /\/bin\/bash --version/);
+  assert.match(job, /run: node --no-warnings --test tests\/install\.test\.ts tests\/installer-pty\.test\.ts\s*$/);
+  assert.match(job, /timeout-minutes: \d+/);
+  assert.doesNotMatch(job, /continue-on-error|if: always\(\)/);
+});
+
 test('every step the router classifies a failed run by exists, under that name, in the job it reads', () => {
   // router/failure.ts reads the jobs API: a composite action is one step there, and a step it does not know is an
   // unclassified failure. These names are the contract between the two sides; renaming one without the other turns a

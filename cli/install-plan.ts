@@ -188,7 +188,7 @@ export function planInstall(s: RepositoryInspection, o: InitOptions, release: Re
     const pin = pins.get(name) ?? null;
     if (pin !== null) {
       if (pin.factoryRepo !== release.repo) warnings.push({ code: 'other-factory', message: `${path} pins ${pin.factoryRepo}, not ${release.repo}` });
-      if (pin.sha !== release.sha) step('upgrade', `the callers pin ${pin.sha}; to move them to this clone's ${release.sha}, run \`upgrade ${release.sha}\``);
+      if (pin.sha !== release.sha) step('upgrade', `the callers pin ${pin.sha}; to move them to the release being installed (${release.sha}), run \`upgrade ${release.sha}\``);
       continue;
     }
     if ([...pinned].some((p) => p !== release.sha)) {

@@ -60,3 +60,19 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+  # macOS ships Bash 3.2, which cannot parse everything Bash 5 can; install.sh is piped into whatever `bash` the user has.
+  # FACTORY_PTY_REQUIRED makes a harness that cannot run a failure here, not a skip.
+  installer-macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      FACTORY_PTY_REQUIRED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      - run: /bin/bash --version | head -n 1
+      - run: python3 -I -c 'import os, pty, select, termios; print("pty ok")'
+      - run: node --no-warnings --test tests/install.test.ts tests/installer-pty.test.ts

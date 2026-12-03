@@ -17,8 +17,10 @@ done
 dir="${PTY_RELEASE_DIR:?}"
 case "$url" in
   https://github.com/*/releases/latest)
-    [ -n "${PTY_LATEST_TAG:-}" ] || exit 22
     repo="${url#https://github.com/}"; repo="${repo%/releases/latest}"
+    # A repository with no release: GitHub answers 200 at /releases, which is no tag and no error.
+    if [ -n "${PTY_LATEST_NONE:-}" ]; then [ -n "$write" ] && printf '%s' "https://github.com/$repo/releases"; exit 0; fi
+    [ -n "${PTY_LATEST_TAG:-}" ] || exit 22
     [ -n "$write" ] && printf '%s' "https://github.com/$repo/releases/tag/$PTY_LATEST_TAG"
     exit 0 ;;
   https://github.com/*/releases/download/*/*)

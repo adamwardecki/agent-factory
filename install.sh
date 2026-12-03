@@ -107,6 +107,11 @@ HELP
       echo "Could not find a published release of $factory_source. Check the repository, or pass --ref <release tag>." >&2
       return 1
     fi
+    # With no release at all GitHub answers 200 at /releases, not an error: only a /releases/tag/<tag> address is a release.
+    case "$factory_url" in
+      */releases/tag/*) ;;
+      *) echo "Could not find a published release of $factory_source. Check the repository, or pass --ref <release tag>." >&2; return 1 ;;
+    esac
     factory_tag="${factory_url##*/releases/tag/}"
     case "$factory_tag" in ''|*/*|*[!a-zA-Z0-9._-]*) echo "Could not read the latest release tag of $factory_source from $factory_url." >&2; return 1 ;; esac
   else
@@ -229,7 +234,8 @@ function main(archivePath, sumsPath, dest) {
   const root = fs.realpathSync(dest);
   for (const e of entries) {
     const target = path.join(root, ...e.path.split('/'));
-    if (path.relative(root, target).startsWith('..')) refuse(`${e.path} leaves the install directory`);
+    const rel = path.relative(root, target);
+    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) refuse(`${e.path} leaves the install directory`);
     if (e.type === '5') {
       fs.mkdirSync(target, { recursive: true, mode: 0o755 });
       continue;
@@ -262,6 +268,12 @@ function main(archivePath, sumsPath, dest) {
     refuse('release.json is not valid JSON');
   }
   if (manifest?.manifestVersion !== 1 || typeof manifest.minimumNode !== 'string' || !/^\d+\.\d+\.\d+$/.test(manifest.minimumNode)) refuse('release.json is not a manifest this installer can use (manifestVersion 1 and a minimumNode)');
+  // The Node this runs on against the one the release says it needs: a release that would refuse to start here must not
+  // replace one that works. (factory.mjs checks again, with the same rule, before any CLI source runs.)
+  const have = process.versions.node.split('.').map(Number);
+  const want = manifest.minimumNode.split('.').map(Number);
+  const older = [0, 1, 2].some((i) => have.slice(0, i).every((n, j) => n === want[j]) && have[i] !== want[i] && have[i] < want[i]);
+  if (older) refuse(`this release needs Node ${manifest.minimumNode} or newer, and this is Node ${process.versions.node}`);
   process.stdout.write(`${meta.sourceSha} ${actual}\n`);
 }
 

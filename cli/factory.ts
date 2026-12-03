@@ -140,32 +140,50 @@ async function initCommand(h: Host, values: InitFlags & { ref?: string; factory?
   }
 }
 
-export async function main(argv: string[], hostFor: (repo: string, factory: string) => Host = realHost, out: (line: string) => void = console.log, control: ControlEnv = realControlEnv()): Promise<number> {
-  const { values, positionals } = parseArgs({
-    args: argv,
+const parse = (args: string[]) =>
+  parseArgs({
+    args,
     allowPositionals: true,
     options: {
-      repo: { type: 'string' },
-      factory: { type: 'string' },
-      ref: { type: 'string' },
-      queue: { type: 'string' },
-      test: { type: 'string' },
-      install: { type: 'string' },
-      lint: { type: 'string' },
-      typecheck: { type: 'string' },
-      node: { type: 'string' },
-      python: { type: 'string' },
-      sweep: { type: 'string', default: '*/30 * * * *' },
-      now: { type: 'boolean', default: false },
-      'cancel-active': { type: 'boolean', default: false },
-      issue: { type: 'string' },
-      json: { type: 'boolean', default: false },
-      plan: { type: 'boolean', default: false },
-      yes: { type: 'boolean', default: false },
-      help: { type: 'boolean', default: false },
+    repo: { type: 'string' },
+    factory: { type: 'string' },
+    ref: { type: 'string' },
+    queue: { type: 'string' },
+    test: { type: 'string' },
+    install: { type: 'string' },
+    lint: { type: 'string' },
+    typecheck: { type: 'string' },
+    node: { type: 'string' },
+    python: { type: 'string' },
+    sweep: { type: 'string', default: '*/30 * * * *' },
+    now: { type: 'boolean', default: false },
+    'cancel-active': { type: 'boolean', default: false },
+    issue: { type: 'string' },
+    json: { type: 'boolean', default: false },
+    plan: { type: 'boolean', default: false },
+    yes: { type: 'boolean', default: false },
+    help: { type: 'boolean', default: false },
     },
   });
+
+export async function main(argv: string[], hostFor: (repo: string, factory: string) => Host = realHost, out: (line: string) => void = console.log, control: ControlEnv = realControlEnv()): Promise<number> {
+  // `--plan --json` promises one JSON document whatever happens, so a flag that does not parse is one too.
+  const jsonPlan = argv.includes('--plan') && argv.includes('--json');
+  const jsonError = (error: string) => out(JSON.stringify({ version: 1, status: 'error', error }));
+  let parsed: ReturnType<typeof parse>;
+  try {
+    parsed = parse(argv);
+  } catch (err) {
+    if (!jsonPlan) throw err;
+    jsonError(err instanceof Error ? err.message : String(err));
+    return 2;
+  }
+  const { values, positionals } = parsed;
   const [command, arg] = positionals;
+  if (jsonPlan && !values.help && !values.repo) {
+    jsonError('--repo <owner/name> is required');
+    return 2;
+  }
   if (values.help || !command || !values.repo) {
     out(USAGE);
     return values.help ? 0 : 2;

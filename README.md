@@ -27,6 +27,10 @@ From **inside your existing project**, run:
 curl -fsSL https://raw.githubusercontent.com/adamwardecki/agent-factory/main/install.sh | bash
 ```
 
+The installer needs a published release (the latest GitHub release of this repository with `agent-factory.tar.gz` and
+`agent-factory.tar.gz.sha256` attached); without one it stops with "Could not find a published release". Maintainers can
+check with `npm run check-published -- OWNER/NAME` before merging anything that depends on it.
+
 The interactive wizard detects your GitHub repository, username and npm scripts, then lets you edit the defaults.
 It creates missing labels and settings, opens an installation PR, and guides you through adding the Claude token.
 It downloads a published release archive, checks its checksum and extracts it into `$FACTORY_HOME` (default

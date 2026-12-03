@@ -228,39 +228,40 @@ const hostile: Hostile[] = [
   { why: 'a checksum that does not match', checksum: () => `${'0'.repeat(64)}  agent-factory.tar.gz\n`, refusal: /checksum mismatch/ },
   { why: 'a checksum file that is not a checksum', checksum: () => 'looks fine to me\n', refusal: /checksum file is not/ },
   { why: 'a checksum for another file name', checksum: (a) => `${sha256(a)}  other.tar.gz\n`, refusal: /checksum file is not/ },
-  { why: 'a parent-directory member', archive: () => gz(tar([...valid, { name: '../evil' }])), refusal: /unsafe path/ },
-  { why: 'a deep traversal member', archive: () => gz(tar([...valid, { name: 'cli/../../evil' }])), refusal: /unsafe path/ },
-  { why: 'a traversal in the prefix field', archive: () => gz(tar([...valid, { name: 'evil', prefix: '../..' }])), refusal: /unsafe path/ },
-  { why: 'an absolute path', archive: () => gz(tar([...valid, { name: '/tmp/evil' }])), refusal: /unsafe path/ },
-  { why: 'a backslash path', archive: () => gz(tar([...valid, { name: 'cli\\evil.ts' }])), refusal: /unsafe path/ },
-  { why: 'a drive-letter path', archive: () => gz(tar([...valid, { name: 'C:/evil' }])), refusal: /unsafe path/ },
-  { why: 'an empty path component', archive: () => gz(tar([...valid, { name: 'cli//evil' }])), refusal: /unsafe path/ },
-  { why: 'a symlink member', archive: () => gz(tar([...valid, { name: 'link', type: '2', linkname: '/etc' }])), refusal: /only regular files and directories/ },
-  { why: 'a symlink pointing out, then a file through it', archive: () => gz(tar([...valid, { name: 'cli/out', type: '2', linkname: '../..' }, { name: 'cli/out/evil', data: 'x' }])), refusal: /only regular files and directories/ },
-  { why: 'a hardlink member', archive: () => gz(tar([...valid, { name: 'hard', type: '1', linkname: 'release.json' }])), refusal: /only regular files and directories/ },
-  { why: 'a device member', archive: () => gz(tar([...valid, { name: 'dev', type: '3' }])), refusal: /only regular files and directories/ },
-  { why: 'a pax extended header', archive: () => gz(tar([...valid, { name: 'pax', type: 'x', data: '30 path=../../evil\n' }])), refusal: /only regular files and directories/ },
-  { why: 'a GNU long-name header', archive: () => gz(tar([...valid, { name: '././@LongLink', type: 'L', data: '../../evil\0' }])), refusal: /only regular files and directories/ },
-  { why: 'the same path twice', archive: () => gz(tar([...valid, { name: 'release.json', data: '{}' }])), refusal: /twice/ },
-  { why: 'two paths that differ only in case', archive: () => gz(tar([...valid, { name: 'CLI/Factory.ts', data: 'x' }])), refusal: /twice|inside a file/ },
-  { why: 'a file inside a file', archive: () => gz(tar([...valid, { name: 'release.json/inside', data: 'x' }])), refusal: /inside a file/ },
-  { why: 'a header with a wrong checksum', archive: () => { const t = tar(valid); t[0] = (t[0] ?? 0) ^ 1; return gz(t); }, refusal: /checksum is wrong|unsafe path|not valid UTF-8/ },
+  { why: 'a parent-directory member', archive: () => gz(tar([...valid, { name: '../evil' }])), refusal: /unsafe path "\.\.\/evil"/ },
+  { why: 'a deep traversal member', archive: () => gz(tar([...valid, { name: 'cli/../../evil' }])), refusal: /unsafe path "cli\/\.\.\/\.\.\/evil"/ },
+  { why: 'a traversal in the prefix field', archive: () => gz(tar([...valid, { name: 'evil', prefix: '../..' }])), refusal: /unsafe path "\.\.\/\.\.\/evil"/ },
+  { why: 'an absolute path', archive: () => gz(tar([...valid, { name: '/tmp/evil' }])), refusal: /unsafe path "\/tmp\/evil"/ },
+  { why: 'a backslash path', archive: () => gz(tar([...valid, { name: 'cli\\evil.ts' }])), refusal: /unsafe path "cli\\\\evil\.ts"/ },
+  { why: 'a drive-letter path', archive: () => gz(tar([...valid, { name: 'C:/evil' }])), refusal: /unsafe path "C:\/evil"/ },
+  { why: 'an empty path component', archive: () => gz(tar([...valid, { name: 'cli//evil' }])), refusal: /unsafe path "cli\/\/evil"/ },
+  { why: 'a symlink member', archive: () => gz(tar([...valid, { name: 'link', type: '2', linkname: '/etc' }])), refusal: /an entry of type "2"/ },
+  { why: 'a symlink pointing out, then a file through it', archive: () => gz(tar([...valid, { name: 'cli/out', type: '2', linkname: '../..' }, { name: 'cli/out/evil', data: 'x' }])), refusal: /an entry of type "2"/ },
+  { why: 'a hardlink member', archive: () => gz(tar([...valid, { name: 'hard', type: '1', linkname: 'release.json' }])), refusal: /an entry of type "1"/ },
+  { why: 'a device member', archive: () => gz(tar([...valid, { name: 'dev', type: '3' }])), refusal: /an entry of type "3"/ },
+  { why: 'a pax extended header', archive: () => gz(tar([...valid, { name: 'pax', type: 'x', data: '30 path=../../evil\n' }])), refusal: /an entry of type "x"/ },
+  { why: 'a GNU long-name header', archive: () => gz(tar([...valid, { name: '././@LongLink', type: 'L', data: '../../evil\0' }])), refusal: /an entry of type "L"/ },
+  { why: 'the same path twice', archive: () => gz(tar([...valid, { name: 'release.json', data: '{}' }])), refusal: /release\.json appears twice/ },
+  { why: 'two paths that differ only in case', archive: () => gz(tar([...valid, { name: 'CLI/Factory.ts', data: 'x' }])), refusal: /CLI\/Factory\.ts appears twice/ },
+  { why: 'a file inside a file', archive: () => gz(tar([...valid, { name: 'release.json/inside', data: 'x' }])), refusal: /release\.json\/inside sits inside a file/ },
+  { why: 'a header with a wrong checksum', archive: () => { const t = tar(valid); t[0] = (t[0] ?? 0) ^ 1; return gz(t); }, refusal: /a header whose checksum is wrong/ },
   { why: 'a link target on a regular file', archive: () => gz(tar([...valid, { name: 'x', linkname: 'y' }])), refusal: /names a link target/ },
   { why: 'a truncated gzip stream', archive: () => gz(tar(valid)).subarray(0, 300), refusal: /not a complete gzip/ },
   { why: 'something that is not gzip', archive: () => Buffer.from('<html>rate limited</html>'), refusal: /not a complete gzip/ },
-  { why: 'a tar with no end marker', archive: () => gz(tar(valid, { end: false })), refusal: /truncated/ },
-  { why: 'a tar cut off inside a file', archive: () => gz(tar(valid).subarray(0, 4000)), refusal: /truncated|cut off|checksum is wrong|unreadable/ },
-  { why: 'data after the end marker', archive: () => gz(Buffer.concat([tar(valid), Buffer.from('trailing data')])), refusal: /end marker|truncated/ },
-  { why: 'an archive that unpacks to far more than it should', archive: () => gz(Buffer.alloc(129 * 1024 * 1024)), refusal: /more than/ },
+  { why: 'a tar with no end marker', archive: () => gz(tar(valid, { end: false })), refusal: /ends before its end marker/ },
+  { why: 'a tar cut off inside a file', archive: () => gz(tar([{ name: 'big.ts', data: 'x'.repeat(2000) }]).subarray(0, 1024)), refusal: /big\.ts is cut off/ },
+  { why: 'data after the end marker', archive: () => gz(Buffer.concat([tar(valid), Buffer.from('trailing data')])), refusal: /the end marker is incomplete, or something follows it/ },
+  { why: 'an archive that unpacks to far more than it should', archive: () => gz(Buffer.alloc(129 * 1024 * 1024)), refusal: /unpacks to more than 134217728 bytes/ },
   { why: 'a file larger than any file may be', archive: () => gz(tar([...valid, { name: 'big', size: 17 * 1024 * 1024 }])), refusal: /impossible size/ },
-  { why: 'a release without its launcher', archive: () => gz(tar(without('factory.mjs'))), refusal: /no factory\.mjs/ },
-  { why: 'a release without its source metadata', archive: () => gz(tar(without('release-source.json'))), refusal: /no release-source\.json/ },
+  { why: 'a release without its launcher', archive: () => gz(tar(without('factory.mjs'))), refusal: /the release has no factory\.mjs/ },
+  { why: 'a release without its source metadata', archive: () => gz(tar(without('release-source.json'))), refusal: /the release has no release-source\.json/ },
   { why: 'metadata with no full commit', archive: () => gz(tar(replace('release-source.json', JSON.stringify({ ...meta(), sourceSha: 'main' })))), refusal: /full source commit SHA/ },
   { why: 'metadata of a newer format', archive: () => gz(tar(replace('release-source.json', JSON.stringify({ ...meta(), metadataVersion: 2 })))), refusal: /newer format/ },
   { why: 'metadata with a field this release does not know', archive: () => gz(tar(replace('release-source.json', JSON.stringify({ ...meta(), extra: true })))), refusal: /exactly the fields/ },
   { why: 'metadata naming a repository that is not owner/name', archive: () => gz(tar(replace('release-source.json', JSON.stringify({ ...meta(), repository: 'not a repo' })))), refusal: /not owner\/name/ },
   { why: 'a manifest with a minimumNode the launcher cannot read, which its own metadata digest covers', archive: () => badManifest({ minimumNode: 'latest' }), refusal: /not a manifest this installer can use/ },
   { why: 'a manifest of an unknown version, which its own metadata digest covers', archive: () => badManifest({ manifestVersion: 2 }), refusal: /not a manifest this installer can use/ },
+  { why: 'a manifest that needs a newer Node than this one, which its own metadata digest covers', archive: () => badManifest({ minimumNode: '99.0.0' }), refusal: /this release needs Node 99\.0\.0 or newer, and this is Node \d+/ },
   { why: 'a manifest that is not the one the metadata was built for', archive: () => gz(tar(replace('release.json', '{"manifestVersion":1}'))), refusal: /not the manifest/ },
   { why: 'a release built from another commit than its tag points at', commit: 'e'.repeat(40), refusal: /is eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee in/ },
 ];
@@ -294,6 +295,35 @@ for (const h of hostile) {
     }
   });
 }
+
+// `..foo` is a name, not the parent directory; an extractor that tests the prefix `..` refuses a good release.
+test('a path component that merely starts with two dots is a file name, not a traversal', () => {
+  const b = box();
+  try {
+    b.publish('v1.0.0', { archive: gz(tar([...valid, { name: '..foo', data: 'top' }, { name: 'cli/..bar', data: 'nested' }])) });
+    const r = b.run([...DOCTOR, '--ref', 'v1.0.0']);
+    assert.equal(r.status, 0, r.stderr);
+    const dir = b.current() ?? '';
+    assert.equal(readFileSync(join(dir, '..foo'), 'utf8'), 'top');
+    assert.equal(readFileSync(join(dir, 'cli', '..bar'), 'utf8'), 'nested');
+  } finally {
+    b.done();
+  }
+});
+
+test('a repository with no release at all (GitHub answers 200 at /releases) is reported as such, and nothing is downloaded', () => {
+  const b = box();
+  try {
+    const r = b.run(DOCTOR, { PTY_LATEST_NONE: '1' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /Could not find a published release of adamwardecki\/agent-factory/);
+    assert.doesNotMatch(r.stderr, /Could not read the latest release tag/);
+    assert.doesNotMatch(readFileSync(b.curlLog, 'utf8'), /releases\/download/);
+    assert.equal(b.current(), null);
+  } finally {
+    b.done();
+  }
+});
 
 test('a download that fails, or a release that was never published, installs nothing', () => {
   const b = box();

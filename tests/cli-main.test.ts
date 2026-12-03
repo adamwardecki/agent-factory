@@ -206,3 +206,20 @@ test('init --plan --json prints one JSON document even when the host cannot be m
   assert.deepEqual(JSON.parse(out[0] ?? ''), { version: 1, status: 'error', error: 'gh is not logged in: run `gh auth login`' });
   await assert.rejects(main(['init', '--yes', ...FLAGS], () => { throw new Error('not logged in'); }, () => {}), /not logged in/, 'without --json the error is thrown as before');
 });
+
+test('init --plan --json prints one JSON error document, and exits nonzero, for a missing --repo or an unknown flag', async () => {
+  for (const argv of [['init', '--plan', '--json', '--factory', 'o/agent-factory'], ['init', '--plan', '--json', '--repo', 'o/app', '--bogus'], ['--plan', '--json', '--repo', 'o/app', '--queue']]) {
+    const out: string[] = [];
+    const code = await main(argv, () => fake().host, (l) => out.push(l));
+    assert.notEqual(code, 0, argv.join(' '));
+    assert.equal(out.length, 1, `${argv.join(' ')}: ${out.join('|')}`);
+    const doc = JSON.parse(out[0] ?? '');
+    assert.equal(doc.status, 'error');
+    assert.equal(doc.version, 1);
+    assert.doesNotMatch(out[0] ?? '', /usage:/);
+  }
+  // Without --plan --json, the same mistakes keep their old behaviour.
+  const out: string[] = [];
+  assert.equal(await main(['init', '--plan', '--factory', 'o/agent-factory'], () => fake().host, (l) => out.push(l)), 2);
+  assert.match(out.join('\n'), /usage:/);
+});

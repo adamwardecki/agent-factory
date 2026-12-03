@@ -105,7 +105,6 @@ export async function runWizard(o: WizardOptions, ui: WizardUI, hostFor: (repo: 
       if (why !== null) {
         ui.line(`The repository changed while installing (${why.split('\n')[0]}). Here is the updated plan.`);
         for (const line of shown(p)) ui.line(line);
-        if (p.blockers.length > 0) return false;
       }
       const yes = await ui.confirm(why === null ? 'Install into this repository?' : 'Apply the updated plan?');
       applying ||= yes;
