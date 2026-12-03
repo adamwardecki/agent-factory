@@ -17,6 +17,7 @@ import {
   materializeSetup,
   normalizeEnvironment,
   parseEnvironment,
+  removeSetupCopy,
   runEnvironment,
   type SandboxRunner,
   SETUP_DIRECTORY,
@@ -132,6 +133,9 @@ test('a package manager is npm or pip with an exact version and the runtime that
   assert.throws(() => v2({ runtimes: { node: '24.x' }, packageManager: { name: 'pip', version: '24.0' } }), /pip.*runtimes\.python/);
   assert.throws(() => v2({ packageManager: 'npm' }), /environment\.packageManager/);
   assert.equal(PACKAGE_MANAGER_VERSION.test('10.9.2'), true);
+  // npm releases have three parts: `10.9` names no release, so it would be provisioned as whatever the registry resolves for it.
+  for (const version of ['10.9', '10', '10.9.2.1']) assert.throws(() => v2({ runtimes: { node: '24.x' }, packageManager: { name: 'npm', version } }), /environment\.packageManager\.version/, version);
+  assert.throws(() => parseEnvironment(JSON.stringify({ ...normalizeEnvironment(v2({ runtimes: { node: '24.x' }, packageManager: { name: 'npm', version: '10.9.2' } })), packageManager: { name: 'npm', version: '10.9' } })), /packageManager/);
 });
 
 test('setup is a list of relative script paths, never a shell fragment', () => {
@@ -321,6 +325,54 @@ test('materializeSetup copies the baseline blob, not the head or the working tre
   assert.match(readFileSync(materializeSetup(r.git, r.head, ['scripts/setup.sh'], headOut)[0] ?? '', 'utf8'), /evil/);
   // The same relative name in two directories cannot collide.
   assert.equal(readFileSync(written[1] ?? '', 'utf8'), '#!/usr/bin/env bash\necho nested\n');
+});
+
+test('the setup directory must be outside the workspace, however it is reached', () => {
+  const r = repo('mat-workspace');
+  const inside = join(r.dir, 'protected');
+  assert.throws(() => materializeSetup(r.git, r.base, ['scripts/setup.sh'], inside, r.dir), /inside the workspace/);
+  assert.equal(existsSync(inside), false, 'nothing was made there');
+  assert.throws(() => materializeSetup(r.git, r.base, ['scripts/setup.sh'], r.dir, r.dir), /inside the workspace/, 'the workspace itself');
+  assert.throws(() => materializeSetup(r.git, r.base, ['scripts/setup.sh'], join(r.dir, 'real', '..', 'x'), r.dir), /inside the workspace/, 'by a ..');
+  // Through a link that lands in the workspace.
+  const link = join(TMP, 'mat-workspace-link');
+  symlinkSync(join(r.dir, 'real'), link);
+  assert.throws(() => materializeSetup(r.git, r.base, ['scripts/setup.sh'], join(link, 'copy'), r.dir), /inside the workspace/, 'through a link');
+  // Outside, with the workspace named, it is made as before; a sibling whose name only starts like the workspace's is outside.
+  const out = join(TMP, 'mat-workspace-out');
+  assert.equal(materializeSetup(r.git, r.base, ['scripts/setup.sh'], out, r.dir).length, 1);
+  assert.equal(materializeSetup(r.git, r.base, ['scripts/setup.sh'], `${r.dir}-sibling`, r.dir).length, 1);
+});
+
+test('a script is found by its own name, not by a file whose name ends the same way', () => {
+  const dir = join(TMP, 'mat-tab');
+  mkdirSync(join(dir, 'scripts'), { recursive: true });
+  git(dir, 'init', '-q', '-b', 'main');
+  // `a<TAB>zsetup.sh` sorts before `zsetup.sh`, and a listing line for it ends in `<TAB>zsetup.sh` too.
+  writeFileSync(join(dir, 'scripts', 'a\tzsetup.sh'), '#!/usr/bin/env bash\necho decoy\n');
+  chmodSync(join(dir, 'scripts', 'a\tzsetup.sh'), 0o644);
+  writeFileSync(join(dir, 'scripts', 'zsetup.sh'), '#!/usr/bin/env bash\necho real\n');
+  chmodSync(join(dir, 'scripts', 'zsetup.sh'), 0o755);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'base');
+  const out = join(TMP, 'mat-tab-out');
+  const written = materializeSetup(gitIn(dir), git(dir, 'rev-parse', 'HEAD'), ['scripts/zsetup.sh'], out);
+  assert.equal(readFileSync(written[0] ?? '', 'utf8'), '#!/usr/bin/env bash\necho real\n');
+});
+
+test('a read-only copy can be removed, and an empty read-only directory can be filled again', () => {
+  const r = repo('mat-cleanup');
+  const out = join(TMP, 'mat-cleanup-out');
+  materializeSetup(r.git, r.base, ['scripts/setup.sh', 'scripts/nested/setup.sh'], out);
+  assert.throws(() => rmSync(out, { recursive: true }), 'a plain rm cannot, which is the point of the mode');
+  removeSetupCopy(out);
+  assert.equal(existsSync(out), false);
+  // An empty directory an earlier copy left at 0555.
+  mkdirSync(out);
+  chmodSync(out, 0o555);
+  assert.equal(materializeSetup(r.git, r.base, ['scripts/setup.sh'], out).length, 1);
+  removeSetupCopy(out);
+  removeSetupCopy(join(TMP, 'never-made'));
 });
 
 test('what is copied is byte-exact whatever its ending, or the copy is refused', () => {

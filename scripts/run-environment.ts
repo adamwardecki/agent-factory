@@ -55,7 +55,7 @@ function materialize(env: Environment, workspace: string, temp: string | undefin
   if (!baseline) throw new Refused('BASELINE_SHA is not set: the setup scripts are copied from the default branch commit, and never run from anywhere else');
   const reader = gitIn(workspace);
   // Replacement refs are a repository's own, and a copy must be the commit's blobs.
-  materializeSetup((args) => reader(['--no-replace-objects', ...args]), baseline, env.setup, join(temp, SETUP_DIRECTORY));
+  materializeSetup((args) => reader(['--no-replace-objects', ...args]), baseline, env.setup, join(temp, SETUP_DIRECTORY), workspace);
   return true;
 }
 

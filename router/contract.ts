@@ -87,11 +87,12 @@ export function splitPr(text: string): { title: string; body: string } {
 }
 
 export type Git = (args: string[]) => string;
-// No hooks, whatever the clone's config says: the publish job runs factory code only.
+// No hooks, whatever the clone's config says: the publish job runs factory code only. No replacement refs either: they are the repository's
+// own (a ref under refs/replace/ makes git read another object for an id), and what is read here must be the commit's own objects.
 // A blob or a tree listing can be larger than the default 1 MiB of buffer (a lockfile, a monorepo's file list); a bound is still
 // needed so that a hostile repository cannot exhaust the job's memory.
 const MAX_GIT_OUTPUT = 128 * 1024 * 1024;
-export const gitIn = (cwd: string): Git => (args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: MAX_GIT_OUTPUT }).trim();
+export const gitIn = (cwd: string): Git => (args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: MAX_GIT_OUTPUT, env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' } }).trim();
 
 const SHA = /^[0-9a-f]{40}$/;
 const IDENT = `${BOT_NAME} <${BOT_EMAIL}>`;

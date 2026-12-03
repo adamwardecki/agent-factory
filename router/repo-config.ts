@@ -130,6 +130,8 @@ export const SETUP_MAX = 10;
 export const PACKAGE_MANAGERS = ['npm', 'pip'] as const;
 // An exact version: two or three numeric parts. No range, tag, wildcard or pre-release; the version is what gets provisioned.
 export const PACKAGE_MANAGER_VERSION = /^[0-9]{1,4}\.[0-9]{1,4}(?:\.[0-9]{1,4})?$/;
+// npm is published as three-part versions (10.9.2); `10.9` names no release, so it would be provisioned as whatever the registry resolves.
+const NPM_VERSION = /^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$/;
 
 // The package manager of an environment, as the parser and the job-output reader both read it. `field` is the name the error
 // gives it. npm runs on Node and pip on Python, so the runtime that runs it must be configured.
@@ -141,6 +143,7 @@ export function parsePackageManager(v: unknown, runtimes: { node: string | null;
   if (typeof v.version !== 'string' || !PACKAGE_MANAGER_VERSION.test(v.version)) {
     throw new ConfigError(`${field}.version must be an exact version such as 10.9.2 (not a range, tag or wildcard)`);
   }
+  if (v.name === 'npm' && !NPM_VERSION.test(v.version)) throw new ConfigError(`${field}.version must be an exact three-part npm version such as 10.9.2`);
   const needs = v.name === 'npm' ? 'node' : 'python';
   if (runtimes[needs] === null) throw new ConfigError(`${field}: ${v.name} needs ${field.replace(/packageManager$/, '')}runtimes.${needs} to be set`);
   return { name: v.name, version: v.version };

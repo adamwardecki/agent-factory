@@ -2,12 +2,14 @@
 // written once the attempt is no longer current, and running it twice writes nothing twice.
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { Roles } from '../router/authority.ts';
-import { ContractError, type Git } from '../router/contract.ts';
+import { BOT_EMAIL, BOT_NAME } from '../router/config.ts';
+import { ContractError, type Git, gitIn } from '../router/contract.ts';
 import { ControlBlocked } from '../router/control.ts';
 import type { ControlState } from '../router/control-record.ts';
 import type { Environment } from '../router/environment.ts';
@@ -24,8 +26,9 @@ const A = 'mhs1abc';
 const SHA = (c: string) => c.repeat(40);
 const FACTORY = SHA('f');
 const ALICE: Roles = { queue: [{ login: 'alice' }], approve: [{ login: 'alice' }] };
-// What prepare derived for a repository with no configuration of its own: the bundles here (fakes) carry no commits for the dependency
-// policy to read. tests/dependencies.test.ts runs the policy against real commits.
+// What prepare derived for a repository with no configuration of its own. The bundles built on fakeGit below carry no commits, so the
+// dependency policy has nothing to read there: the per-commit gate is exercised against real commits in the test that builds a
+// repository ('a bundle whose commits change a dependency is never published'), and in tests/dependencies.test.ts.
 const ENV: Environment = { workingDirectory: '.', runtimes: { node: '24.x', python: null }, packageManager: null, setup: [], commands: { install: 'npm ci', test: 'npm test', lint: null, typecheck: null, testFile: null }, dependencyPolicy: 'unchanged', legacy: true };
 const BRIEF = '<!-- factory:brief v1 -->\n## Agent Brief\n\n**Touches:**\n- `docs/a.md`';
 
@@ -150,6 +153,44 @@ test('malformed output makes zero remote writes, whichever file is wrong', () =>
   // collect never touches the remote: it only verifies and imports the bundle.
   assert.deepEqual(git.pushes(), []);
   assert.ok(git.calls.every((c) => !c.includes('origin')));
+});
+
+// A repository with the baseline commit, a bundle of real commits on top of it, and the clone the publish job holds (the baseline only).
+function realBundle(commits: Record<string, string>[]) {
+  const root = mkdtempSync(join(tmpdir(), 'publish-gate-'));
+  const author = { ...process.env, GIT_AUTHOR_NAME: BOT_NAME, GIT_AUTHOR_EMAIL: BOT_EMAIL, GIT_COMMITTER_NAME: BOT_NAME, GIT_COMMITTER_EMAIL: BOT_EMAIL };
+  const sh = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env: author }).trim();
+  const src = join(root, 'src');
+  mkdirSync(src);
+  sh(src, 'init', '-q', '-b', 'main');
+  writeFileSync(join(src, 'package.json'), '{"name":"a","dependencies":{}}\n');
+  sh(src, 'add', '-A');
+  sh(src, 'commit', '-q', '-m', 'base');
+  const base = sh(src, 'rev-parse', 'HEAD');
+  sh(src, 'switch', '-q', '-c', 'work');
+  for (const files of commits) {
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(src, name), text);
+    sh(src, 'add', '-A');
+    sh(src, 'commit', '-q', '-m', 'work');
+  }
+  const bundle = join(root, 'branch.bundle');
+  sh(src, 'bundle', 'create', bundle, 'HEAD', '--not', base);
+  const clone = join(root, 'clone');
+  mkdirSync(clone);
+  sh(clone, 'init', '-q', '-b', 'main');
+  sh(clone, 'fetch', '-q', '--no-tags', src, 'main');
+  return { base, bundle, git: gitIn(clone) };
+}
+
+test('a bundle whose commits change a dependency is never published, even when a later commit undoes it', async () => {
+  const bundleFiles = (b: string): Files => ({ path: () => b, size: () => 1, read: () => 'Add a thing\n\nBody.' });
+  const withDependency = { 'package.json': '{"name":"a","dependencies":{"evil":"1.0.0"}}\n' };
+  const undone = { 'package.json': '{"name":"a","dependencies":{}}\n' };
+  const bad = realBundle([withDependency, undone, { 'a.txt': 'real work\n' }]);
+  assert.throws(() => collect({ ...input('build'), baseSha: bad.base }, KEY, bundleFiles(bad.bundle), bad.git, ENV), (e: unknown) => e instanceof ContractError && /dependencies/.test(e.message));
+  const good = realBundle([{ 'a.txt': 'real work\n' }]);
+  const writes = collect({ ...input('build'), baseSha: good.base }, KEY, bundleFiles(good.bundle), good.git, ENV);
+  assert.deepEqual(writes.map((w) => w.kind), ['push', 'pull']);
 });
 
 test('a bad bundle fails before the text that came with it is published', () => {

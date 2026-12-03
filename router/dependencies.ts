@@ -98,8 +98,8 @@ function kindOf(path: string): Kind | null {
 // What a package.json may differ in: `scripts` (the risky-path gate decides those) and descriptive or publishing metadata. A field
 // not listed here, a dependency or resolution field above all, is a change of what gets installed, or one nobody has judged.
 const MANIFEST_MAY_DIFFER = new Set([
-  'scripts', 'description', 'keywords', 'homepage', 'bugs', 'license', 'author', 'contributors', 'maintainers', 'funding', 'repository', 'files', 'main', 'module', 'browser', 'types',
-  'typings', 'exports', 'imports', 'bin', 'man', 'directories', 'sideEffects', 'type', 'private', 'publishConfig', 'eslintConfig', 'prettier', 'jest', 'babel', 'browserslist', 'lint-staged', 'stylelint', 'ava',
+  'scripts', 'description', 'keywords', 'homepage', 'bugs', 'license', 'author', 'contributors', 'maintainers', 'funding', 'repository', 'main', 'module', 'browser', 'types',
+  'typings', 'exports', 'imports', 'man', 'sideEffects', 'type', 'private', 'eslintConfig', 'prettier', 'jest', 'babel', 'browserslist', 'lint-staged', 'stylelint', 'ava',
 ]);
 
 function manifestProblem(git: Git, c: Change): string | null {
@@ -127,12 +127,29 @@ function manifestProblem(git: Git, c: Change): string | null {
 
 // ---- python requirements ---------------------------------------------------------------------------------------------------
 
+// Python's str.splitlines(), which is how pip cuts a requirements file into lines: besides \n, \r and \r\n, a line ends at \v, \f,
+// the file, group and record separators (0x1c-0x1e), NEL (0x85) and the Unicode line and paragraph separators. A reader that cut
+// only at \n would see `# comment<0x1c>--index-url x` as one comment, and pip would see an option.
+const LINE_BREAKS = new Set([0x0a, 0x0b, 0x0c, 0x0d, 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029]);
+function splitLines(text: string): string[] {
+  const lines: string[] = [];
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (!LINE_BREAKS.has(text.charCodeAt(i))) continue;
+    lines.push(text.slice(start, i));
+    if (text.charCodeAt(i) === 0x0d && text.charCodeAt(i + 1) === 0x0a) i++;
+    start = i + 1;
+  }
+  if (start < text.length) lines.push(text.slice(start));
+  return lines;
+}
+
 // A requirements file as pip reads it: continued lines joined, comments dropped, empty lines gone.
 function logicalLines(text: string): string[] {
   const comment = /(^|\s+)#.*$/;
   const joined: string[] = [];
   let pending: string[] = [];
-  for (const raw of text.split(/\r?\n/)) {
+  for (const raw of splitLines(text)) {
     const isComment = /^\s*#/.test(raw);
     if (!raw.endsWith('\\') || isComment) {
       const line = isComment ? ` ${raw}` : raw;
@@ -220,13 +237,14 @@ function closureOf(git: Git, commit: string, note: Note) {
     }
     const directory = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.';
     for (const line of logicalLines(blob.text)) {
-      const include = /^(--requirement|--constraint|-r|-c)(?:=|\s*)(.*)$/.exec(line);
-      if (include) {
-        const resolved = resolveInclude(directory, include[2] ?? '');
+      const d = directive(line);
+      if (d?.kind === 'include') {
+        const resolved = resolveInclude(directory, d.value);
         if ('error' in resolved) note(path, resolved.error);
         else visit(resolved.path, path, [...stack, path], strict);
-      } else if (strict) {
-        const why = strictProblem(line);
+      } else if (d?.kind === 'unknown') note(path, `has the option ${JSON.stringify(d.name)}, which is not read: it may be an abbreviated include or a resolution setting`);
+      else if (strict) {
+        const why = strictProblem(line, d);
         if (why) note(path, why);
       }
     }
@@ -234,12 +252,34 @@ function closureOf(git: Git, commit: string, note: Note) {
   return { files, visit };
 }
 
-function strictProblem(line: string): string | null {
-  if (/^(?:-e|--editable)(?:\s|=|$)/.test(line)) return 'has an editable install: version 2 installs only pinned, hashed requirements';
-  if (line.startsWith('-')) {
-    const option = /^(--?[A-Za-z0-9][A-Za-z0-9-]*)/.exec(line)?.[1] ?? line.slice(0, 20);
-    return VERSION_TWO_DIRECTIVES.has(option) ? null : `has the directive ${JSON.stringify(option)}, which changes how packages are resolved: version 2 does not support it`;
+// The options a requirements file may carry (pip's own list). An option that is not exactly one of these is refused in every version:
+// pip's option parser accepts unambiguous abbreviations (`--constr`, `--requ`), so an unrecognized spelling may be an include or a
+// resolution setting that this reader would otherwise walk past.
+const KNOWN_OPTIONS = new Set(['--index-url', '-i', '--extra-index-url', '--no-index', '--find-links', '-f', '--trusted-host', '--pre', '--prefer-binary', '--only-binary', '--no-binary', '--require-hashes', '--use-feature']);
+const INCLUDE_OPTIONS = new Set(['-r', '--requirement', '-c', '--constraint']);
+type Directive = { kind: 'include'; value: string } | { kind: 'editable' } | { kind: 'option'; name: string } | { kind: 'unknown'; name: string };
+
+function directive(line: string): Directive | null {
+  if (!line.startsWith('-')) return null;
+  let name: string;
+  let value: string;
+  if (line.startsWith('--')) {
+    const m = /^(--[A-Za-z0-9][A-Za-z0-9_-]*)(?:=|\s+|$)(.*)$/.exec(line);
+    if (!m) return { kind: 'unknown', name: line.slice(0, 20) };
+    [, name = '', value = ''] = m;
+  } else {
+    name = line.slice(0, 2);
+    value = line.slice(2).replace(/^\s*=?\s*/, '');
   }
+  if (INCLUDE_OPTIONS.has(name)) return { kind: 'include', value };
+  if (name === '-e' || name === '--editable') return { kind: 'editable' };
+  return KNOWN_OPTIONS.has(name) ? { kind: 'option', name } : { kind: 'unknown', name };
+}
+
+function strictProblem(line: string, d: Directive | null): string | null {
+  if (d?.kind === 'editable') return 'has an editable install: version 2 installs only pinned, hashed requirements';
+  if (d?.kind === 'option') return VERSION_TWO_DIRECTIVES.has(d.name) ? null : `has the directive ${JSON.stringify(d.name)}, which changes how packages are resolved: version 2 does not support it`;
+  if (d !== null) return null;
   return PINNED.test(line) ? null : `has the requirement ${JSON.stringify(line.slice(0, 60))}: version 2 needs name==version with --hash=sha256:... (no range, VCS, URL, path or other option)`;
 }
 
@@ -249,31 +289,9 @@ function clean(text: string): string {
   return text.replace(/[^\x20-\x7e]/g, '?');
 }
 
-// Whether `headSha` leaves the dependency inputs as they were at the commit it forked from `baseSha`, the default branch's head
-// when the stage started. An error (a commit that is not there, git failing) is thrown, never turned into a verdict: "could not
-// check" must not look like "found a change", nor like a pass. Version 2 also holds the install command and the requirements
-// files it reads to the frozen-install rules, and does so even for a head that changed nothing.
-export function checkDependencyPolicy(git: Git, baseSha: string, headSha: string, env: Environment): DependencyVerdict {
-  for (const sha of [baseSha, headSha]) if (!COMMIT.test(sha)) throw new Error(`${JSON.stringify(sha.slice(0, 60))} is not a commit id`);
-  for (const sha of [baseSha, headSha]) {
-    try {
-      git(['cat-file', '-e', `${sha}^{commit}`]);
-    } catch {
-      throw new Error(`the commit ${sha.slice(0, 12)} is not in the repository, so its dependencies cannot be checked`);
-    }
-  }
-  const problems = new Map<string, string>();
-  const note: Note = (path, why) => {
-    if (!problems.has(path)) problems.set(path, why);
-  };
-  for (const why of frozenInstallProblems(env)) note(FACTORY_CONFIG, why);
-
-  let from = baseSha;
-  try {
-    from = git(['merge-base', baseSha, headSha]) || baseSha;
-  } catch {
-    // No common history: the baseline itself is what a head is held to.
-  }
+// What changed between `from` and the head, as problems. Only the first pass (against the merge base) holds the version-2 grammar
+// to the files the install command reads; the second (against the baseline tip) only compares.
+function inspectChanges(git: Git, from: string, headSha: string, env: Environment, note: Note, strictFiles: boolean): void {
   const changes = changesBetween(git, from, headSha);
   const others: Change[] = [];
   for (const c of changes) {
@@ -299,7 +317,7 @@ export function checkDependencyPolicy(git: Git, baseSha: string, headSha: string
   // Requirements files that nothing in the diff names can still be changed through a file they include. The closure is the
   // install command's files (held to version 2's grammar) and every requirements-named file of the head, followed recursively.
   const seeds = env.commands.install === null ? [] : pipRequirementFiles(env.commands.install);
-  const strict = !env.legacy;
+  const strict = strictFiles && !env.legacy;
   if (others.length > 0 || (strict && seeds.length > 0)) {
     const closure = closureOf(git, headSha, note);
     const directory = env.workingDirectory;
@@ -314,13 +332,55 @@ export function checkDependencyPolicy(git: Git, baseSha: string, headSha: string
       for (const c of others) if (closure.files.has(c.path)) note(c.path, 'is included by a requirements file, and it changed');
     }
   }
+}
 
-  if (problems.size === 0) return { ok: true };
+function rejected(problems: ReadonlyMap<string, string>, lead: string): DependencyVerdict {
   const entries = [...problems];
   const shown = entries.slice(0, 4).map(([path, why]) => `${JSON.stringify(path.slice(0, 120))} ${why}`);
   const more = entries.length > shown.length ? `; and ${entries.length - shown.length} more` : '';
-  const reason = clean(`Dependency policy "unchanged": ${shown.join('; ')}${more}`).slice(0, MAX_REASON);
-  return { ok: false, paths: entries.map(([path]) => path), reason };
+  return { ok: false, paths: entries.map(([path]) => path), reason: clean(`${lead}${shown.join('; ')}${more}`).slice(0, MAX_REASON) };
+}
+
+// Whether `headSha` leaves the dependency inputs as they are in the baseline, the default branch's head `baseSha` when the stage
+// started (spec section 5: they must match the pinned baseline). Two comparisons, in this order:
+//   1. against the commit the head forked from the baseline (the merge base): what the branch itself changed. A branch that did
+//      change dependencies is rejected as such, whatever the default branch has done since.
+//   2. only if that is clean and the fork is not the baseline tip, against the tip: inputs that differ there were changed by the
+//      default branch after the branch forked, so the head is stale and is rejected with "rebase onto the default branch". Running
+//      such a head would install inputs the default branch no longer has. A head that merged the tip (or was rebased) has none.
+// An error (a commit that is not there, git failing) is thrown, never turned into a verdict: "could not check" must not look like
+// "found a change", nor like a pass. Version 2 also holds the install command and the requirements files it reads to the
+// frozen-install rules, and does so even for a head that changed nothing.
+export function checkDependencyPolicy(git: Git, baseSha: string, headSha: string, env: Environment): DependencyVerdict {
+  for (const sha of [baseSha, headSha]) if (!COMMIT.test(sha)) throw new Error(`${JSON.stringify(sha.slice(0, 60))} is not a commit id`);
+  for (const sha of [baseSha, headSha]) {
+    try {
+      git(['cat-file', '-e', `${sha}^{commit}`]);
+    } catch {
+      throw new Error(`the commit ${sha.slice(0, 12)} is not in the repository, so its dependencies cannot be checked`);
+    }
+  }
+  const problems = new Map<string, string>();
+  const note: Note = (path, why) => {
+    if (!problems.has(path)) problems.set(path, why);
+  };
+  for (const why of frozenInstallProblems(env)) note(FACTORY_CONFIG, why);
+
+  let from = baseSha;
+  try {
+    from = git(['merge-base', baseSha, headSha]) || baseSha;
+  } catch {
+    // No common history: the baseline itself is what a head is held to.
+  }
+  inspectChanges(git, from, headSha, env, note, true);
+  if (problems.size > 0) return rejected(problems, 'Dependency policy "unchanged": ');
+
+  if (from !== baseSha) {
+    const stale = new Map<string, string>();
+    inspectChanges(git, baseSha, headSha, env, (path) => stale.set(path, 'differs from the default branch, which changed it after this branch forked'), false);
+    if (stale.size > 0) return rejected(stale, 'Dependency policy "unchanged": rebase onto the default branch (or update the branch from it): ');
+  }
+  return { ok: true };
 }
 
 // The part of the policy that needs no commit: what the install command is. A stage with no head to compare (a build, which starts

@@ -12,6 +12,7 @@
 // Env: GITHUB_TOKEN, GITHUB_REPOSITORY, FACTORY_SIGNING_KEY, FACTORY_AUTH_MODE, GITHUB_OUTPUT, and optionally FACTORY_SHA,
 // FACTORY_PAUSED, FACTORY_CONTROL_ISSUE and REPO_DIR (required by verify and fix).
 
+import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stale } from './attempt.ts';
@@ -119,6 +120,41 @@ export function dependencyGate(workflow: RunWorkflow, state: FactoryState, baseS
   return checkDependencyPolicy(git, baseSha, head, env);
 }
 
+// Releases the stage's outputs (what starts its jobs) or, when the dependency policy rejects it, only the rejection: no other output
+// exists, so no later job has anything to start from. A rejection is not a refusal (nothing resumes it) and not a failed command: it
+// sets its own flag, the workflow fails the step the router classifies it by (FAILURE_STEPS.dependencyChange), and no later job runs.
+// Returns whether the outputs were released.
+export function releaseOrReject(p: Prepared, config: RepoConfig, outputFile: string, repo: Git | null, log: (line: string) => void = console.log): boolean {
+  const released = outputs(p, config);
+  const verdict = dependencyGate(p.workflow, p.state, p.baseSha, normalizeEnvironment(config), repo);
+  if (!verdict.ok) {
+    log(`::error::${verdict.reason}`);
+    appendFileSync(outputFile, 'dependency-change=true\n');
+    return false;
+  }
+  appendFileSync(outputFile, Object.entries(released).map(([k, v]) => `${k}=${v}\n`).join(''));
+  return true;
+}
+
+// The clone the calling job made has the default branch and its branches; the gated head may be a commit no branch has any more (a
+// force-push, a branch deleted after the router recorded it). Commits the clone lacks are fetched by id before they are read, with the
+// job token in the environment of that one process (never in the clone's configuration, which `persist-credentials: false` keeps clean).
+// Still missing afterwards is an error: "could not check" is not a pass.
+export function fetchMissing(repoDir: string, shas: readonly string[], token?: string, server = 'https://github.com'): void {
+  const run = (args: string[], env: NodeJS.ProcessEnv = {}) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1', ...env } });
+  const missing = [...new Set(shas)].filter((sha) => {
+    try {
+      run(['cat-file', '-e', `${sha}^{commit}`]);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  if (missing.length === 0) return;
+  const auth = token ? { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `http.${server}/.extraheader`, GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}` } : {};
+  run(['-c', 'transfer.fsckObjects=true', 'fetch', '--no-tags', '--quiet', 'origin', ...missing], auth);
+}
+
 async function context(gh: Gh, issue: number, key: string, p: Prepared, config: RepoConfig, comments: Awaited<ReturnType<typeof listComments>>): Promise<string | null> {
   if (p.workflow === 'plan' || p.workflow === 'verify') return null;
   const pr = p.state.pr;
@@ -178,17 +214,9 @@ async function main(): Promise<void> {
   if (!baseSha) throw new Error(`the default branch ${ref} has no head`);
   const p: Prepared = { workflow, attempt, defaultBranch: ref, baseSha, branchSha: await branchHead(gh, branchFor(issue)), state };
 
-  const released = outputs(p, config);
-  // Before anything that starts the stage is released. A rejection is not a refusal (nothing resumes it) and not a failed command: it
-  // sets its own flag, the workflow fails the step the router classifies it by (FAILURE_STEPS.dependencyChange), and no later job runs.
   const repoDir = process.env.REPO_DIR;
-  const verdict = dependencyGate(workflow, state, baseSha, normalizeEnvironment(config), repoDir ? gitIn(repoDir) : null);
-  if (!verdict.ok) {
-    console.log(`::error::${verdict.reason}`);
-    appendFileSync(outputFile, 'dependency-change=true\n');
-    return;
-  }
-  appendFileSync(outputFile, Object.entries(released).map(([k, v]) => `${k}=${v}\n`).join(''));
+  if (repoDir && (workflow === 'verify' || workflow === 'fix')) fetchMissing(repoDir, [baseSha, gatedHead(state, workflow) ?? baseSha], token, process.env.GITHUB_SERVER_URL);
+  if (!releaseOrReject(p, config, outputFile, repoDir ? gitIn(repoDir) : null)) return;
   mkdirSync(outDir, { recursive: true });
   for (const f of ['context.md', 'ci-run-id']) rmSync(join(outDir, f), { force: true });
   const md = await context(gh, issue, key, p, config, comments);
