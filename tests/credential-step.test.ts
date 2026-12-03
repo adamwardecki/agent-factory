@@ -35,9 +35,14 @@ test('the credential step fires on a refused credential and on nothing else', { 
   // Seen in the sandbox with a dummy token.
   assert.equal(refused(result({ is_error: true, result: 'Failed to authenticate. API Error: 401 OAuth access token is invalid.' })), true);
   assert.equal(refused(result({ is_error: true, result: 'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired"}}' })), true);
+  // Seen in the rehearsal (2026-12-03) with a token Claude did not accept: no authentication wording, only the status.
+  assert.equal(refused(result({ is_error: true, api_error_status: 401, api_error_origin: 'first_party', result: 'Not logged in · Please run /login' })), true);
+  assert.equal(refused(result({ is_error: true, api_error_status: 401, result: 'something new' })), true);
+  assert.equal(refused(result({ is_error: true, api_error_status: 429, result: 'rate limited' })), false);
   assert.equal(refused(result({ is_error: true, result: 'Claude AI usage limit reached' })), false);
   assert.equal(refused(result({ is_error: true, total_cost_usd: 0.42, result: 'Failed to authenticate.' })), false, 'it got as far as a model call');
   assert.equal(refused(result({ is_error: false, result: 'Failed to authenticate.' })), false);
+  assert.equal(refused(result({ is_error: true, total_cost_usd: 0.42, api_error_status: 401 })), false, 'a 401 after a model call is not this step');
   assert.equal(refused({ not: 'an array' }), false);
   assert.equal(refused('not json'), false);
 });

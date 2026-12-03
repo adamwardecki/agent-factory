@@ -191,7 +191,7 @@ jobs:
         run: |
           f="${EXECUTION_FILE:-$RUNNER_TEMP/claude-execution-output.json}"
           [[ -f "$f" ]] || exit 0
-          if jq -e '[.[] | select(.type == "result")] | last | select(.is_error == true and (.total_cost_usd // 0) == 0) | ((.result // "") + " " + ((.errors // []) | map(tostring) | join(" "))) | test("failed to authenticate|authentication_error|invalid bearer|oauth access token"; "i")' "$f" >/dev/null; then
+          if jq -e '[.[] | select(.type == "result")] | last | select(.is_error == true and (.total_cost_usd // 0) == 0) | (.api_error_status == 401) or (((.result // "") + " " + ((.errors // []) | map(tostring) | join(" "))) | test("failed to authenticate|authentication_error|invalid bearer|oauth access token|not logged in"; "i"))' "$f" >/dev/null; then
             echo "::error::Claude refused the credential. Renew it: claude setup-token, then gh secret set CLAUDE_CODE_OAUTH_TOKEN."
             exit 1
           fi
