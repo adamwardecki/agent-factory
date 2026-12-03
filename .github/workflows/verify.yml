@@ -4,7 +4,7 @@ name: factory verify
 # the repo's configured commands on the PR head the diff gate checked, and nothing else of the repo's. The verify job
 # has a read-only token, no secrets and no caches, and runs every command through scripts/sandboxed.sh. The repo's
 # own CI, which may hold secrets, is not started here: it waits for a maintainer on the PR.
-# Caller interface 1.
+# Caller interface 1. Inputs are only ever added, and only as optional, within one interface version.
 
 on:
   workflow_call:
@@ -12,6 +12,10 @@ on:
       interface: { type: number, required: true }
       issue: { type: string, required: true }
       attempt: { type: string, required: true }
+      # The caller's vars.FACTORY_PAUSED and vars.FACTORY_CONTROL_ISSUE (a workflow token cannot read variables), so prepare
+      # refuses while the factory is paused, as the agent stages do. A caller rendered before they existed passes neither.
+      paused: { type: string, required: false, default: '' }
+      control_issue: { type: string, required: false, default: '' }
     secrets:
       FACTORY_SIGNING_KEY: { required: true }
 
@@ -48,14 +52,17 @@ jobs:
           signing-key: ${{ secrets.FACTORY_SIGNING_KEY }}
           auth-mode: oauth_token
           # The running commit: prepare refuses an attempt that another release started, or whose contract this one does not read
-          # (router/protocol.ts), and an installed caller that pins another commit. No pause is captured here, as before.
+          # (router/protocol.ts), and an installed caller that pins another commit. It also refuses while the factory is paused:
+          # verify runs the PR head's code, which is work, so a pause stops it at prepare like any other stage.
+          paused: ${{ inputs.paused }}
+          control-issue: ${{ inputs.control_issue }}
           factory-sha: ${{ job.workflow_sha }}
-      # Prepare refused to start (this attempt is no longer the issue's current one): the job fails here, so verify never
+      # Prepare refused to start (paused, or this attempt is no longer the issue's current one): the job fails here, so verify never
       # runs and the router reads the run as stopped (router/failure.ts). The name is a contract (FAILURE_STEPS.refused).
       - name: Prepare refused to start
         if: ${{ steps.prep.outputs.refused == 'true' }}
         run: |
-          echo "::notice::The run refused to start (stopped or superseded); no attempt is spent."
+          echo "::notice::The run refused to start (paused, stopped or superseded); no attempt is spent."
           exit 1
       # An installed caller pins another factory commit than the one running, or the attempt was started by another release or under a
       # contract this one does not read: a configuration error that resuming does not cure, so the router blocks the issue as an
@@ -71,6 +78,14 @@ jobs:
         if: ${{ steps.prep.outputs.dependency-change == 'true' }}
         run: |
           echo "::error::The factory does not change dependencies, so the PR head was not run. See the dependency policy message above."
+          exit 1
+      # The PR head changed no dependency input, but the default branch changed one after the head forked: nothing of the branch ran.
+      # A rebase cures it, so the router sends the issue to the rebase fixer (within maxRebases). The name is a contract
+      # (FAILURE_STEPS.dependencyStale).
+      - name: Branch is behind a dependency change
+        if: ${{ steps.prep.outputs.dependency-stale == 'true' }}
+        run: |
+          echo "::error::The default branch changed a dependency input after this branch forked, so the head was not run. The factory rebases it next."
           exit 1
 
   verify:

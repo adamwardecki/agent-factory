@@ -158,7 +158,7 @@ test('a pinned package manager is provisioned for the install step, from outside
   assert.equal(readFileSync(join(s.state, 'npm'), 'utf8'), '10.9.2');
   assert.match(calls, /ARGS install --global npm@10\.9\.2 --ignore-scripts /);
   // No lifecycle scripts, no repository or user configuration, and a cache that is thrown away: nothing crosses a trust boundary.
-  assert.match(calls, /--userconfig \S+\/empty\.npmrc --globalconfig \S+\/empty\.npmrc/);
+  assert.match(calls, /--userconfig \S+\/user\.npmrc --globalconfig \S+\/global\.npmrc/);
   assert.match(calls, /--cache \S+\/npm-cache/);
   const cwd = /CWD (.*)/.exec(calls)?.[1] ?? '';
   assert.ok(cwd.startsWith(realpathSync(w.temp)) && !cwd.startsWith(realpathSync(w.workspace)), `it ran in a scratch directory, not the workspace: ${cwd}`);

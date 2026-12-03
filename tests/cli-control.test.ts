@@ -598,6 +598,17 @@ test('control init runs the workflow, checks the issue is the factory\'s own, an
   assert.deepEqual(w.events, ['dispatch init', 'create FACTORY_CONTROL_ISSUE']);
 });
 
+test('control init takes the issue an earlier init created (reported unchanged, rev 1, unpaused) and sets the variable to it', async () => {
+  const w = controlWorld({ change: noControlVar, plan: () => ({ facts: { result: 'unchanged', issue: 3 } }) });
+  const lines = await controlInit(w.host, w.env);
+  assert.match(lines.join('\n'), /found the earlier init's control issue #3.*set FACTORY_CONTROL_ISSUE=3/);
+  assert.equal(w.f.repo.variables.get('FACTORY_CONTROL_ISSUE'), '3');
+  // Anything but an unpaused first record is still refused, whatever the result says.
+  const paused = controlWorld({ change: noControlVar, plan: () => ({ facts: { result: 'unchanged', issue: 3, paused: true } }) });
+  await assert.rejects(controlInit(paused.host, paused.env), /did not report a new, unpaused first record/);
+  assert.equal(paused.f.repo.variables.has('FACTORY_CONTROL_ISSUE'), false);
+});
+
 test('control init refuses when it is already initialised, not installed yet, unsigned, or the issue is not the factory\'s', async () => {
   const set = controlWorld();
   await assert.rejects(controlInit(set.host, set.env), /already "3"/);

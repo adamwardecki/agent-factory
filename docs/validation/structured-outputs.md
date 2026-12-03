@@ -69,7 +69,7 @@ A review begins `<!-- factory:review {"blocking":1,"nits":1,"sha":"<head>","atte
 ## What Task 5.3 must know
 
 - Compatibility is `acceptProtocol` plus `sameRelease`; `checkCompatibility` should reuse them and `readReleaseManifest`, not restate them. A legacy (protocol-less) attempt is accepted only below state 3, so a downgrade from this release to the state-2 release must wait until no running attempt carries a protocol (state 3 is unreadable to it, and `versionFor` writes 3 for every running attempt).
-- The runtime guards are authoritative: a protocol mismatch at prepare, publish or the router stops the work even when a caller PR was merged by hand. The verify workflow's prepare now receives `factory-sha` (no pause is captured there, as before) and fails the same named step on a pin or protocol mismatch.
+- The runtime guards are authoritative: a protocol mismatch at prepare, publish or the router stops the work even when a caller PR was merged by hand. The verify workflow's prepare now receives `factory-sha` and, since review, the caller's `paused` and `control_issue` (a pause stops verify at prepare, as it stops the agent stages), and fails the same named step on a pin or protocol mismatch.
 - Active attempts under a protocol are state 3. An upgrade that moves from this release to a later one must treat them as the drain case: a stopped attempt's state is no longer an attempt.
 - The doctor and the upgrade read `release.json` of the pinned and target commits; the new manifest has `structured-outputs`, `outputVersions [1, 2]`, `stateReadVersions [1, 2, 3]`.
 - Pending live gates 9 to 14 above are the evidence the platform-dependent parts need before anything is called verified; none was run.

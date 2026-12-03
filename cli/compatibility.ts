@@ -67,9 +67,18 @@ export function inferManifest(versions: { interface: number; state: number }, ca
 export async function releaseAt(factory: Gh, sha: string): Promise<{ manifest: ReleaseManifest; inferred: boolean }> {
   const declared = await releaseManifest(factory, sha);
   if (declared !== null) return { manifest: declared, inferred: false };
-  const callers: string[] = [];
-  for (const name of CALLERS) if ((await readRepoFile(factory, `templates/${name}`, sha)) !== null) callers.push(name);
-  return { manifest: inferManifest(await releaseVersions(factory, sha), callers), inferred: true };
+  return { manifest: (await legacyRelease(factory, sha)).manifest, inferred: true };
+}
+
+// A release from before manifests: the caller templates that exist at `sha` (name -> text) and the manifest inferred from them and
+// the release's constants. The one place that inference is made, for `releaseAt` and for `resolveRelease` (cli/release.ts) alike.
+export async function legacyRelease(factory: Gh, sha: string): Promise<{ manifest: ReleaseManifest; templates: Record<string, string> }> {
+  const templates: Record<string, string> = {};
+  for (const name of CALLERS) {
+    const text = await readRepoFile(factory, `templates/${name}`, sha);
+    if (text !== null) templates[name] = text;
+  }
+  return { manifest: inferManifest(await releaseVersions(factory, sha), Object.keys(templates)), templates };
 }
 
 // Why `to` does not read a repository's configuration, or null.

@@ -23,9 +23,10 @@ PR head**. It does not say the repository's required checks, branch protection o
 ## Failures and their recoveries
 
 A failed run is classified by the router from the run's jobs and from the factory's own named steps, never from agent files,
-logs or a dispatched report's text. A step the factory does not know is an `unknown` failure and **blocks with the run
-link**: a failing command proves the step failed, not why. Only red typecheck, lint or tests on the PR head reach the code
-fixer. The text in the last column is the factory's own sentence for that recovery action (`router/failure.ts`).
+logs or a dispatched report's text. A step the factory does not know is an `unknown` failure: a failing command proves the
+step failed, not why. It is **retried within `maxAttempts`** (a transient API error, a lost push lease or a failed checkout
+clears on its own), and the last attempt **blocks with the run link**. A run with no result blocks at once. Only red
+typecheck, lint or tests on the PR head reach the code fixer. The text in the last column is the factory's own sentence for that recovery action (`router/failure.ts`).
 
 | Code | Category | What the router does | What it means | Recovery action and text |
 |---|---|---|---|---|
@@ -38,7 +39,8 @@ fixer. The text in the last column is the factory's own sentence for that recove
 | `head-moved` | infrastructure | retries, one attempt spent | The PR head moved after the router checked it; the stage runs again on the new head. | `retry-stage`: The factory runs the stage again. |
 | `pin-mismatch` | environment | blocks | An installed caller workflow pins a different factory commit than the release that is running. | `reconcile-callers`: Make every installed caller workflow pin the same factory commit (`upgrade` re-renders them together), then the stage can run. |
 | `caller-interface` | environment | blocks | The installed caller workflows speak a different interface than this release. | `upgrade-callers`: Re-render the caller workflows for the release this repo pins (`upgrade`). |
-| `dependency-policy` | environment | blocks | The branch changes dependency inputs (or the install is not frozen), which the factory rejects before running any of its code. | `resolve-dependencies`: The factory does not change dependencies, and rejected this before running any of the branch's code. Remove the dependency change (manifest dependency fields, lockfiles, registry settings, requirements files) from the pull request or land it in a separate change on the default branch; if the branch merely forked before the default branch changed its dependencies, rebase it onto the default branch (or update it from it). For configuration version 2 keep the install frozen (`npm ci`, or `pip install --require-hashes -r <file>`). No code fix was attempted and no fix round was spent. |
+| `dependency-stale` | environment | goes to the rebase fixer (within `maxRebases`), no attempt or fix round spent | The default branch changed a dependency input after the branch forked, so the head was not run; the factory rebases the branch next. | `await-rebase`: The fixer rebases the branch onto the default branch next; no fix round is spent. |
+| `dependency-policy` | environment | blocks | The branch changes dependency inputs (or the install is not frozen), which the factory rejects before running any of its code. | `resolve-dependencies`: The factory does not change dependencies, and rejected this before running any of the branch's code. Remove the dependency change (manifest dependency fields, lockfiles, registry settings, requirements files) from the pull request or land it in a separate change on the default branch. For configuration version 2 keep the install frozen (`npm ci`, or `pip install --require-hashes -r <file>`). No code fix was attempted and no fix round was spent. |
 | `runtime-setup` | environment | blocks | Setting up the language runtime failed. | `fix-environment`: Correct the repository's setup (the install command and runtimes in `.github/factory.json`, or what they install). No code fix was attempted and no fix round was spent. |
 | `agent-setup` | environment | blocks | Installing dependencies or setting up the agent failed before the agent started. | `fix-environment`: Correct the repository's setup (the install command and runtimes in `.github/factory.json`, or what they install). No code fix was attempted and no fix round was spent. |
 | `sandbox-install` | environment | blocks | Installing the sandbox failed before any check ran. | `fix-environment`: Correct the repository's setup (the install command and runtimes in `.github/factory.json`, or what they install). No code fix was attempted and no fix round was spent. |
@@ -47,9 +49,9 @@ fixer. The text in the last column is the factory's own sentence for that recove
 | `lint-failed` | tests | goes to the fixer | The configured lint failed on the PR head. | `await-fixer`: The fixer runs next. |
 | `tests-failed` | tests | goes to the fixer | The configured tests failed on the PR head. | `await-fixer`: The fixer runs next. |
 | `output-contract` | output-contract | retries, one attempt spent | The agent's output did not meet the stage's contract, so nothing was published. | `retry-stage`: The factory runs the stage again. |
-| `agent-failed` | unknown | blocks | The agent step failed for a reason the factory cannot classify. | `inspect-run`: Read the linked run to see what happened. |
-| `publish-failed` | unknown | blocks | The publish step failed before it finished. | `inspect-run`: Read the linked run to see what happened. |
-| `step-failed` | unknown | blocks | A step failed that the factory does not classify. | `inspect-run`: Read the linked run to see what happened. |
+| `agent-failed` | unknown | retries, one attempt spent | The agent step failed for a reason the factory cannot classify. | `retry-stage`: The factory runs the stage again. |
+| `publish-failed` | unknown | retries, one attempt spent | The publish step failed before it finished. | `retry-stage`: The factory runs the stage again. |
+| `step-failed` | unknown | retries, one attempt spent | A step failed that the factory does not classify. | `retry-stage`: The factory runs the stage again. |
 | `no-result` | unknown | blocks | The run ended without a result the factory can verify. | `inspect-run`: Read the linked run to see what happened. |
 
 After you have acted, comment `/retry` on a blocked issue. **A retry is a new attempt**: it gets a new attempt id, and
@@ -62,7 +64,7 @@ nothing from the old attempt (an artifact, a late run report, a publish still in
 | `credential` | Claude refused the credential | Renew it (`claude setup-token`, `gh secret set CLAUDE_CODE_OAUTH_TOKEN`), then `/retry` |
 | `environment` | Setup failed (install, runtime, sandbox, caller pins or interface, dependency policy) | Fix what the failed step names; no code-fix round was spent. Then `/retry` |
 | `cancelled` | A person, a pause with `--cancel-active`, or a timeout cancelled the run | Read the run link; `/retry` after `resume`. A cancelled run is never restarted automatically |
-| `unclassified` | A failure nothing the factory checks explains | Read the run link; `/retry` once understood |
+| `unclassified` | A run with no result, or a failure that names another attempt or stage | Read the run link; `/retry` once understood |
 | `waits` | The stage waited 24 times in a row (about a day) without a run getting through | Renew or wait for the subscription, or find why the run is refused, then `/retry` |
 | `rounds`, `rebases`, `attempts` | A cap was reached (`limits` in `factory.json`) | Read the last run or review; `/retry` gives the fixer a fresh set of rounds |
 | `stuck` | A stage made no progress for 90 minutes, or a waiting issue lost what it was waiting to run | Read the issue's state comment and the last run link; `/retry` restarts it as a new attempt |
@@ -125,8 +127,9 @@ read the control stops the write too.
   reconciled idempotently later. The CLI never promises zero writes after it returns.
 - Within a compound publish, the next guard stops the next write, not the one already sent.
 - A pause that is "variable only" is weaker than one that is confirmed, and `status` shows which.
-- Deleting or editing the newest control record rolls the record back (see [security](security.md)); the run summaries list
-  each record's revision and comment id so it is visible.
+- Deleting a factory comment from the control issue, or editing a record, breaks the control: the factory reads as paused
+  (fail closed) until the control issue is replaced (below). A deletion is read from the issue's `comment_deleted` timeline
+  events, and an edited or deleted record in the middle cuts the chain; neither can roll the record back to "unpaused".
 
 **`--cancel-active`** also cancels the factory's own queued and in-progress stage runs (verified to be its own), and reports a
 cancellation that failed apart from the pause. A cancelled run blocks its issue as `cancelled`, spends no attempt and no fix
@@ -252,7 +255,9 @@ cannot compute the next revision, so the pause stays "variable only". Other cons
 
 1. Keep the factory stopped with the variable, which needs no workflow: `gh variable set FACTORY_PAUSED --body 1 --repo OWNER/REPO`.
 2. Unset the pointer: `gh variable delete FACTORY_CONTROL_ISSUE --repo OWNER/REPO`. With no pointer there is no record, so
-   only the variable pauses.
+   only the variable pauses. Close the old control issue (`gh issue close N --repo OWNER/REPO`): `init` offers an open
+   factory issue titled "Factory control record" back only when it holds exactly one unpaused first record, and refuses
+   while a broken one is open.
 3. Run `$FACTORY init --yes --repo OWNER/REPO`: it dispatches the control workflow's `init`, requires a new unpaused revision-1
    record, checks the new issue was authored by the bot, and only then sets `FACTORY_CONTROL_ISSUE`. If it cannot set it,
    set the printed issue number by hand.

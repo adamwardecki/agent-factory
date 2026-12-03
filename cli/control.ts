@@ -601,7 +601,8 @@ export async function controlInit(h: Host, env: ControlEnv = realControlEnv()): 
   if (!(await secretNames(h.gh)).includes(SIGNING_SECRET)) throw new Error(`the ${SIGNING_SECRET} secret is missing, and the record is signed with it`);
   const { report, run } = await fetchControlReport(h, env.nonce(), 'init', env);
   const c = report.control;
-  if (c.issue === null || c.rev !== 1 || c.paused || c.result !== 'written') throw new Error(`the control workflow did not report a new, unpaused first record (${c.result}, rev ${c.rev ?? 'none'}); ${CONTROL_ISSUE_VARIABLE} was not set (${run.url})`);
+  // 'unchanged': an earlier init created the issue and its first record, and this one found it (router/control-main.ts earlierInit).
+  if (c.issue === null || c.rev !== 1 || c.paused || (c.result !== 'written' && c.result !== 'unchanged')) throw new Error(`the control workflow did not report a new, unpaused first record (${c.result}, rev ${c.rev ?? 'none'}); ${CONTROL_ISSUE_VARIABLE} was not set (${run.url})`);
   // The workflow cannot set variables. Before this one is set, check with the CLI's own credential that the issue is what
   // the report says: the factory's own.
   const issue = await h.gh.call('GET', `/repos/${h.gh.repo}/issues/${c.issue}`);
@@ -616,7 +617,7 @@ export async function controlInit(h: Host, env: ControlEnv = realControlEnv()): 
   } catch (err) {
     throw new Error(`${errorText(err).split('\n')[0]}${await closeOrphan(h, c.issue)}`);
   }
-  return [`created control issue #${c.issue} (record rev 1, verified by the control workflow: ${run.url}) and set ${CONTROL_ISSUE_VARIABLE}=${c.issue}`];
+  return [`${c.result === 'written' ? 'created' : 'found the earlier init\'s'} control issue #${c.issue} (record rev 1, verified by the control workflow: ${run.url}) and set ${CONTROL_ISSUE_VARIABLE}=${c.issue}`];
 }
 
 // Closes the control issue an init created and could not use. A failure that might have set the variable (a 5xx) is

@@ -8,9 +8,9 @@ import { ControlBlocked } from '../router/control.ts';
 import type { Action, IssueSnapshot } from '../router/decide.ts';
 import { addLabel, createComment, type Gh, markReady, setStageLabel } from '../router/github.ts';
 import { type FactoryState, parseState, renderState } from '../router/markers.ts';
-import { type Apply, applyActions, classify, guardedGh, type MutationGuard, reportConfigError, stopOnlyGh } from '../router/mutations.ts';
+import { type Apply, applyActions, classify, guardedGh, type MutationGuard, reportConfigError, stopAnnouncements, stopOnlyGh } from '../router/mutations.ts';
 import type { Loaded } from '../router/snapshot.ts';
-import { ATTEMPT, controls, FAILURE, ISSUE, NOT_PAUSED, OTHER_SHA, PAUSED, RESULT, SHA, state, type World, world } from './guard-fixtures.ts';
+import { ATTEMPT, controls, FAILURE, ISSUE, NOT_PAUSED, OTHER_SHA, PAUSED, RESULT, SHA, stageCaller, state, type World, world } from './guard-fixtures.ts';
 
 const REPO = 'o/app';
 const COMMENTS = `POST /repos/${REPO}/issues/${ISSUE}/comments`;
@@ -174,7 +174,32 @@ test('a moved caller pin stops the router writing, for every issue, without more
   assert.deepEqual(reasons(blocked), ['pin-mismatch'], 'one block; the second action is skipped');
 });
 
-test('paused, only a stop persists: the blocked state, its labels and the cancellation', async () => {
+test('the caller pins are read once per default-branch commit, and read again when the branch moves', async () => {
+  const w = world(state('planning'));
+  const reads: string[] = [];
+  const counting: Gh = {
+    repo: w.gh.repo,
+    call: async (m, p, b) => {
+      if (m === 'GET' && p.includes('/contents/.github/workflows/')) reads.push(p);
+      return w.gh.call(m, p, b);
+    },
+  };
+  const c = controls({ ...w, gh: counting });
+  const a: Apply = { ref: 'main', dry: false, control: c.deps, factorySha: SHA };
+  const comment = (body: string): Action => ({ kind: 'comment', issue: ISSUE, body });
+  assert.deepEqual(await applyActions(a, loaded(state('planning')), [comment('one'), comment('two')]), []);
+  const once = reads.length;
+  assert.ok(once > 0 && once <= 4, `one read of each caller for the first write, none for the second (${once})`);
+  assert.ok(reads.every((r) => !r.endsWith('ref=main')), 'read at the commit that was checked, never at the branch name');
+  // An upgrade merged mid-run moves the branch: the next write reads the callers again and is stopped.
+  w.setFile('factory-stage.yml', stageCaller(OTHER_SHA));
+  const blocked = await applyActions(a, loaded(state('planning')), [comment('three')]);
+  assert.deepEqual(reasons(blocked), ['pin-mismatch']);
+  assert.ok(reads.length > once);
+  assert.equal(w.writes.length, 2);
+});
+
+test('paused, only a stop persists: the blocked state, its labels, the cancellation and its announcement', async () => {
   const w = world(state('building'));
   w.say('alice', '/stop');
   const stopped = state('blocked', { since: '2026-11-10T09:40:00.000Z', blockedFrom: 'building', blockedFor: 'stop', attempt: undefined });
@@ -184,9 +209,19 @@ test('paused, only a stop persists: the blocked state, its labels and the cancel
   });
   const actions: Action[] = [save(stopped), { kind: 'cancel', issue: ISSUE, workflow: 'build', attempt: ATTEMPT }, { kind: 'comment', issue: ISSUE, body: 'Factory stopped' }, { kind: 'dispatch', issue: ISSUE, workflow: 'build', attempt: ATTEMPT }];
   const blocked = await applyActions(a, loaded(state('building'), ['agent:building']), actions);
-  assert.deepEqual(w.writes, [COMMENTS, LABELS, unlabel('agent:building'), CANCEL]);
-  assert.deepEqual(reasons(blocked), ['control-unreadable'], 'the comment and dispatch are work, and the first block ends it');
+  assert.deepEqual(w.writes, [COMMENTS, LABELS, unlabel('agent:building'), CANCEL, COMMENTS], 'the announcement goes out with the stop');
+  assert.deepEqual(reasons(blocked), ['control-unreadable'], 'the dispatch is work, and is blocked');
   assert.ok(reads() > 0);
+});
+
+test('a comment is a stop announcement only after a stop save of the same issue in the same batch', () => {
+  const stopped = state('blocked', { blockedFrom: 'building', blockedFor: 'stop', attempt: undefined });
+  const announce: Action = { kind: 'comment', issue: ISSUE, body: 'Factory stopped' };
+  const before: Action = { kind: 'comment', issue: ISSUE, body: 'earlier' };
+  const other: Action = { kind: 'comment', issue: ISSUE + 1, body: 'elsewhere' };
+  const found = stopAnnouncements([before, save(stopped), announce, other]);
+  assert.deepEqual([...found], [announce]);
+  assert.equal(stopAnnouncements([save(state('blocked', { blockedFor: 'attempts' })), announce]).size, 0, 'another block is not a stop');
 });
 
 test('paused, a save that is not a stop writes nothing', async () => {

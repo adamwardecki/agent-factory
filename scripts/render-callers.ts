@@ -5,6 +5,7 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isEntryPoint } from '../cli/entry.ts';
 
 // The control caller (signed pause and resume records) is installed with the others: init, upgrade, the wizard and
 // doctor write and check every entry, and the guards refuse to write while any is missing or pinned elsewhere. The
@@ -33,7 +34,7 @@ export function callerVars(factoryRepo: string, factoryRef: string, sweepCron: s
   return { factory_repo: factoryRepo, factory_ref: factoryRef, sweep_cron: sweepCron };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isEntryPoint(import.meta.url)) {
   const [repo, ref, cron, outDir] = process.argv.slice(2);
   if (!repo || !ref || !cron || !outDir) throw new Error('usage: render-callers.ts <owner/repo of agent-factory> <factory_ref sha> <cron> <out dir>');
   const vars = callerVars(repo, ref, cron);

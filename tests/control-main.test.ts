@@ -249,6 +249,31 @@ test('control not initialised: pause and resume refuse, init creates the issue a
   assert.equal(state.broken, undefined);
 });
 
+test('init with the variable unset finds the issue an earlier init created instead of opening a second one', async () => {
+  const f = world();
+  const first = await go(f, { mode: 'init', controlIssue: undefined });
+  assert.match(first.lines.join('\n'), /result=written issue=4 rev=1/);
+  // The CLI failed before it set the variable, so init runs again.
+  const again = await go(f, { mode: 'init', controlIssue: undefined });
+  assert.equal(again.ok, true);
+  assert.match(again.lines.join('\n'), /mode=init result=unchanged issue=4 rev=1 comment=\d+ paused=false/);
+  assert.match(again.lines.join('\n'), /FACTORY_CONTROL_ISSUE to 4/);
+  assert.equal(f.repo.issues.length, 2, 'no second control issue');
+  assert.deepEqual(f.writes.filter((w) => w.startsWith('POST')), ['POST /repos/o/app/issues', 'POST /repos/o/app/issues/4/comments']);
+  // One under the same title that has moved on (paused) is not reused, and nothing new is opened either.
+  const moved = world();
+  await go(moved, { mode: 'init', controlIssue: undefined });
+  await go(moved, { mode: 'pause', controlIssue: '4' });
+  const refused = await go(moved, { mode: 'init', controlIssue: undefined });
+  assert.equal(refused.ok, false);
+  assert.match(refused.lines.join('\n'), /#4/);
+  assert.equal(moved.repo.issues.length, 2);
+  // A person's issue with the title is not the factory's.
+  const spoof = world();
+  spoof.repo.issues.push({ number: 9, labels: [], author: 'mallory', title: 'Factory control record', thread: [] });
+  assert.match((await go(spoof, { mode: 'init', controlIssue: undefined })).lines.join('\n'), /result=written issue=10 rev=1/);
+});
+
 test('init with the variable already set does not create a second issue: it checks and reports', async () => {
   const f = world();
   const out = await go(f, { mode: 'init' });

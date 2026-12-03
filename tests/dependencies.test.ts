@@ -222,6 +222,35 @@ test('a head behind the default branch is judged by what it changed, then held t
   assert.match(blocked(checkDependencyPolicy(py.run, pyMoved, pyHead, ENV)).reason, /rebase onto the default branch/);
 });
 
+test('a stale head is marked stale; a rebase fix is not held to staleness, but still to what the branch changed', () => {
+  const w = world({ 'package.json': PKG(), 'package-lock.json': 'one\n', 'src.txt': 'a\n' });
+  const fork = w.base;
+  const moved = w.commit({ 'package-lock.json': 'two\n' }, 'main moves on');
+  w.git('switch', '-q', '-c', 'branch', fork);
+  const head = w.commit({ 'src.txt': 'b\n' }, 'branch work');
+  const stale = checkDependencyPolicy(w.run, moved, head, ENV);
+  assert.equal(stale.ok === false && stale.stale, true, 'only behind: the router sends it to the rebase fixer');
+  assert.deepEqual(checkDependencyPolicy(w.run, moved, head, ENV, { allowStale: true }), { ok: true });
+  // The rebase fixer's gate, through prepare: a rebase passes, any other fix of the same head is stale.
+  assert.deepEqual(dependencyGate('fix', state(head, { stage: 'fixing', fixReason: 'rebase' }), moved, ENV, w.run), { ok: true });
+  const ciFix = dependencyGate('fix', state(head, { stage: 'fixing', fixReason: 'ci' }), moved, ENV, w.run);
+  assert.equal(ciFix.ok === false && ciFix.stale, true);
+  const verify = dependencyGate('verify', state(head), moved, ENV, w.run);
+  assert.equal(verify.ok === false && verify.stale, true);
+  // A branch that changed the lockfile itself is a dependency change, rebase or not, and is never marked stale.
+  const bad = w.commit({ 'package-lock.json': 'three\n' }, 'branch bumps');
+  const changed = checkDependencyPolicy(w.run, moved, bad, ENV, { allowStale: true });
+  assert.equal(changed.ok, false);
+  assert.equal(changed.ok === false && changed.stale, undefined);
+  assert.equal(blocked(dependencyGate('fix', state(bad, { stage: 'fixing', fixReason: 'rebase' }), moved, ENV, w.run)).paths[0], 'package-lock.json');
+  // Prepare writes the stale flag, not the change flag, and nothing that would start the stage.
+  const config = parseRepoConfig({ version: 1, roles: { queue: ['alice'] }, toolchain: { node: '24.x' }, commands: { install: 'npm ci', test: 'npm test' } });
+  const out = join(TMP, `output-${++counter}`);
+  writeFileSync(out, '');
+  assert.equal(releaseOrReject({ workflow: 'verify', attempt: 'mhs1abc', defaultBranch: 'main', baseSha: moved, branchSha: null, state: state(head) }, config, out, w.run, () => {}), false);
+  assert.equal(readFileSync(out, 'utf8'), 'dependency-stale=true\n');
+});
+
 test('a head with no common history with the baseline is compared with the baseline itself', () => {
   const w = world({ 'package.json': PKG() });
   w.git('switch', '-q', '--orphan', 'unrelated');

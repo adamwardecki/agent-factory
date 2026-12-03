@@ -72,11 +72,11 @@ async function run(w: World & { gh: Gh }, event: { name: string; payload: unknow
 const comment = (body: string, actor = 'alice') => ({ name: 'issue_comment', payload: { action: 'created', issue: { number: ISSUE }, comment: { body, user: { login: actor } } } });
 const sweep = { name: 'schedule', payload: {} };
 
-test('paused by the signed record, an authorized /stop persists the blocked state, its label and the cancellation, and nothing else', async () => {
+test('paused by the signed record, an authorized /stop persists the blocked state, its label, the cancellation and its announcement, and nothing else', async () => {
   const w = repo();
   w.say('alice', '/stop');
   await run(w, comment('/stop'));
-  assert.deepEqual(w.writes, [STATE_EDIT, LABELS, unlabel('agent:building'), CANCEL]);
+  assert.deepEqual(w.writes, [STATE_EDIT, LABELS, unlabel('agent:building'), CANCEL, COMMENTS]);
   assert.equal(process.exitCode, undefined, 'a pause is not a failure');
   const stopped = w.f.repo.issues.find((i) => i.number === ISSUE)?.thread?.find((c) => c.body.startsWith('<!-- factory:state'))?.body ?? '';
   assert.match(stopped, /factory:state/);
@@ -87,7 +87,7 @@ test('paused, a stop whose event never arrived is reconciled by the sweep', asyn
   const w = repo();
   w.say('alice', '/stop');
   await run(w, sweep);
-  assert.deepEqual(w.writes, [STATE_EDIT, LABELS, unlabel('agent:building'), CANCEL]);
+  assert.deepEqual(w.writes, [STATE_EDIT, LABELS, unlabel('agent:building'), CANCEL, COMMENTS]);
 });
 
 test('paused, /approve, /retry, queueing, a stranger\'s /stop and the sweep write nothing, and nothing dispatches', async () => {
@@ -115,7 +115,7 @@ test('the captured FACTORY_PAUSED value pauses the router even when the record s
   const w = repo(state('building'), ['agent:building'], 'resumed');
   w.say('alice', '/stop');
   await run(w, comment('/stop'), { FACTORY_PAUSED: '1' });
-  assert.deepEqual(w.writes, [STATE_EDIT, LABELS, unlabel('agent:building'), CANCEL]);
+  assert.deepEqual(w.writes, [STATE_EDIT, LABELS, unlabel('agent:building'), CANCEL, COMMENTS]);
 });
 
 test('with no readable control the router treats the factory as paused, still stops, and fails the run', async () => {
@@ -123,7 +123,7 @@ test('with no readable control the router treats the factory as paused, still st
   w.say('alice', '/stop');
   const down: World & { gh: Gh } = { ...w, gh: { repo: w.gh.repo, call: async (m, p, b) => (p === '/graphql' && String((b as { query?: string }).query).includes('before: $before') ? Promise.reject(new Error('GitHub answered 502')) : w.gh.call(m, p, b)) } };
   await run(down, comment('/stop'));
-  assert.deepEqual(w.writes, [STATE_EDIT, LABELS, unlabel('agent:building'), CANCEL]);
+  assert.deepEqual(w.writes, [STATE_EDIT, LABELS, unlabel('agent:building'), CANCEL, COMMENTS]);
   assert.equal(process.exitCode, 1, 'the guard could not tell, which someone should see');
 });
 
@@ -160,7 +160,7 @@ test('a running commit that is not a full SHA starts nothing, fails the run, and
   const w = repo(state('building', { protocol: { factorySha: SHA, outputVersion: 2, stateVersion: 3 } }), ['agent:building'], 'resumed');
   w.say('alice', '/stop');
   await run(w, comment('/stop'), { FACTORY_SHA: 'main' });
-  assert.deepEqual(w.writes, [STATE_EDIT, LABELS, unlabel('agent:building'), CANCEL], 'the stop is persisted and its run cancelled');
+  assert.deepEqual(w.writes, [STATE_EDIT, LABELS, unlabel('agent:building'), CANCEL, COMMENTS], 'the stop is persisted and its run cancelled');
   assert.equal(process.exitCode, 1, 'a router that cannot name its release is a failure to see');
   const idle = repo(null, ['agent:queued'], 'resumed');
   await run(idle, { name: 'issues', payload: { action: 'labeled', issue: { number: ISSUE }, label: { name: 'agent:queued' }, sender: { login: 'alice' } } }, { FACTORY_SHA: 'main' });

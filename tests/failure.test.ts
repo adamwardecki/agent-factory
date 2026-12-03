@@ -53,6 +53,8 @@ test('every spec category has a failure that lands in it, with a code, the faile
     ['pin mismatch', 'build', stage([step(S.prepare, 'success'), step(S.pinMismatch, 'failure')], 'skipped', 'skipped'), 'environment', 'pin-mismatch', S.pinMismatch],
     ['dependency change in a stage', 'fix', stage([step(S.prepare, 'success'), step(S.dependencyChange, 'failure')], 'skipped', 'skipped'), 'environment', 'dependency-policy', S.dependencyChange],
     ['dependency change in verify', 'verify', [{ name: 'verify / prepare', conclusion: 'failure', status: 'completed', steps: [step(S.prepare, 'success'), step(S.dependencyChange, 'failure')] }, { name: 'verify / verify', conclusion: 'skipped', status: 'completed', steps: [] }], 'environment', 'dependency-policy', S.dependencyChange],
+    ['stale head in a stage', 'fix', stage([step(S.prepare, 'success'), step(S.dependencyStale, 'failure')], 'skipped', 'skipped'), 'environment', 'dependency-stale', S.dependencyStale],
+    ['stale head in verify', 'verify', [{ name: 'verify / prepare', conclusion: 'failure', status: 'completed', steps: [step(S.prepare, 'success'), step(S.dependencyStale, 'failure')] }, { name: 'verify / verify', conclusion: 'skipped', status: 'completed', steps: [] }], 'environment', 'dependency-stale', S.dependencyStale],
     ['sandbox', 'verify', verifyJobs(true, [step(S.sandbox, 'failure')]), 'environment', 'sandbox-install', S.sandbox],
     ['factory runtime', 'verify', verifyJobs(true, [step(S.factoryRuntime, 'failure')]), 'environment', 'runtime-setup', S.factoryRuntime],
     ['factory runtime lookup', 'verify', verifyJobs(true, [step(S.factoryRuntime, 'success'), step(S.locateRuntime, 'failure')]), 'environment', 'runtime-setup', S.locateRuntime],

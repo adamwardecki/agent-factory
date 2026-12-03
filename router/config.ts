@@ -65,6 +65,9 @@ export const FAILURE_STEPS = {
   // Fails only when the dependency policy rejected the PR head, or a version-2 install that is not frozen (router/dependencies.ts):
   // nothing of the branch ran, and no resume cures it, so it blocks as environment without spending a fix round.
   dependencyChange: 'Dependency change rejected',
+  // Fails only when the PR head changed no dependency input itself but the default branch did after it forked: the router
+  // sends the issue to the rebase fixer (within maxRebases), spending no fix round.
+  dependencyStale: 'Branch is behind a dependency change',
   setupNode: 'Set up Node',
   setupPython: 'Set up Python',
   agentSetup: 'Set up the agent environment',

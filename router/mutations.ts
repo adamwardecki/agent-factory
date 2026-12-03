@@ -4,7 +4,8 @@
 // own reads), never retry, and fail closed: a guard that cannot read what it needs refuses.
 //
 // Two flavours. The work guard checks the pause, the installed caller pins and the issue. The stop guard is for the one
-// thing that must go through a pause: persisting an authorized /stop (its signed state, its label, its cancellation).
+// thing that must go through a pause: persisting an authorized /stop (its signed state, its label, its cancellation, and
+// the comment that announces it).
 // It never reads the control, so a control that cannot be read cannot hold a stop back, and its client can make only the
 // writes a stop needs: it cannot dispatch, publish or open a PR.
 //
@@ -25,6 +26,7 @@ import { type ConfigError, stageLabel } from './config.ts';
 import { ControlBlocked, type ControlDeps, checkAttempt, checkControl, checkPins, readFresh, stopPending } from './control.ts';
 import type { Action } from './decide.ts';
 import {
+  branchHead,
   cancelRun,
   createComment,
   dispatchStage,
@@ -43,6 +45,7 @@ import { currentRelease, protocolOf, protocolProblem, sameRelease } from './prot
 import type { PublishInput } from './publish.ts';
 import { sign } from './sign.ts';
 import type { Loaded } from './snapshot.ts';
+import { errorText } from './util.ts';
 
 export type MutationGuard = () => Promise<void>;
 
@@ -127,10 +130,29 @@ type Scope = { issue: number; pr: number | null; expected: () => FactoryState | 
 const canonical = (s: FactoryState | null): string | null => (s === null ? null : renderState(parseState(renderState(s)) ?? s));
 const sameState = (a: FactoryState | null, b: FactoryState | null): boolean => canonical(a) === canonical(b);
 
+// The default-branch commit whose installed callers were last found to pin the running release, per router run. The callers can
+// only change with a commit to the default branch, so a guard reads that branch's head (one request) and reads the four caller
+// files again only when it moved; it then reads them at that commit, never at the branch name, so what it compared is what it
+// cached. Only a pass is remembered: a mismatch or a failed read is read again by the next guard.
+const pinsCheckedAt = new WeakMap<Apply, string>();
+
+async function checkPinsAtHead(a: Apply): Promise<void> {
+  let head: string | null;
+  try {
+    head = await branchHead(a.control.gh, a.ref);
+  } catch (err) {
+    throw new ControlBlocked('pin-unreadable', `the default branch ${a.ref} could not be read, so the installed callers cannot be checked: ${errorText(err).split('\n')[0]}`);
+  }
+  if (head === null) throw new ControlBlocked('pin-unreadable', `the default branch ${a.ref} has no head, so the installed callers cannot be checked`);
+  if (pinsCheckedAt.get(a) === head) return;
+  await checkPins(a.control.gh, head, a.factorySha);
+  pinsCheckedAt.set(a, head);
+}
+
 function workGuard(a: Apply, scope: Scope | null): MutationGuard {
   return async () => {
     await checkControl(a.control);
-    await checkPins(a.control.gh, a.ref, a.factorySha);
+    await checkPinsAtHead(a);
     if (!scope) return;
     const fresh = await readFresh(a.control, scope.issue, scope.pr);
     if (!sameState(fresh.state, scope.expected())) throw new ControlBlocked('state-changed', `issue #${scope.issue}'s signed state is not the one this run loaded, so another run or a person changed it`);
@@ -149,8 +171,21 @@ function stopGuard(a: Apply, scope: Scope): MutationGuard {
   };
 }
 
-// The save that persists a /stop: the only router write that goes through a pause.
+// The save that persists a /stop: with its announcement, the only router write that goes through a pause.
 export const isStopSave = (x: Action): boolean => x.kind === 'save' && x.state.stage === 'blocked' && x.state.blockedFor === 'stop';
+
+// The comment that announces a stop: a comment on an issue whose stop save comes earlier in the same batch. It is written in
+// the stop's context (stopOnlyGh, behind stopGuard), so a pause does not swallow it: no later run would post it, because the
+// issue is already blocked by then. `actions` is the batch in order.
+export function stopAnnouncements(actions: readonly Action[]): Set<Action> {
+  const stopped = new Set<number>();
+  const out = new Set<Action>();
+  for (const x of actions) {
+    if (isStopSave(x)) stopped.add(x.issue);
+    else if (x.kind === 'comment' && stopped.has(x.issue)) out.add(x);
+  }
+  return out;
+}
 
 // Applies the actions, each write behind its guard. Returns what was blocked. A block that holds for everything (a pause,
 // an unreadable control, a moved pin) ends all work but still lets a stop and a cancellation through; a block on one
@@ -159,11 +194,12 @@ export async function applyActions(a: Apply, loaded: Map<number, Loaded>, action
   const blocked: ControlBlocked[] = [];
   const expected = new Map<number, FactoryState | null>([...loaded].map(([n, l]) => [n, l.snap.state]));
   const skipped = new Set<number>();
+  const announcements = stopAnnouncements(actions);
   let halted = false;
   for (const x of actions) {
     console.log(`${a.dry ? '[dry run] ' : ''}${JSON.stringify(x)}`);
     if (a.dry) continue;
-    const stop = isStopSave(x);
+    const stop = isStopSave(x) || announcements.has(x);
     if (skipped.has(x.issue) || (halted && x.kind !== 'cancel' && !stop)) {
       console.log(`Skipped ${x.kind} on #${x.issue}: an earlier write was blocked.`);
       continue;

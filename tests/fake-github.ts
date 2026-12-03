@@ -29,7 +29,8 @@ export type FakeRepo = {
   variables: Map<string, string>;
   // comments: bodies from the bot, for the REST listing. thread: comments with an author, for the control-record tests
   // (REST login style: a bot is "github-actions[bot]"); author is the issue's own author, the bot by default.
-  issues: { number: number; labels: string[]; comments?: string[]; author?: string; thread?: FakeComment[] }[];
+  // deleted: the authors of comments deleted from the issue, as its comment_deleted timeline events name them ('' for a ghost).
+  issues: { number: number; labels: string[]; comments?: string[]; author?: string; title?: string; thread?: FakeComment[]; deleted?: string[] }[];
   // login -> GitHub role, for GET /collaborators/{login}/permission; a login not listed answers 404.
   collaborators?: Map<string, string>;
   pulls: { number: number; head: string; base: string; title: string; body: string; state: 'open' | 'closed' }[];
@@ -139,6 +140,7 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
               pageInfo: { hasPreviousPage: start > 0, startCursor: `c${start}` },
               nodes: all.slice(start, end).map((c, i) => ({ databaseId: start + i + 1, author: actor(c.author), body: c.body })),
             },
+            deletions: { totalCount: (issue.deleted ?? []).length, nodes: (issue.deleted ?? []).slice(0, 100).map((login) => ({ deletedCommentAuthor: actor(login) })) },
           },
         },
       },
@@ -241,7 +243,7 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
     }
     if (route === `${R}/issues` && method === 'POST') {
       const number = Math.max(0, ...repo.issues.map((i) => i.number)) + 1;
-      repo.issues.push({ number, labels: [], author: 'github-actions[bot]', thread: [] });
+      repo.issues.push({ number, labels: [], author: 'github-actions[bot]', title: String(b.title ?? ''), thread: [] });
       return { number };
     }
     m = new RegExp(`^${R}/collaborators/([^/]+)/permission$`).exec(route);
@@ -251,8 +253,11 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
     }
     if (route === `${R}/issues`) {
       if (Number(q.get('page') ?? '1') > 1) return [];
+      const show = (i: (typeof repo.issues)[number]) => ({ number: i.number, title: i.title ?? '', user: { login: i.author ?? 'alice' }, labels: i.labels.map((n) => ({ name: n })) });
+      // Without a label filter: every issue (all fake issues are open), as a listing shows them.
+      if (!q.has('labels')) return repo.issues.map(show);
       const label = q.get('labels') ?? '';
-      return repo.issues.filter((i) => i.labels.includes(label)).map((i) => ({ number: i.number, labels: i.labels.map((n) => ({ name: n })) }));
+      return repo.issues.filter((i) => i.labels.includes(label)).map(show);
     }
     if (route === `${R}/pulls`) {
       if (method === 'POST') {

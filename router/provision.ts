@@ -96,11 +96,15 @@ export function provisionPackageManager(pm: PackageManager, exec: Exec, where: W
   const run = (file: string, args: readonly string[]): string => exec(file, args, { cwd: where.scratch, env: environmentOf(where) });
   try {
     if (pm.name === 'npm') {
-      const empty = join(where.scratch, 'empty.npmrc');
+      // Two empty files, not one: npm 11 refuses to load the same file as both the user and the global configuration
+      // ("double-loading config ... as global, previously loaded as user") and exits before installing anything.
+      const userConfig = join(where.scratch, 'user.npmrc');
+      const globalConfig = join(where.scratch, 'global.npmrc');
       const cache = join(where.scratch, 'npm-cache');
-      writeFileSync(empty, '');
+      writeFileSync(userConfig, '');
+      writeFileSync(globalConfig, '');
       try {
-        run('npm', ['install', '--global', `npm@${pm.version}`, '--ignore-scripts', '--no-audit', '--no-fund', '--no-update-notifier', '--loglevel=error', '--cache', cache, '--userconfig', empty, '--globalconfig', empty]);
+        run('npm', ['install', '--global', `npm@${pm.version}`, '--ignore-scripts', '--no-audit', '--no-fund', '--no-update-notifier', '--loglevel=error', '--cache', cache, '--userconfig', userConfig, '--globalconfig', globalConfig]);
       } finally {
         rmSync(cache, { recursive: true, force: true });
       }

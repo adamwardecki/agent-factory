@@ -11,13 +11,15 @@
 //      its output contract. Whatever the protocol says is released as the `output-version` output (with `prepared-sha`, the commit that ran prepare), and written as
 //      <outDir>/output-contract for every stage, the one place an agent is told which contract it writes.
 //   6. For verify and fix, compares the gated PR head's dependency inputs with the baseline (router/dependencies.ts) in the clone at
-// REPO_DIR, and releases nothing when they differ (the dependency-change output).
+// REPO_DIR, and releases nothing when they differ (the dependency-change output, or dependency-stale when only the default branch
+// changed them after the head forked; a rebase fix is not held to that).
 // Env: GITHUB_TOKEN, GITHUB_REPOSITORY, FACTORY_SIGNING_KEY, FACTORY_AUTH_MODE, GITHUB_OUTPUT, and optionally FACTORY_SHA,
 // FACTORY_PAUSED, FACTORY_CONTROL_ISSUE and REPO_DIR (required by verify and fix).
 
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isEntryPoint } from '../cli/entry.ts';
 import { stale } from './attempt.ts';
 import { createAuthority } from './authority.ts';
 import { ATTEMPT, branchFor, CONFIG_PATH, RUN_WORKFLOWS, type RunWorkflow } from './config.ts';
@@ -138,7 +140,8 @@ export function dependencyGate(workflow: RunWorkflow, state: FactoryState, baseS
   const head = gatedHead(state, workflow);
   if (head === null) return checkInstallPolicy(env);
   if (git === null) throw new Error(`the ${workflow} stage needs a clone of the repository (REPO_DIR) to check the PR head's dependencies, and none was given`);
-  return checkDependencyPolicy(git, baseSha, head, env);
+  // A rebase fix is what cures a stale head, so it is not held to the stale comparison (checkDependencyPolicy).
+  return checkDependencyPolicy(git, baseSha, head, env, { allowStale: workflow === 'fix' && state.fixReason === 'rebase' });
 }
 
 // Releases the stage's outputs (what starts its jobs) or, when the dependency policy rejects it, only the rejection: no other output
@@ -150,7 +153,9 @@ export function releaseOrReject(p: Prepared, config: RepoConfig, outputFile: str
   const verdict = dependencyGate(p.workflow, p.state, p.baseSha, normalizeEnvironment(config), repo);
   if (!verdict.ok) {
     log(`::error::${verdict.reason}`);
-    appendFileSync(outputFile, 'dependency-change=true\n');
+    // A head that is only stale (the default branch changed its dependencies after it forked) fails another named step, which
+    // the router answers with the rebase fixer (FAILURE_STEPS.dependencyStale) instead of a block.
+    appendFileSync(outputFile, verdict.stale ? 'dependency-stale=true\n' : 'dependency-change=true\n');
     return false;
   }
   appendFileSync(outputFile, Object.entries(released).map(([k, v]) => `${k}=${v}\n`).join(''));
@@ -210,6 +215,7 @@ async function context(gh: Gh, issue: number, key: string, p: Prepared, config: 
     edits,
     mayNote: (l) => authority.known('queue', l),
     commands: normalizeEnvironment(config).commands,
+    workingDirectory: normalizeEnvironment(config).workingDirectory,
     commits: {
       defaultBranch: p.defaultBranch,
       base: p.baseSha,
@@ -260,7 +266,7 @@ async function main(): Promise<void> {
   writeInputs(outDir, p, { context: await context(gh, issue, key, p, config, comments), ciRunId: ci });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isEntryPoint(import.meta.url)) {
   main().catch((err: unknown) => {
     if (refuse(err, process.env.GITHUB_OUTPUT)) {
       console.log(`::notice::prepare refused to start: ${errorText(err).split('\n')[0]}`);

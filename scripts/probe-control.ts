@@ -7,6 +7,7 @@
 //      CONTEXT_PAUSED (the value of vars.FACTORY_PAUSED when the job started), GITHUB_OUTPUT, GITHUB_STEP_SUMMARY.
 
 import { appendFileSync } from 'node:fs';
+import { isEntryPoint } from '../cli/entry.ts';
 import { isPaused } from '../router/config.ts';
 import { readPauseValue } from '../router/control.ts';
 import { client, type Gh, GitHubError } from '../router/github.ts';
@@ -38,7 +39,7 @@ export async function probe(gh: Gh, o: ProbeOptions): Promise<Observation> {
   return { reads, contextPaused: isPaused(o.contextValue === '' ? undefined : o.contextValue) };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isEntryPoint(import.meta.url)) {
   const need = (n: string): string => {
     const v = process.env[n];
     if (!v) throw new Error(`${n} is not set`);

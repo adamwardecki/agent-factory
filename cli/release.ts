@@ -14,10 +14,9 @@ import { join } from 'node:path';
 import { readRepoFile } from '../router/github.ts';
 import type { ReleaseManifest } from '../router/release-manifest.ts';
 import { isRecord } from '../router/util.ts';
-import { CALLERS } from '../scripts/render-callers.ts';
-import { inferManifest } from './compatibility.ts';
+import { legacyRelease } from './compatibility.ts';
 import { checkRepo, type Host, repoFromRemote } from './host.ts';
-import { releaseManifest, releaseVersions, resolveCommit } from './repo.ts';
+import { releaseManifest, resolveCommit } from './repo.ts';
 
 export type ResolvedRelease = {
   repo: string; // owner/name of the factory repo the callers pin
@@ -38,14 +37,8 @@ export async function resolveRelease(h: Host, ref: string, o: { allowLegacy?: bo
   const sha = await resolveCommit(h.factory, ref);
   const declared = await releaseManifest(h.factory, sha);
   if (declared === null && o.allowLegacy !== true) throw new Error(`${h.factory.repo}@${sha} has no release.json, so what it installs is unknown; use a release that has one`);
+  if (declared === null) return { repo: h.factory.repo, sha, ...(await legacyRelease(h.factory, sha)), inferred: true };
   const templates: Record<string, string> = {};
-  if (declared === null) {
-    for (const name of CALLERS) {
-      const text = await readRepoFile(h.factory, `templates/${name}`, sha);
-      if (text !== null) templates[name] = text;
-    }
-    return { repo: h.factory.repo, sha, templates, manifest: inferManifest(await releaseVersions(h.factory, sha), Object.keys(templates)), inferred: true };
-  }
   for (const name of declared.callers) {
     const text = await readRepoFile(h.factory, `templates/${name}`, sha);
     if (text === null) throw new Error(`${h.factory.repo}@${sha} has no templates/${name}, which its release.json says it installs`);

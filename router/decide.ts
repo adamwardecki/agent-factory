@@ -337,17 +337,21 @@ function runFinished(issue: number, st: FactoryState, snap: IssueSnapshot, run: 
     }
   }
   if (expected === 'verify' && outcome === 'tests') return verified(issue, seen, snap, run, outcome, ctx);
-  return unsuccessful(issue, seen, run, outcome, expected, ctx);
+  return unsuccessful(issue, seen, snap, run, outcome, expected, ctx);
 }
 
 // A run that did not pass, other than red checks. What each outcome does:
 //   authentication  blocks at once and says how to renew the credential: retrying can't help until someone does.
 //   wait            a usage limit, a publish that stopped, a prepare that refused (a pause, a /stop, a newer attempt):
 //                   the factory did nothing wrong. No attempt is spent; the sweep runs the stage again after the usual delay.
-//   retry           the producer's output broke its contract, or the runner failed: the stage runs again and one attempt
-//                   is spent; the last allowed attempt blocks. Never a fix round.
-//   environment, cancelled, unclassified  block with the run link: a person has to look. Nothing is spent.
-function unsuccessful(issue: number, seen: FactoryState, run: RunSnapshot, outcome: Outcome, expected: RunWorkflow, ctx: Ctx): Action[] {
+//   retry           the producer's output broke its contract, the runner failed, or a factory step failed for a reason
+//                   it cannot name: the stage runs again and one attempt is spent; the last allowed attempt blocks with
+//                   the run link. Never a fix round.
+//   rebase          the head changed no dependency input but the default branch did after it forked: the rebase fixer
+//                   runs (within maxRebases), spending no attempt and no fix round.
+//   environment, cancelled, unclassified  block with the run link: a person has to look. Nothing is spent. Unclassified
+//                   is a run with no result, or a failure that names another attempt or stage.
+function unsuccessful(issue: number, seen: FactoryState, snap: IssueSnapshot, run: RunSnapshot, outcome: Outcome, expected: RunWorkflow, ctx: Ctx): Action[] {
   const f = run.failure;
   const why = (lead: string) => `${lead} Run: ${run.url}`;
   switch (outcome) {
@@ -365,7 +369,11 @@ function unsuccessful(issue: number, seen: FactoryState, run: RunSnapshot, outco
     case 'environment':
       return block(issue, seen, why(`${f?.summary ?? 'Setup failed.'}${f?.failedStep ? ` Failed step: ${f.failedStep}.` : ''} ${f ? RECOVERY_TEXT[f.recoveryAction] : ''}`.trim()), 'environment', ctx);
     case 'retry':
-      return fail(issue, seen, f?.summary ?? `the ${expected} run ended with "${run.conclusion}"`, ctx);
+      // The reason only shows if this was the last allowed attempt; then the block names the step and links the run.
+      return fail(issue, seen, why(`${f?.summary ?? `the ${expected} run ended with "${run.conclusion}"`}${f?.failedStep ? ` Failed step: ${f.failedStep}.` : ''}`), ctx);
+    case 'rebase':
+      // Nothing of the branch ran; the rebase fixer brings it onto the default branch's dependencies, within maxRebases.
+      return toFix(issue, seen, snap, 'rebase', ctx);
     case 'legacy':
       return fail(issue, seen, `the ${expected} run ended with "${run.conclusion}"`, ctx);
     default:

@@ -4,13 +4,15 @@
 // other than exactly "0" logs the actions and writes nothing.
 // Paused (the signed control record, a retired key, a broken control issue or the FACTORY_PAUSED value the caller
 // captured), or with a control that cannot be read, the router still reads and still processes an authorized /stop,
-// whether its event arrived or not: persisting the stop, its label and the cancellation are the only writes it makes.
+// whether its event arrived or not: persisting the stop, its label, the cancellation and the comment announcing it are the
+// only writes it makes.
 // Every write, in either mode, goes behind a guard that re-reads the control right before it (mutations.ts).
 // Env: GITHUB_REPOSITORY, GITHUB_TOKEN, FACTORY_SIGNING_KEY, FACTORY_SHA (the commit of the reusable workflow that is
 // running), GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, and optionally FACTORY_DRY_RUN, FACTORY_PAUSED,
 // FACTORY_CONTROL_ISSUE, FACTORY_AUTH_MODE.
 
 import { readFileSync } from 'node:fs';
+import { isEntryPoint } from '../cli/entry.ts';
 import { COMMAND_ROLES, createAuthority, holdsAny } from './authority.ts';
 import { ACTIVE_STAGES, CONFIG_PATH, ConfigError, isDryRun, issueForBranch, stageLabel } from './config.ts';
 import { ControlBlocked, type ControlDeps, checkControl } from './control.ts';
@@ -18,7 +20,7 @@ import { readControl } from './control-record.ts';
 import { type Action, type Ctx, decideEvent, type FactoryEvent, next, settle, stopOnly, sweep } from './decide.ts';
 import { parseEvent } from './events.ts';
 import { client, collaboratorRole, defaultBranch, type Gh, getRun, pullBranch, readRepoFile, runJobs } from './github.ts';
-import { type Apply, applyActions, isStopSave, reportConfigError } from './mutations.ts';
+import { type Apply, applyActions, isStopSave, reportConfigError, stopAnnouncements } from './mutations.ts';
 import { currentRelease, newAttemptProtocol } from './protocol.ts';
 import { parseAuthMode, parseRepoConfig, type RepoConfig } from './repo-config.ts';
 import { checkReport } from './report.ts';
@@ -140,8 +142,11 @@ export async function main(gh: Gh = client(env('GITHUB_TOKEN'), env('GITHUB_REPO
 
   let actions: Action[];
   if (held) {
-    // The stop itself and its cancellation; the comment that announces it is work, and waits for the resume.
-    actions = stopOnly(snaps, ctx, event ?? undefined).filter((x) => isStopSave(x) || x.kind === 'cancel');
+    // The stop itself, its cancellation and its announcement. Nothing else: no later run would post the announcement, since the
+    // issue is already blocked once the stop is saved.
+    const decided = stopOnly(snaps, ctx, event ?? undefined);
+    const announced = stopAnnouncements(decided);
+    actions = decided.filter((x) => isStopSave(x) || x.kind === 'cancel' || announced.has(x));
   } else if (event === null) {
     actions = sweep(snaps, ctx);
   } else {
@@ -154,7 +159,7 @@ export async function main(gh: Gh = client(env('GITHUB_TOKEN'), env('GITHUB_REPO
   if (held?.unverified || failed(blocked)) process.exitCode = 1;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isEntryPoint(import.meta.url)) {
   main().catch((err: unknown) => {
     console.error(errorText(err));
     process.exit(1);

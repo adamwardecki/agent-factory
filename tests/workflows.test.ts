@@ -239,7 +239,7 @@ test('the control issue and the running commit reach only the steps that guard w
 const INTERFACE_1: Record<string, string[]> = {
   router: ['interface!', 'dry_run', 'paused', 'control_issue', 'FACTORY_SIGNING_KEY!'],
   stage: ['interface!', 'stage!', 'issue!', 'attempt!', 'paused', 'control_issue', 'FACTORY_SIGNING_KEY!', 'CLAUDE_CODE_OAUTH_TOKEN!'],
-  verify: ['interface!', 'issue!', 'attempt!', 'FACTORY_SIGNING_KEY!'],
+  verify: ['interface!', 'issue!', 'attempt!', 'paused', 'control_issue', 'FACTORY_SIGNING_KEY!'],
   control: ['interface!', 'mode!', 'control_issue', 'nonce', 'FACTORY_SIGNING_KEY!'],
   setup: ['interface!', 'nonce', 'allow_model_usage', 'paused', 'control_issue', 'FACTORY_SIGNING_KEY!', 'CLAUDE_CODE_OAUTH_TOKEN'],
 };
@@ -267,7 +267,8 @@ test('the rendered stage caller pins one commit everywhere and passes the attemp
   assert.doesNotMatch(section(stage, 'verify'), /CLAUDE_CODE_OAUTH_TOKEN/, 'verify never gets the Claude credential');
   assert.equal(stage.match(/interface: 1/g)?.length, 2);
   assert.match(section(stage, 'stage'), /paused: \$\{\{ vars\.FACTORY_PAUSED \}\}\n\s+control_issue: \$\{\{ vars\.FACTORY_CONTROL_ISSUE \}\}/);
-  assert.doesNotMatch(section(stage, 'verify'), /control_issue|FACTORY_PAUSED/, 'verify guards nothing it writes');
+  // Verify runs the PR head's code, which is work: a pause must stop it at prepare as it stops every other stage.
+  assert.match(section(stage, 'verify'), /paused: \$\{\{ vars\.FACTORY_PAUSED \}\}\n\s+control_issue: \$\{\{ vars\.FACTORY_CONTROL_ISSUE \}\}/);
   assert.doesNotMatch(stage, /\$\$\{|[^$]\{factory/);
 });
 
@@ -372,8 +373,11 @@ test('Claude Code adds no co-author trailer to the agent\'s commits, and the ski
   }
   // The planner reads the issue with gh. Build and fix run the repo's tests, which have network: the job's token must
   // not be in their environment (sandbox trial, containment probe). Review needs no gh either.
-  assert.equal(plan.env, undefined);
-  assert.deepEqual(other.env, { GITHUB_TOKEN: '', GH_TOKEN: '' });
+  // Every stage keeps Bash in the workspace root after each command, so a `cd` into the configured working directory cannot move
+  // where later commands, git or the .factory/out files land.
+  assert.deepEqual(plan.env, { CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: '1' });
+  assert.deepEqual(other.env, { GITHUB_TOKEN: '', GH_TOKEN: '', CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: '1' });
+  assert.match(stage, /CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: '1' \}\n\s+with:\n\s+claude_code_oauth_token/, 'and in the agent step\'s own environment');
   for (const skill of ['skills/factory-build/SKILL.md', 'skills/factory-fix/SKILL.md']) {
     assert.match(read(skill), /no Co-authored-by trailer/, skill);
   }
@@ -621,10 +625,10 @@ test('every step the router classifies a failed run by exists, under that name, 
   const stage = read('.github/workflows/stage.yml');
   const verify = read('.github/workflows/verify.yml');
   const has = (yml: string, job: string, name: string) => assert.match(section(yml, job), new RegExp(`- name: ${name}\\n`), `${job}: ${name}`);
-  for (const name of [FS.callerInterface, FS.prepare, FS.refused, FS.pinMismatch, FS.dependencyChange]) has(stage, 'prepare', name);
+  for (const name of [FS.callerInterface, FS.prepare, FS.refused, FS.pinMismatch, FS.dependencyChange, FS.dependencyStale]) has(stage, 'prepare', name);
   for (const name of [FS.setupNode, FS.setupPython, FS.agentSetup, FS.headCheck, FS.agent, CREDENTIAL_STEP, LIMIT_STEP]) has(stage, 'agent', name);
   for (const name of [FS.publish, FS.contract, STOPPED_STEP]) has(stage, 'publish', name);
-  for (const name of [FS.callerInterface, FS.prepare, FS.refused, FS.pinMismatch, FS.dependencyChange]) has(verify, 'prepare', name);
+  for (const name of [FS.callerInterface, FS.prepare, FS.refused, FS.pinMismatch, FS.dependencyChange, FS.dependencyStale]) has(verify, 'prepare', name);
   for (const name of [FS.setupNode, FS.setupPython, FS.sandbox, FS.install, FS.typecheck, FS.lint, FS.test]) has(verify, 'verify', name);
 });
 
@@ -665,6 +669,12 @@ test('a dependency change fails its own named step after prepare, with the clone
     const step = prepare.slice(at, prepare.indexOf('\n      - ', at + 1) === -1 ? undefined : prepare.indexOf('\n      - ', at + 1));
     assert.match(step, /if: \$\{\{ steps\.prep\.outputs\.dependency-change == 'true' \}\}/, f);
     assert.match(step, /exit 1/, f);
+    // A head that is only behind a dependency change fails its own step, which the router answers with the rebase fixer.
+    const staleAt = prepare.indexOf(`- name: ${FS.dependencyStale}\n`);
+    assert.ok(staleAt > prepare.indexOf('uses: ./.factory-src/actions/prepare'), `${f}: the stale step is after the prepare action`);
+    const staleStep = prepare.slice(staleAt, prepare.indexOf('\n      - ', staleAt + 1) === -1 ? undefined : prepare.indexOf('\n      - ', staleAt + 1));
+    assert.match(staleStep, /if: \$\{\{ steps\.prep\.outputs\.dependency-stale == 'true' \}\}/, f);
+    assert.match(staleStep, /exit 1/, f);
   }
   // Only a fix reads the head in a stage run (verify always does); the planner, builder and reviewer need no clone.
   assert.match(section(read('.github/workflows/stage.yml'), 'prepare'), /if: \$\{\{ inputs\.stage == 'fix' \}\}\n\s+with: \{ path: target/);
@@ -672,7 +682,8 @@ test('a dependency change fails its own named step after prepare, with the clone
   assert.match(action, /dependency-change:\s*\{ value: '\$\{\{ steps\.prep\.outputs\.dependency-change \}\}' \}/);
   assert.match(action, /REPO_DIR: \$\{\{ github\.workspace \}\}\/target/);
   // The inputs of a rejected stage are never uploaded for an agent to read.
-  assert.match(action, /if: steps\.prep\.outputs\.refused != 'true' && steps\.prep\.outputs\.pin-mismatch != 'true' && steps\.prep\.outputs\.dependency-change != 'true'/);
+  assert.match(action, /dependency-stale:\s*\{ value: '\$\{\{ steps\.prep\.outputs\.dependency-stale \}\}' \}/);
+  assert.match(action, /if: steps\.prep\.outputs\.refused != 'true' && steps\.prep\.outputs\.pin-mismatch != 'true' && steps\.prep\.outputs\.dependency-change != 'true' && steps\.prep\.outputs\.dependency-stale != 'true'/);
 });
 
 test('the publish job judges a bundle by the environment prepare derived, not one it re-derives', () => {
@@ -983,9 +994,10 @@ test('the agent is told its output contract from prepare\'s artifact, for every 
   for (const f of SKILLS) assert.match(read(f), /\.factory\/output-contract/, f);
 });
 
-test('verify prepares under the running commit too, so a release that did not start the attempt cannot run it', () => {
+test('verify prepares under the running commit and the pause too, so a release that did not start the attempt, or a paused factory, cannot run it', () => {
   const verify = read('.github/workflows/verify.yml');
   assert.match(section(verify, 'prepare'), /factory-sha: \$\{\{ job\.workflow_sha \}\}/);
   assert.match(section(verify, 'prepare'), /- name: Installed callers do not match this release\n\s+if: \$\{\{ steps\.prep\.outputs\.pin-mismatch == 'true' \}\}/);
-  assert.doesNotMatch(section(verify, 'prepare'), /control-issue|paused:/, 'it still captures no pause: verify guards nothing it writes');
+  // A pause stops verify at prepare, before the PR head's code is installed or run.
+  assert.match(section(verify, 'prepare'), /paused: \$\{\{ inputs\.paused \}\}\n\s+control-issue: \$\{\{ inputs\.control_issue \}\}\n\s+factory-sha: \$\{\{ job\.workflow_sha \}\}/);
 });

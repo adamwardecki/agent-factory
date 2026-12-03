@@ -37,7 +37,8 @@ Commit SHA: to be filled in at publication (callers pin it). Upgrading from an e
   changes `FACTORY_DRY_RUN`.
 - **A normalized environment** shared by verify, setup verification and the agent install; configuration version 2 (one
   working directory, pinned setup scripts, pinned package managers) is **parsed but not advertised**.
-- **A dependency policy** (`unchanged`): a branch that changes dependency inputs is rejected before any of its code runs.
+- **A dependency policy** (`unchanged`): a branch that changes dependency inputs is rejected before any of its code runs; a
+  branch that is only behind a dependency change on the default branch goes to the rebase fixer instead.
 - **Structured stage outputs** (output contract 2): plan, review and completion results are validated JSON, persisted in signed
   state version 3, bound to the release and attempt that started them. Missing JSON never falls back to Markdown.
 - **Release and caller compatibility.** `release.json` (capabilities `fresh-control`, `failure-classification`,
@@ -51,7 +52,8 @@ Commit SHA: to be filled in at publication (callers pin it). Upgrading from an e
 
 - New installations still start in dry run, and **setup is verified before activation guidance is printed**; going live
   (`FACTORY_DRY_RUN=0`) is always your own explicit step.
-- An unknown failure now blocks with the run link instead of being retried; a timeout reads as a cancellation and blocks.
+- A failed factory step the factory cannot name is still retried within `maxAttempts`, and its last attempt now blocks with
+  the run link and the failed step; a run with no result blocks at once, and a timeout reads as a cancellation and blocks.
 - `upgrade` refuses a step that would strand an issue in flight, and a protocol-changing step needs the drain procedure.
 
 ### Not in this release (see "Deferred work" in [docs/design.md](docs/design.md))

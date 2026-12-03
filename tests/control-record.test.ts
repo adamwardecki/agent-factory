@@ -24,8 +24,8 @@ function chain(paused: boolean[], key = KEY): string[] {
   return bodies;
 }
 
-function repoWith(thread: FakeComment[], extra: { author?: string; number?: number } = {}) {
-  return fake(fakeRepo({ issues: [{ number: extra.number ?? ISSUE, labels: [], author: extra.author ?? BOT, thread }] }));
+function repoWith(thread: FakeComment[], extra: { author?: string; number?: number; deleted?: string[] } = {}) {
+  return fake(fakeRepo({ issues: [{ number: extra.number ?? ISSUE, labels: [], author: extra.author ?? BOT, thread, ...(extra.deleted ? { deleted: extra.deleted } : {}) }] }));
 }
 const read = (thread: FakeComment[], variable: string | undefined = String(ISSUE), key = KEY) => readControl(repoWith(thread).host.gh, key, variable);
 
@@ -108,7 +108,7 @@ test('forged control comments never change state', async () => {
   }
 });
 
-test('a replayed old body changes nothing and is listed once; a body whose prev does not chain is ignored', async () => {
+test('a replayed old body changes nothing and is listed once; a body whose prev does not chain breaks the control', async () => {
   const [r1, r2] = chain([false, true]);
   // r1 chains (it is rev 1), so the chain check does not reject it: it is the same record as comment 1, which stands.
   // It cannot reach the highest rev, so the paused rev 2 stays in force, and it is not listed a second time.
@@ -125,21 +125,46 @@ test('a replayed old body changes nothing and is listed once; a body whose prev 
   assert.equal(isPausedNow(resumed, undefined), false);
   assert.deepEqual(resumed.records?.map((x) => x.commentId), [1, 2, 3]);
   // The chain check itself: a signed record whose prev names a record that is not in the thread (a gap, a forged jump,
-  // or the tail of a divergent history) never counts, even with a higher rev and paused:false.
+  // or the tail of a divergent history) never counts, even with a higher rev and paused:false, and the cut chain breaks
+  // the control (paused): the writer only names records that exist, so a missing one was deleted or altered.
   const jump = signed(rec(9, 'f'.repeat(64), false));
   const jumped = await read([bot(r1 ?? ''), bot(r2 ?? ''), bot(jump)]);
-  assert.equal(jumped.record?.rev, 2);
-  assert.equal(jumped.record?.paused, true);
+  assert.equal(jumped.record, null);
+  assert.match(jumped.broken ?? '', /record 9 .*does not follow/);
+  assert.equal(isPausedNow(jumped, undefined), true);
   const elsewhere = signed(rec(2, recordHash(signed(rec(1, null, false, 'zed'))), false));
   const divergent = await read([bot(r1 ?? ''), bot(r2 ?? ''), bot(signed(rec(3, recordHash(elsewhere), false)))]);
-  assert.equal(divergent.record?.rev, 2);
-  assert.equal(divergent.record?.paused, true);
+  assert.equal(isPausedNow(divergent, undefined), true);
+  assert.match(divergent.broken ?? '', /does not follow/);
+});
+
+test('a deleted record rolls nothing back: a deleted factory comment, or a cut in the middle of the chain, breaks the control', async () => {
+  const [r1, r2, r3] = chain([false, true, false]);
+  // The newest (rev 2, paused) record is deleted: the chain that is left still links, so only the deletion event shows it.
+  const rolledBack = await readControl(repoWith([bot(r1 ?? '')], { deleted: [BOT] }).host.gh, KEY, String(ISSUE));
+  assert.equal(rolledBack.record, null);
+  assert.match(rolledBack.broken ?? '', /deleted from the control issue/);
+  assert.equal(isPausedNow(rolledBack, undefined), true);
+  // A deleted comment whose author GitHub no longer names counts as the factory's; a person deleting their own does not.
+  assert.equal(isPausedNow(await readControl(repoWith([bot(r1 ?? '')], { deleted: [''] }).host.gh, KEY, String(ISSUE)), undefined), true);
+  const chatter = await readControl(repoWith([bot(r1 ?? '')], { deleted: ['alice'] }).host.gh, KEY, String(ISSUE));
+  assert.equal(chatter.broken, undefined);
+  assert.equal(chatter.record?.rev, 1);
+  // More deletions than one page shows: the unseen ones count.
+  const many = await readControl(repoWith([bot(r1 ?? '')], { deleted: Array.from({ length: 101 }, () => 'alice') }).host.gh, KEY, String(ISSUE));
+  assert.match(many.broken ?? '', /1 comment/);
+  // A record deleted from the middle: rev 3 no longer follows anything, whatever the timeline says.
+  const cut = await read([bot(r1 ?? ''), bot(r3 ?? '')]);
+  assert.equal(isPausedNow(cut, undefined), true);
+  assert.match(cut.broken ?? '', /record 3/);
+  // The whole chain intact: nothing is broken.
+  assert.equal((await read([bot(r1 ?? ''), bot(r2 ?? ''), bot(r3 ?? '')])).broken, undefined);
 });
 
 test('a chain that does not reach rev 1 is no chain, and an issue with no valid record is paused', async () => {
   const [, r2, r3] = chain([false, true, false]);
   const headless = await read([bot(r2 ?? ''), bot(r3 ?? '')]);
-  assert.match(headless.broken ?? '', /no valid control record/);
+  assert.match(headless.broken ?? '', /record 2 .*does not follow/, 'its first record was deleted');
   assert.equal(isPausedNow(headless, undefined), true);
   const empty = await read([]);
   assert.match(empty.broken ?? '', /no valid control record/);
@@ -274,7 +299,7 @@ test('reading fails closed by throwing: forbidden, GraphQL errors, malformed pag
   const bodies = chain([false]).map(bot);
   const graphql = (answer: unknown): Gh => ({ repo: 'o/app', call: async () => answer });
   const page = (over: Record<string, unknown> = {}, issue: Record<string, unknown> = {}) => ({
-    data: { repository: { issue: { number: ISSUE, author: { login: 'github-actions', __typename: 'Bot' }, comments: { pageInfo: { hasPreviousPage: false, startCursor: 'c0' }, nodes: [], ...over }, ...issue } } },
+    data: { repository: { issue: { number: ISSUE, author: { login: 'github-actions', __typename: 'Bot' }, comments: { pageInfo: { hasPreviousPage: false, startCursor: 'c0' }, nodes: [], ...over }, deletions: { totalCount: 0, nodes: [] }, ...issue } } },
   });
   await assert.rejects(readControl({ repo: 'o/app', call: async () => Promise.reject(new GitHubError('forbidden', 403)) }, KEY, '7'), /forbidden/);
   await assert.rejects(readControl({ repo: 'o/app', call: async () => Promise.reject(new TypeError('fetch failed')) }, KEY, '7'), /fetch failed/);
@@ -283,6 +308,8 @@ test('reading fails closed by throwing: forbidden, GraphQL errors, malformed pag
   await assert.rejects(readControl(graphql({}), KEY, '7'), /malformed/);
   await assert.rejects(readControl(graphql(page({ pageInfo: undefined })), KEY, '7'), /malformed/);
   await assert.rejects(readControl(graphql(page({ nodes: 'nope' })), KEY, '7'), /malformed/);
+  await assert.rejects(readControl(graphql(page({}, { deletions: undefined })), KEY, '7'), /malformed: no deletion events/, 'deletions that cannot be read are not "none"');
+  await assert.rejects(readControl(graphql(page({}, { deletions: { nodes: [] } })), KEY, '7'), /malformed/);
   await assert.rejects(readControl(graphql(page({ pageInfo: { hasPreviousPage: true } })), KEY, '7'), /cursor/);
   await assert.rejects(readControl(graphql(page({ pageInfo: { hasPreviousPage: true, startCursor: 'c1' } })), KEY, '7'), /pages|cursor/, 'a cursor that never advances is cut off');
   // More comments than the bound allows: fail closed, not "paused", so a caller cannot mistake it for a state.

@@ -19,6 +19,7 @@
 
 import { appendFileSync, closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
+import { isEntryPoint } from '../cli/entry.ts';
 import { stale } from './attempt.ts';
 import { ATTEMPT, branchFor, ROUTER_LOGIN, STAGE_WORKFLOWS, type StageWorkflow } from './config.ts';
 import { type BundleOptions, ContractError, checkBundle, checkPlan, checkReview, checkText, type Git, gitIn, inert, MAX_BUNDLE_BYTES, MAX_TEXT, splitPr } from './contract.ts';
@@ -381,7 +382,7 @@ async function main(): Promise<void> {
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, stoppedOutput(result));
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isEntryPoint(import.meta.url)) {
   main().catch((err: unknown) => {
     console.error(err instanceof ContractError ? `Contract: ${err.message}` : err instanceof ControlBlocked ? `::error::${err.message} (${err.reason})` : errorText(err));
     // Like a stopped publish, an output that broke its contract exits cleanly with an output: the workflow fails a named

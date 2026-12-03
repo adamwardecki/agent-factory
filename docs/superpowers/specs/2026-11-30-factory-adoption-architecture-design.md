@@ -112,7 +112,8 @@ code, failedStep, retryable, summary, recoveryAction
 | Configured test/lint/typecheck failure on PR head | Enter the existing bounded fix loop |
 | Output validation failure | Retry the producing stage within its attempt limit, with validation diagnostics; never advance |
 | Confirmed transient runner/API failure | Retry the same stage within attempt limits, without consuming a code-fix round |
-| Cancellation or unknown failure | Block with run link; no automatic code fix |
+| Cancellation, or a run with no result | Block with run link; no automatic code fix |
+| Unknown failure of a factory step | Retry within `maxAttempts`, then block with run link; no automatic code fix |
 
 A failing command proves that step failed, not why. Only known structured signals justify infrastructure classification; do not infer causes from unrestricted log text. The same test failure on the default branch during setup blocks onboarding, rather than starting a fixer. A repository with no configured required test is not verified. Existing attempt, fix-round and rebase limits remain separate.
 

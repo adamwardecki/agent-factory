@@ -88,13 +88,15 @@ export function parseControlBody(body: string): ControlRecord | null {
 // they say. A record is chain-valid when it is rev 1 with no prev, or names the hash of an older chain-valid record
 // with the previous rev: a replayed old body fails there unless the record it names is still behind it, and even then
 // cannot outrank the highest rev. The effective record is the chain-valid one with the highest rev; two with the same
-// rev (a retried write) resolve to paused. A retired-key record newer than every ok one means the key was rotated.
+// rev (a retried write) resolve to paused. A retired-key record newer than every ok one means the key was rotated. A signed
+// record that does not link is a cut chain (its predecessor was deleted or altered), and makes the whole control broken.
 export function analyseControl(comments: readonly ControlComment[], issue: number, key: string): ControlState {
   const byRev = new Map<number, Map<string, ControlEntry>>();
   const records: ControlEntry[] = [];
   const parsed = new Map<string, ControlRecord>();
   let lastOk = -1;
   let lastRetired = -1;
+  let unlinked: number | null = null;
   comments.forEach((c, i) => {
     if (c.author !== ROUTER_LOGIN || !c.body.trimStart().startsWith(CONTROL_MARKER)) return;
     const r = parseControlBody(c.body);
@@ -109,7 +111,12 @@ export function analyseControl(comments: readonly ControlComment[], issue: numbe
     // A replay of a body already seen is the same record: the first comment stands, so a run summary lists it once.
     if (parsed.has(hash)) return;
     const linked = r.rev === 1 ? r.prev === null : r.prev !== null && byRev.get(r.rev - 1)?.has(r.prev) === true;
-    if (!linked) return;
+    // The writer only ever names a record that exists, so a signed record whose predecessor is not there had it deleted or
+    // altered: the chain was cut, and what is left could be a rollback. Fail closed.
+    if (!linked) {
+      unlinked ??= r.rev;
+      return;
+    }
     const entry: ControlEntry = { rev: r.rev, paused: r.paused, commentId: c.id, hash };
     if (!byRev.has(r.rev)) byRev.set(r.rev, new Map());
     byRev.get(r.rev)?.set(hash, entry);
@@ -117,6 +124,7 @@ export function analyseControl(comments: readonly ControlComment[], issue: numbe
     records.push(entry);
     lastOk = i;
   });
+  if (unlinked !== null) return { record: null, retired: false, issue, records, broken: `the signed control record ${unlinked} on issue #${issue} does not follow the record before it, which was deleted or altered; the chain cannot be trusted` };
   const top = Math.max(0, ...byRev.keys());
   const tied = [...(byRev.get(top)?.values() ?? [])];
   const chosen = tied.find((e) => e.paused) ?? tied.at(-1);
@@ -139,6 +147,10 @@ const QUERY = `query($owner: String!, $name: String!, $number: Int!, $before: St
         pageInfo { hasPreviousPage startCursor }
         nodes { databaseId author { login __typename } body }
       }
+      deletions: timelineItems(itemTypes: [COMMENT_DELETED_EVENT], first: 100) {
+        totalCount
+        nodes { ... on CommentDeletedEvent { deletedCommentAuthor { login __typename } } }
+      }
     }
   }
 }`;
@@ -153,13 +165,17 @@ const malformed = (what: string): never => {
   throw new Error(`the control issue's comments came back malformed: ${what}`);
 };
 
-// The comment pages, newest page first, each page oldest to newest; the issue's author comes with the first one.
+// The comment pages, newest page first, each page oldest to newest; the issue's author comes with the first one, and so does
+// `deletedFactoryComments`: how many comments by the factory's identity were deleted from the issue (GitHub keeps a
+// comment_deleted event, with the deleted comment's author, in the timeline). A deletion whose author GitHub no longer names
+// counts, and so does every one past the first hundred: the reader cannot tell them apart from a deleted record.
 // null when the issue does not exist (GraphQL answers NOT_FOUND for it, also for a pull request's number). Any other
 // failure throws: a control that cannot be read is never "not paused".
-export async function fetchThread(gh: Gh, issue: number): Promise<{ author: string; comments: ControlComment[] } | null> {
+export async function fetchThread(gh: Gh, issue: number): Promise<{ author: string; comments: ControlComment[]; deletedFactoryComments: number } | null> {
   const [owner = '', name = ''] = gh.repo.split('/');
   const pages: ControlComment[][] = [];
   let author = '';
+  let deletedFactoryComments = 0;
   let before: string | null = null;
   for (let fetched = 0; ; fetched++) {
     if (fetched >= CONTROL_MAX_PAGES) throw new Error(`the control issue has more than ${CONTROL_MAX_PAGES} pages of comments; its chain cannot be read`);
@@ -175,9 +191,16 @@ export async function fetchThread(gh: Gh, issue: number): Promise<{ author: stri
     const nodes = dig(found, 'comments', 'nodes');
     const info = dig(found, 'comments', 'pageInfo');
     if (!isRecord(found) || !Array.isArray(nodes) || !isRecord(info) || typeof info.hasPreviousPage !== 'boolean') return malformed('no comments page');
-    if (fetched === 0) author = actorLogin(dig(found, 'author'));
+    if (fetched === 0) {
+      author = actorLogin(dig(found, 'author'));
+      const deletions = dig(found, 'deletions', 'nodes');
+      const total = dig(found, 'deletions', 'totalCount');
+      if (!Array.isArray(deletions) || typeof total !== 'number') return malformed('no deletion events');
+      const named = rows(deletions).map((d) => actorLogin(dig(d, 'deletedCommentAuthor')));
+      deletedFactoryComments = named.filter((login) => login === '' || login === ROUTER_LOGIN).length + Math.max(0, total - named.length);
+    }
     pages.unshift(rows(nodes).map((n): ControlComment => ({ id: num(dig(n, 'databaseId')), author: actorLogin(dig(n, 'author')), body: str(dig(n, 'body')) })));
-    if (!info.hasPreviousPage) return { author, comments: pages.flat() };
+    if (!info.hasPreviousPage) return { author, comments: pages.flat(), deletedFactoryComments };
     const cursor = info.startCursor;
     if (typeof cursor !== 'string' || cursor === '') return malformed('more pages, but no cursor');
     if (cursor === before) return malformed('the cursor did not advance');
@@ -202,5 +225,10 @@ export async function readControl(gh: Gh, key: string, variable: string | undefi
   const thread = await fetchThread(gh, issue);
   if (thread === null) return { record: null, retired: false, broken: `the control issue #${issue} was not found` };
   if (thread.author !== ROUTER_LOGIN) return { record: null, retired: false, broken: `the control issue #${issue} was not created by the factory` };
-  return analyseControl(thread.comments, issue, key);
+  const state = analyseControl(thread.comments, issue, key);
+  // Deleting the newest record leaves a chain that still links, one record shorter: a rollback (to unpaused, say) that the chain
+  // alone cannot show. The control workflow never deletes a comment, so any deleted factory comment breaks the control: it is
+  // paused until a person opens a new control issue (docs/runbook.md).
+  if (thread.deletedFactoryComments > 0) return { ...state, record: null, retired: false, broken: `${thread.deletedFactoryComments} comment(s) by the factory were deleted from the control issue #${issue}, which could have rolled its record back` };
+  return state;
 }

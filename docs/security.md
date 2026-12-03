@@ -93,9 +93,11 @@ Pause is a **signed, hash-chained record on a control issue** written only by th
 variable as an additive fallback that can only add protection (a workflow's own token cannot read variables through the API:
 `docs/validation/control-reader.md`, gate FAILED, which is why the record exists). Limits stated, not hidden:
 
-- Deleting or editing the newest record (needs maintainer rights over bot comments) rolls control back to the previous
-  valid record. It is visible in the run summaries and not prevented. A rollback to an older "unpaused" record is the one
-  dangerous case.
+- Deleting or editing a record does not roll control back. An edited record fails its signature, and the record after it no
+  longer links, which breaks the control (paused). A deleted factory comment leaves a `comment_deleted` event naming its
+  author in the issue's timeline, and any such event for the factory's identity (or for an author GitHub no longer names)
+  breaks the control too. Recovery is a new control issue (runbook). What remains: someone able to delete bot comments
+  can stop the factory this way, which is a denial of service, never a way to unpause.
 - Anyone who can comment on the (unlocked) control issue can push the record past the reader's page bound. That makes every
   guard fail closed (the factory stops), which is a denial of service, never a way to unpause. Whether the control issue can be
   locked is gate 2 of `docs/validation/control-record.md` (PENDING).

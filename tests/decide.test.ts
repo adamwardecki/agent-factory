@@ -1361,16 +1361,47 @@ test('an environment failure of an agent stage blocks with the failed step, spen
   assert.match(comments(upgrade)[0] ?? '', /Re-render the caller workflows/);
 });
 
-test('an unclassified failure blocks with the run link and never starts the fixer', () => {
-  for (const code of ['step-failed', 'agent-failed', 'publish-failed', 'no-result'] as const) {
+test('a failed step the factory cannot name is retried within maxAttempts, never by the fixer, and the last attempt blocks with the run link', () => {
+  for (const code of ['step-failed', 'agent-failed', 'publish-failed'] as const) {
     const a = finished(snap(st('building', { attempts: 0 }), { pr: pr() }), failedRun('build', code, 'Some step'));
-    assert.deepEqual(stages(a), ['blocked'], code);
-    assert.equal(saves(a)[0]?.blockedFor, 'unclassified');
-    assert.equal(saves(a)[0]?.attempts, 0);
-    assert.match(comments(a)[0] ?? '', /https:\/\/example\.test\/runs\//);
-    assert.match(comments(a)[0] ?? '', /\/retry/);
+    assert.deepEqual(stages(a), ['building'], code);
+    assert.equal(saves(a)[0]?.attempts, 1, code);
+    assert.equal(saves(a)[0]?.failure?.code, code, 'the failure is kept for the status line');
+    assert.deepEqual(dispatches(a), [], 'the sweep runs it again after the delay');
+    const last = finished(snap(st('building', { attempts: 1 }), { pr: pr() }), failedRun('build', code, 'Some step'));
+    assert.deepEqual(stages(last), ['blocked'], code);
+    assert.equal(saves(last)[0]?.blockedFor, 'attempts');
+    assert.match(comments(last)[0] ?? '', /\/retry/);
+    assert.match(comments(last)[0] ?? '', /https:\/\/example\.test\/runs\//, 'the last attempt links the run');
+    assert.match(comments(last)[0] ?? '', /Failed step: Some step\./);
   }
-  assert.deepEqual(stages(finished(VERIFYING(), failedRun('verify', 'step-failed', 'Checkout'))), ['blocked']);
+  const v = finished(VERIFYING(), failedRun('verify', 'step-failed', 'Checkout'));
+  assert.deepEqual(stages(v), ['ci']);
+  assert.deepEqual(dispatches(v), [], 'a broken checkout is not red checks: the fixer does not run');
+});
+
+test('a head that is only behind a dependency change goes to the rebase fixer, spending no attempt or round, within maxRebases', () => {
+  for (const [from, wf] of [[VERIFYING(), 'verify'], [snap(st('fixing', { pr: 51, gatedSha: HEAD, round: 1, attempts: 0, fixReason: 'ci' }), { pr: pr() }), 'fix']] as const) {
+    const a = finished(from, failedRun(wf, 'dependency-stale', 'Branch is behind a dependency change'));
+    assert.deepEqual(stages(a), ['fixing'], wf);
+    assert.equal(saves(a)[0]?.fixReason, 'rebase', wf);
+    assert.equal(saves(a)[0]?.rebases, 1, wf);
+    assert.equal(saves(a)[0]?.attempts, 0, wf);
+    assert.equal(saves(a)[0]?.round, 1, `${wf}: no fix round`);
+    assert.deepEqual(dispatches(a), ['fix'], wf);
+  }
+  const capped = finished(snap(st('ci', { pr: 51, gatedSha: HEAD, round: 1, attempts: 0, rebases: 2 }), { pr: pr() }), failedRun('verify', 'dependency-stale'));
+  assert.equal(saves(capped)[0]?.blockedFor, 'rebases');
+});
+
+test('a run with no result blocks as unclassified with the run link and never starts the fixer', () => {
+  const a = finished(snap(st('building', { attempts: 0 }), { pr: pr() }), failedRun('build', 'no-result'));
+  assert.deepEqual(stages(a), ['blocked']);
+  assert.equal(saves(a)[0]?.blockedFor, 'unclassified');
+  assert.equal(saves(a)[0]?.attempts, 0);
+  assert.match(comments(a)[0] ?? '', /https:\/\/example\.test\/runs\//);
+  assert.match(comments(a)[0] ?? '', /\/retry/);
+  assert.deepEqual(stages(finished(VERIFYING(), failedRun('verify', 'no-result'))), ['blocked']);
 });
 
 test('a refused credential, a usage limit and a stopped publish route as they always did, from their failure', () => {
@@ -1497,13 +1528,13 @@ test('a failure object that does not belong to this run, or a success that carri
   const wrongStage = { ...other, failure: other.failure && { ...other.failure, stage: 'plan' as const } };
   assert.equal(saves(finished(snap(st('building'), { pr: pr() }), wrongStage))[0]?.blockedFor, 'unclassified');
   // 'success' with a failure attached is a contradiction, and a contradiction is not a success.
-  const mixed = run('build', 'success', { identity: ID, failure: failureOf('build', { code: 'step-failed', failedStep: '' }, ID) });
+  const mixed = run('build', 'success', { identity: ID, failure: failureOf('build', { code: 'no-result', failedStep: '' }, ID) });
   assert.deepEqual(stages(finished(snap(st('building'), { pr: pr() }), mixed)), ['blocked']);
 });
 
 test('/retry after an environment, cancelled or unclassified block runs the stage that stopped, and the failure goes', () => {
   for (const blockedFor of ['environment', 'cancelled', 'unclassified'] as const) {
-    const blocked = finished(snap(st('building'), { pr: pr() }), failedRun('build', blockedFor === 'environment' ? 'agent-setup' : blockedFor === 'cancelled' ? 'cancelled' : 'step-failed'));
+    const blocked = finished(snap(st('building'), { pr: pr() }), failedRun('build', blockedFor === 'environment' ? 'agent-setup' : blockedFor === 'cancelled' ? 'cancelled' : 'no-result'));
     const b = saves(blocked)[0];
     assert.equal(b?.blockedFor, blockedFor);
     assert.ok(b?.failure, 'the block keeps the failure for the status line');

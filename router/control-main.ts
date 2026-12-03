@@ -13,8 +13,9 @@
 
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isEntryPoint } from '../cli/entry.ts';
 import { type Authority, createAuthority, hasLevels, holdsAny, isBot, parseRoles, type Role, type Roles } from './authority.ts';
-import { CONFIG_PATH, ConfigError } from './config.ts';
+import { CONFIG_PATH, ConfigError, ROUTER_LOGIN } from './config.ts';
 import { isPausedNow } from './control.ts';
 import { CONTROL_ISSUE_VARIABLE, type ControlRecord, type ControlState, readControl, renderControlRecord } from './control-record.ts';
 import { baseReport, type ControlReport, factsOf, headLine, inspectControl, parseHead, REPORT_FILE, type Result } from './control-report.ts';
@@ -126,6 +127,31 @@ async function append(gh: Gh, key: string, issue: number, record: ControlRecord)
 // A record that follows the effective one, or the first of a new chain when none counts (a rotated key).
 const next = (s: ControlState, paused: boolean, actor: string, now: Date): ControlRecord => ({ version: 1, rev: (s.record?.rev ?? 0) + 1, prev: s.record ? (s.hash ?? null) : null, paused, actor, at: now.toISOString() });
 
+export const CONTROL_ISSUE_TITLE = 'Factory control record';
+// Pages of open issues, newest first (an orphan is recent), an init looks through for one an earlier init created.
+const INIT_SCAN_PAGES = 10;
+
+// An open control issue an earlier init created whose variable was never set (the CLI failed after the workflow ran, or init was
+// dispatched twice): the factory's own issue, under the title init gives it, holding exactly the first record, unpaused. It is
+// found by author and title only to be offered back to the same init; once the variable names it, nothing looks for it this way.
+// Anything else under that title (paused, more records, a broken chain) is not reused: init then refuses and a person decides.
+async function earlierInit(gh: Gh, key: string): Promise<{ issue: number; state: ControlState } | { refused: string } | null> {
+  for (let page = 1; page <= INIT_SCAN_PAGES; page++) {
+    const rows = await gh.call('GET', `/repos/${gh.repo}/issues?state=open&sort=created&direction=desc&per_page=100&page=${page}`);
+    if (!Array.isArray(rows)) throw new Error('the open issues came back malformed');
+    for (const r of rows) {
+      const n = num(dig(r, 'number'));
+      if (n === null || dig(r, 'pull_request') !== undefined || dig(r, 'user', 'login') !== ROUTER_LOGIN || dig(r, 'title') !== CONTROL_ISSUE_TITLE) continue;
+      const state = await readControl(gh, key, String(n));
+      const records = state.records ?? [];
+      if (state.broken === undefined && !state.retired && state.record?.rev === 1 && !state.record.paused && records.length === 1) return { issue: n, state };
+      return { refused: `the open issue #${n} looks like an earlier control issue but does not hold exactly one unpaused first record; close it, or set ${CONTROL_ISSUE_VARIABLE} to it if it is the one in use, then run init again` };
+    }
+    if (rows.length < 100) return null;
+  }
+  return null;
+}
+
 async function init(gh: Gh, key: string, run: ControlRun, now: Date): Promise<ControlOutcome> {
   if (run.controlIssue !== undefined && run.controlIssue !== '') {
     // Already initialised: never a second issue. Whatever is wrong with the first needs a person, not another init.
@@ -133,8 +159,12 @@ async function init(gh: Gh, key: string, run: ControlRun, now: Date): Promise<Co
     if (state.broken !== undefined || state.record === null) return out(false, ...describe('init', 'refused', state, `${CONTROL_ISSUE_VARIABLE} is set but the control record is unusable (${state.broken ?? 'no record counts with this key'}); fix or unset it, then run init again`));
     return out(true, ...describe('init', 'unchanged', state, 'the control record is already initialised'));
   }
+  // An earlier init that created the issue but whose variable was never set: offer that issue again, never a second one.
+  const earlier = await earlierInit(gh, key);
+  if (earlier !== null && 'refused' in earlier) return out(false, `init: refused: ${earlier.refused}`);
+  if (earlier !== null) return out(true, ...describe('init', 'unchanged', earlier.state, `an earlier init created control issue #${earlier.issue} and its variable was never set; next: set the repository variable ${CONTROL_ISSUE_VARIABLE} to ${earlier.issue} (the workflow cannot set variables)`));
   const res = await gh.call('POST', `/repos/${gh.repo}/issues`, {
-    title: 'Factory control record',
+    title: CONTROL_ISSUE_TITLE,
     body: 'Pause and resume records for the agent factory. Only the factory control workflow writes here: do not edit or delete its comments, and do not rely on this issue\'s labels or title. The repository variable `FACTORY_CONTROL_ISSUE` names this issue.',
   });
   const issue = num(dig(res, 'number'));
@@ -239,7 +269,7 @@ async function main(): Promise<void> {
   writeFileSync(join(dir, REPORT_FILE), `${JSON.stringify(report)}\n`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isEntryPoint(import.meta.url)) {
   main().catch((err: unknown) => {
     console.error(errorText(err));
     process.exit(1);

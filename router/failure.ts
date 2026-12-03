@@ -17,7 +17,7 @@ export type FailureStatus = (typeof FAILURE_STATUSES)[number];
 export const FAILURE_CATEGORIES = ['authentication', 'environment', 'tests', 'output-contract', 'infrastructure', 'unknown'] as const;
 export type FailureCategory = (typeof FAILURE_CATEGORIES)[number];
 // What a person is told to do, as an identifier the factory renders into its own words. Never a command from an agent.
-export const RECOVERY_ACTIONS = ['renew-credential', 'fix-environment', 'upgrade-callers', 'reconcile-callers', 'resolve-dependencies', 'await-fixer', 'retry-stage', 'wait-and-retry', 'resume-factory', 'inspect-run'] as const;
+export const RECOVERY_ACTIONS = ['renew-credential', 'fix-environment', 'upgrade-callers', 'reconcile-callers', 'resolve-dependencies', 'await-rebase', 'await-fixer', 'retry-stage', 'wait-and-retry', 'resume-factory', 'inspect-run'] as const;
 export type RecoveryAction = (typeof RECOVERY_ACTIONS)[number];
 
 export type RunIdentity = { attempt: string; runId: number; runAttempt: number; sourceSha: string };
@@ -54,6 +54,7 @@ const CODES = {
   'head-moved': fail('infrastructure', true, 'retry-stage', 'The PR head moved after the router checked it; the stage runs again on the new head.'),
   'pin-mismatch': fail('environment', false, 'reconcile-callers', 'An installed caller workflow pins a different factory commit than the release that is running.'),
   'caller-interface': fail('environment', false, 'upgrade-callers', 'The installed caller workflows speak a different interface than this release.'),
+  'dependency-stale': fail('environment', true, 'await-rebase', "The default branch changed a dependency input after the branch forked, so the head was not run; the factory rebases the branch next."),
   'dependency-policy': fail('environment', false, 'resolve-dependencies', 'The branch changes dependency inputs (or the install is not frozen), which the factory rejects before running any of its code.'),
   'runtime-setup': fail('environment', false, 'fix-environment', 'Setting up the language runtime failed.'),
   'agent-setup': fail('environment', false, 'fix-environment', 'Installing dependencies or setting up the agent failed before the agent started.'),
@@ -63,9 +64,11 @@ const CODES = {
   'lint-failed': fail('tests', false, 'await-fixer', 'The configured lint failed on the PR head.'),
   'tests-failed': fail('tests', false, 'await-fixer', 'The configured tests failed on the PR head.'),
   'output-contract': fail('output-contract', true, 'retry-stage', "The agent's output did not meet the stage's contract, so nothing was published."),
-  'agent-failed': fail('unknown', false, 'inspect-run', 'The agent step failed for a reason the factory cannot classify.'),
-  'publish-failed': fail('unknown', false, 'inspect-run', 'The publish step failed before it finished.'),
-  'step-failed': fail('unknown', false, 'inspect-run', 'A step failed that the factory does not classify.'),
+  // A factory step that failed for a reason it cannot name (a transient API error under a guard, a lost push lease, a checkout
+  // that failed, an agent that ran out of turns) is run again within limits.maxAttempts; the last attempt blocks with the run.
+  'agent-failed': fail('unknown', true, 'retry-stage', 'The agent step failed for a reason the factory cannot classify.'),
+  'publish-failed': fail('unknown', true, 'retry-stage', 'The publish step failed before it finished.'),
+  'step-failed': fail('unknown', true, 'retry-stage', 'A step failed that the factory does not classify.'),
   'no-result': fail('unknown', false, 'inspect-run', 'The run ended without a result the factory can verify.'),
 } as const satisfies Record<string, Spec>;
 export type FailureCode = keyof typeof CODES;
@@ -96,7 +99,7 @@ function fromStep(j: Job | undefined, rules: Readonly<Record<string, FailureCode
 }
 
 const RUNNER: Readonly<Record<string, FailureCode>> = { 'Set up job': 'runner-setup' };
-const PREPARE_RULES = { ...RUNNER, [S.callerInterface]: 'caller-interface', [S.refused]: 'prepare-refused', [S.pinMismatch]: 'pin-mismatch', [S.dependencyChange]: 'dependency-policy' } as const;
+const PREPARE_RULES = { ...RUNNER, [S.callerInterface]: 'caller-interface', [S.refused]: 'prepare-refused', [S.pinMismatch]: 'pin-mismatch', [S.dependencyChange]: 'dependency-policy', [S.dependencyStale]: 'dependency-stale' } as const;
 const AGENT_RULES = { ...RUNNER, [S.factoryRuntime]: 'runtime-setup', [S.locateRuntime]: 'runtime-setup', [S.setupNode]: 'runtime-setup', [S.setupPython]: 'runtime-setup', [S.agentSetup]: 'agent-setup', [S.headCheck]: 'head-moved', [S.agent]: 'agent-failed' } as const;
 const VERIFY_RULES = {
   ...RUNNER,
@@ -170,16 +173,21 @@ export function failureOf(workflow: RunWorkflow, d: Diagnosis, identity: RunIden
 
 // What the router does about a failure. 'wait': the factory stopped itself or the subscription ran out; run the stage
 // again after the usual delay, spending nothing. 'retry': run it again, spending one attempt (never a fix round).
-// 'tests': the repo's own check failed on the PR head, the one route into the code fixer. Everything else blocks for a
-// person: 'authentication' with the renewal steps, 'environment', 'cancelled' and 'unclassified' with the run link.
-export type Route = 'authentication' | 'wait' | 'retry' | 'tests' | 'environment' | 'cancelled' | 'unclassified';
+// 'tests': the repo's own check failed on the PR head, the one route into the code fixer. 'rebase': the head is only behind a
+// dependency change on the default branch, and goes to the rebase fixer. A failure the factory cannot name but
+// marks retryable (a failed agent, publish or other step) is a 'retry' too. Everything else blocks for a person:
+// 'authentication' with the renewal steps, 'environment', 'cancelled' and 'unclassified' (a run with no result) with the run link.
+export type Route = 'authentication' | 'wait' | 'retry' | 'rebase' | 'tests' | 'environment' | 'cancelled' | 'unclassified';
 export function routeOf(f: StageFailure): Route {
   if (f.category === 'authentication') return 'authentication';
+  // A head that is only behind a dependency change on the default branch: the rebase fixer cures it.
+  if (f.code === 'dependency-stale') return 'rebase';
   if (f.code === 'usage-limit' || f.code === 'publish-stopped' || f.code === 'prepare-refused') return 'wait';
   if (f.status === 'cancelled') return 'cancelled';
   if (f.category === 'tests') return 'tests';
   if (f.category === 'environment') return 'environment';
   if (f.category === 'output-contract' || f.category === 'infrastructure') return 'retry';
+  if (f.category === 'unknown' && f.retryable) return 'retry';
   return 'unclassified';
 }
 
@@ -188,8 +196,9 @@ export const RECOVERY_TEXT: Readonly<Record<RecoveryAction, string>> = {
   'renew-credential': 'Renew the Claude credential: run `claude setup-token`, then `gh secret set CLAUDE_CODE_OAUTH_TOKEN` for this repo.',
   'fix-environment': "Correct the repository's setup (the install command and runtimes in `.github/factory.json`, or what they install). No code fix was attempted and no fix round was spent.",
   'reconcile-callers': 'Make every installed caller workflow pin the same factory commit (`upgrade` re-renders them together), then the stage can run.',
-  'resolve-dependencies': "The factory does not change dependencies, and rejected this before running any of the branch's code. Remove the dependency change (manifest dependency fields, lockfiles, registry settings, requirements files) from the pull request or land it in a separate change on the default branch; if the branch merely forked before the default branch changed its dependencies, rebase it onto the default branch (or update it from it). For configuration version 2 keep the install frozen (`npm ci`, or `pip install --require-hashes -r <file>`). No code fix was attempted and no fix round was spent.",
+  'resolve-dependencies': "The factory does not change dependencies, and rejected this before running any of the branch's code. Remove the dependency change (manifest dependency fields, lockfiles, registry settings, requirements files) from the pull request or land it in a separate change on the default branch. For configuration version 2 keep the install frozen (`npm ci`, or `pip install --require-hashes -r <file>`). No code fix was attempted and no fix round was spent.",
   'upgrade-callers': 'Re-render the caller workflows for the release this repo pins (`upgrade`).',
+  'await-rebase': 'The fixer rebases the branch onto the default branch next; no fix round is spent.',
   'await-fixer': 'The fixer runs next.',
   'retry-stage': 'The factory runs the stage again.',
   'wait-and-retry': 'The factory runs the stage again after the usual delay.',

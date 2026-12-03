@@ -1,5 +1,7 @@
 // The tools each stage's agent may use. Agents never get gh write commands: they write their output to .factory/out,
 // and the publish job makes every write. Build and fix may run exactly the repo's configured commands, nothing else.
+// A configured working directory needs no rule of its own: `cd` into a directory of the workspace is one of Claude Code's read-only
+// commands, and in `cd <dir> && <command>` each part is matched on its own, so the exact command rules below still decide.
 // This limits what the agent types. It doesn't contain what a test does once it runs: the read-only token and the
 // environment scrub do that.
 

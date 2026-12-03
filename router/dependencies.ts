@@ -18,7 +18,9 @@
 import type { Git } from './contract.ts';
 import { canonicalJson, type Environment, frozenInstallProblems, pipRequirementFiles } from './environment.ts';
 
-export type DependencyVerdict = { ok: true } | { ok: false; paths: string[]; reason: string };
+// `stale` marks a rejection that is only the second comparison of checkDependencyPolicy: the branch changed nothing, the default
+// branch did after it forked. A rebase cures it, so the router sends it to the rebase fixer instead of blocking.
+export type DependencyVerdict = { ok: true } | { ok: false; paths: string[]; reason: string; stale?: true };
 
 // Where the install command (which this policy also reads) is configured.
 const FACTORY_CONFIG = '.github/factory.json';
@@ -351,7 +353,10 @@ function rejected(problems: ReadonlyMap<string, string>, lead: string): Dependen
 // An error (a commit that is not there, git failing) is thrown, never turned into a verdict: "could not check" must not look like
 // "found a change", nor like a pass. Version 2 also holds the install command and the requirements files it reads to the
 // frozen-install rules, and does so even for a head that changed nothing.
-export function checkDependencyPolicy(git: Git, baseSha: string, headSha: string, env: Environment): DependencyVerdict {
+// `allowStale` skips the second comparison, for the one stage whose job is to cure it: a rebase fix. Its agent installs from the
+// baseline (never from the head) and rebases the branch onto it, and the first comparison still rejects a branch that changed
+// dependencies itself; without it, a conflicting branch that forked before a dependency change could never be rebased.
+export function checkDependencyPolicy(git: Git, baseSha: string, headSha: string, env: Environment, options: { allowStale?: boolean } = {}): DependencyVerdict {
   for (const sha of [baseSha, headSha]) if (!COMMIT.test(sha)) throw new Error(`${JSON.stringify(sha.slice(0, 60))} is not a commit id`);
   for (const sha of [baseSha, headSha]) {
     try {
@@ -375,10 +380,13 @@ export function checkDependencyPolicy(git: Git, baseSha: string, headSha: string
   inspectChanges(git, from, headSha, env, note, true);
   if (problems.size > 0) return rejected(problems, 'Dependency policy "unchanged": ');
 
-  if (from !== baseSha) {
+  if (from !== baseSha && options.allowStale !== true) {
     const stale = new Map<string, string>();
     inspectChanges(git, baseSha, headSha, env, (path) => stale.set(path, 'differs from the default branch, which changed it after this branch forked'), false);
-    if (stale.size > 0) return rejected(stale, 'Dependency policy "unchanged": rebase onto the default branch (or update the branch from it): ');
+    if (stale.size > 0) {
+      const verdict = rejected(stale, 'Dependency policy "unchanged": rebase onto the default branch (or update the branch from it): ');
+      return verdict.ok ? verdict : { ...verdict, stale: true };
+    }
   }
   return { ok: true };
 }

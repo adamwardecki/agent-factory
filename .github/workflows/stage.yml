@@ -92,6 +92,14 @@ jobs:
         run: |
           echo "::error::The factory does not change dependencies, so this stage did not start. See the dependency policy message above."
           exit 1
+      # The PR head changed no dependency input, but the default branch changed one after the head forked: nothing of the branch ran.
+      # A rebase cures it, so the router sends the issue to the rebase fixer (within maxRebases). The name is a contract
+      # (FAILURE_STEPS.dependencyStale).
+      - name: Branch is behind a dependency change
+        if: ${{ steps.prep.outputs.dependency-stale == 'true' }}
+        run: |
+          echo "::error::The default branch changed a dependency input after this branch forked, so the head was not run. The factory rebases it next."
+          exit 1
 
   agent:
     needs: prepare
@@ -150,7 +158,7 @@ jobs:
       - name: Run the agent
         id: claude
         uses: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed # v1.0.271
-        env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '${{ needs.prepare.outputs.scrub }}' }
+        env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '${{ needs.prepare.outputs.scrub }}', CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: '1' }
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
@@ -166,8 +174,11 @@ jobs:
           # The action puts the job's token in Claude's environment for gh. Only the planner uses gh; in the other
           # stages the token is emptied, so the repo's tests, which have network, never see it.
           # Folded: a plain YAML value can't hold ': '.
+          # CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR (set in the step's env and here) puts each Bash command back in the workspace
+          # root, so a `cd` into the configured working directory (context.md) cannot move where later commands, git or the
+          # .factory/out files land.
           settings: >-
-            ${{ inputs.stage == 'plan' && '{"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": false}' || '{"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": false, "env": {"GITHUB_TOKEN": "", "GH_TOKEN": ""}}' }}
+            ${{ inputs.stage == 'plan' && '{"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": false, "env": {"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"}}' || '{"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": false, "env": {"GITHUB_TOKEN": "", "GH_TOKEN": "", "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"}}' }}
           plugin_marketplaces: ${{ runner.temp }}/mp-skills
           plugins: mattpocock-skills@mattpocock
       # Claude refused the credential before its first model call (an expired subscription token). The router reads

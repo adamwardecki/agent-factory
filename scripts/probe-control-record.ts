@@ -7,6 +7,7 @@
 //      optional PROBE_READS (default 4), PROBE_INTERVAL_SECONDS (default 20), GITHUB_STEP_SUMMARY.
 
 import { appendFileSync } from 'node:fs';
+import { isEntryPoint } from '../cli/entry.ts';
 import { isPausedNow } from '../router/control.ts';
 import { readControl } from '../router/control-record.ts';
 import { client, type Gh, GitHubError } from '../router/github.ts';
@@ -54,7 +55,7 @@ export async function probe(gh: Gh, key: string, variable: string | undefined, o
 
 export const describeRead = (r: Read): string => `read${r.read}: paused_now ${r.pausedNow}, rev ${r.rev ?? 'none'}, comment ${r.comment ?? 'none'}, flags ${r.flags}, graphql_requests ${r.requests}${r.error ? `, ${r.error}` : ''}`;
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isEntryPoint(import.meta.url)) {
   const need = (n: string): string => {
     const v = process.env[n];
     if (!v) throw new Error(`${n} is not set`);
