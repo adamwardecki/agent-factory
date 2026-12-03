@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Agent factory stage outputs, contract version 2 (plan.json, review.json, completion.json)",
-  "description": "The machine output an agent stage writes next to its prose: plan.json (plan), review.json (review) and completion.json (build and fix). Each file is one of the three results below; the stage decides which. This schema is the shape; router/stage-output.ts is the whole contract and also requires what JSON Schema cannot express: a file of at most 60,000 bytes, at least one touch for a ready-for-agent plan, no factory marker (<!-- factory:...) in a finding's text, and no identity of its own (attempt, sha, run or release) anywhere: the publisher stamps those from its trusted inputs. Unknown fields and versions are errors, never ignored.",
+  "description": "The machine output an agent stage writes next to its prose: plan.json (plan), review.json (review) and completion.json (build and fix). Each file is one of the three results below; the stage decides which. This schema is the shape; router/stage-output.ts is the whole contract and also requires what JSON Schema cannot express: a file of at most 60,000 bytes, at least one touch for a ready-for-agent plan and none for any other outcome, no HTML comment (<!--), and so no factory marker, in a finding's text, and no identity of its own (attempt, sha, run or release) anywhere: the publisher stamps those from its trusted inputs. Unknown fields and versions are errors, never ignored.",
   "oneOf": [
     {
       "$ref": "#/$defs/plan"
@@ -42,7 +42,7 @@
           "items": {
             "$ref": "#/$defs/touch"
           },
-          "description": "The repository paths the work will change: a file, or a directory with a trailing /. At least one for ready-for-agent. The actual diff is still checked."
+          "description": "The repository paths the work will change: a file, or a directory with a trailing /. At least one for ready-for-agent, and [] for any other outcome. The actual diff is still checked."
         }
       }
     },
@@ -50,8 +50,8 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 500,
-      "pattern": "^(?!\\s)(?![A-Za-z]:)(?!\\/)(?!.*(?:^|\\/)\\.{1,2}(?:\\/|$))(?!.*\\/\\/)[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029\\\\*?`]+(?<!\\s)$",
-      "description": "A repository-root-relative path, written exactly as it is: no absolute path, no . or .. segment, no empty segment, no control character, backslash, backtick, * or ? (a glob), and no space at either end."
+      "pattern": "^(?!\\s)(?![A-Za-z]:)(?!\\/)(?!.*(?:^|\\/)\\.{1,2}(?:\\/|$))(?!.*(?:^|\\/)\\.[Gg][Ii][Tt](?:\\/|$))(?!.*\\/\\/)[^\\x00-\\x1f\\x7f-\\x9f\\u200b-\\u200f\\u2028-\\u202e\\u2060\\u2066-\\u2069\\ufeff\\\\*?`]+(?<!\\s)$",
+      "description": "A repository-root-relative path, written exactly as it is: no absolute path, no . or .. segment, no .git segment in any case, no empty segment, no control, zero-width or direction-changing character, no backslash, backtick, * or ? (a glob), and no space at either end."
     },
     "review": {
       "type": "object",

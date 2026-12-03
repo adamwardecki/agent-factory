@@ -718,5 +718,5 @@ test('the schema and the parser agree on every shared fixture', () => {
 });
 
 test('the schema checker refuses keywords it does not implement', () => {
-  assert.throws(() => check({ oneOf: [] }, 1), /does not implement the keyword "oneOf"/);
+  assert.throws(() => check({ anyOf: [] }, 1), /does not implement the keyword "anyOf"/);
 });

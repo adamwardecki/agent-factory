@@ -106,7 +106,7 @@ say, then write two files and no others. Do not write `outcome` or `comment.md`:
 - `touches` lists every repo path you expect the change to touch, including tests, fixtures and docs, as plain
   strings written exactly as they are: relative to the repo root, a directory ending in `/`, a file without it. No
   glob, no absolute path, no `..` or `.` segment, no backtick, no repeated entry. A ready brief needs at least one;
-  every other outcome writes `[]`. Why: the factory compares this list with the repo's risky paths to decide whether a
+  every other outcome must write `[]`, and a plan that stops with paths listed is refused. Why: the factory compares this list with the repo's risky paths to decide whether a
   maintainer must approve the plan, and it never corrects a path: one it cannot read exactly is refused. The PR's real
   diff is checked again later.
 - Write no other field. In particular never `attempt`, `sha`, `run` or a release: the factory stamps those itself, and a

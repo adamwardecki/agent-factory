@@ -446,16 +446,41 @@ test('output files are read from disk only if they are small regular files', () 
   assert.throws(() => f.read('dir.md'), /not a regular file/);
 });
 
+test('output files are opened without following a link and judged on the descriptor, so a swap after the check cannot redirect the read', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-out-fd-'));
+  writeFileSync(join(dir, 'secret'), 'secret');
+  writeFileSync(join(dir, 'plan.json'), '{}');
+  const f = fsFiles(dir);
+  assert.equal(f.read('plan.json'), '{}');
+  // What a check-then-read race would produce: the name now points elsewhere. Nothing is opened through it.
+  rmSync(join(dir, 'plan.json'));
+  symlinkSync(join(dir, 'secret'), join(dir, 'plan.json'));
+  assert.throws(() => f.read('plan.json'), /plan\.json is not a regular file/);
+  assert.throws(() => f.size('plan.json'), /plan\.json is not a regular file/);
+  symlinkSync(join(dir, 'nowhere'), join(dir, 'dangling.json'));
+  assert.throws(() => f.read('dangling.json'), /dangling\.json is not a regular file/, 'a dangling link is a link, not a missing file');
+  // A named pipe would block a read forever; it is refused without being read.
+  execFileSync('mkfifo', [join(dir, 'pipe.json')]);
+  assert.throws(() => f.read('pipe.json'), /pipe\.json is not a regular file/);
+  assert.throws(() => f.size('pipe.json'), /pipe\.json is not a regular file/);
+});
+
 test('the job inputs must be well-formed', () => {
   const env = { STAGE: 'fix', ISSUE: '7', ATTEMPT: A, BASE_SHA: SHA('b'), BRANCH_SHA: '', GATED_SHA: SHA('a'), PR: '51', FIX_REASON: 'rebase', DEFAULT_BRANCH: 'main', FACTORY_SHA: FACTORY, PREPARED_SHA: FACTORY, GITHUB_RUN_ID: RUN, GITHUB_RUN_ATTEMPT: '1' };
-  assert.deepEqual(inputFromEnv(env), { stage: 'fix', issue: 7, attempt: A, baseSha: SHA('b'), branchSha: null, gatedSha: SHA('a'), pr: 51, fixReason: 'rebase', defaultBranch: 'main', factorySha: FACTORY, preparedSha: FACTORY, outputVersion: 1, runId: RUN, runAttempt: 1 });
+  assert.deepEqual(inputFromEnv(env), { stage: 'fix', issue: 7, attempt: A, baseSha: SHA('b'), branchSha: null, gatedSha: SHA('a'), pr: 51, fixReason: 'rebase', defaultBranch: 'main', factorySha: FACTORY, preparedSha: FACTORY, outputVersion: 1, runId: '', runAttempt: 0 });
   // The output contract is an input the workflow gives from prepare's outputs, and it is 1 when none is given. Nothing else can set it.
   assert.equal(inputFromEnv({ ...env, OUTPUT_VERSION: '' }).outputVersion, 1);
   assert.equal(inputFromEnv({ ...env, OUTPUT_VERSION: '1' }).outputVersion, 1);
   assert.equal(inputFromEnv({ ...env, OUTPUT_VERSION: '2' }).outputVersion, 2);
   for (const bad of ['0', '3', '2.0', 'v2', ' 2', 'two', '02']) assert.throws(() => inputFromEnv({ ...env, OUTPUT_VERSION: bad }), /OUTPUT_VERSION/, bad);
-  for (const bad of ['', '0', '-1', 'abc', '1.5', '1'.repeat(21)]) assert.throws(() => inputFromEnv({ ...env, GITHUB_RUN_ID: bad }), /GITHUB_RUN_ID/, bad);
-  for (const bad of ['', '0', 'x', '1.5']) assert.throws(() => inputFromEnv({ ...env, GITHUB_RUN_ATTEMPT: bad }), /GITHUB_RUN_ATTEMPT/, bad);
+  // The run identity is stamped only into contract 2 records, so only a contract 2 attempt needs it: a contract 1 job behaves as it did.
+  const two = { ...env, OUTPUT_VERSION: '2' };
+  assert.deepEqual(inputFromEnv(two), { ...inputFromEnv(env), outputVersion: 2, runId: RUN, runAttempt: 1 });
+  for (const bad of ['', '0', '-1', 'abc', '1.5', '1'.repeat(21)]) assert.throws(() => inputFromEnv({ ...two, GITHUB_RUN_ID: bad }), /GITHUB_RUN_ID/, bad);
+  for (const bad of ['', '0', 'x', '1.5']) assert.throws(() => inputFromEnv({ ...two, GITHUB_RUN_ATTEMPT: bad }), /GITHUB_RUN_ATTEMPT/, bad);
+  const { GITHUB_RUN_ID: _id, GITHUB_RUN_ATTEMPT: _attempt, ...bare } = env;
+  assert.throws(() => inputFromEnv({ ...bare, OUTPUT_VERSION: '2' }), /GITHUB_RUN_ID/);
+  for (const v1 of [bare, { ...bare, GITHUB_RUN_ID: 'x', GITHUB_RUN_ATTEMPT: 'y' }]) assert.deepEqual(inputFromEnv(v1), inputFromEnv(env), 'a version 1 attempt never reads them');
   assert.throws(() => inputFromEnv({ ...env, FACTORY_SHA: '' }), /FACTORY_SHA/);
   assert.throws(() => inputFromEnv({ ...env, FACTORY_SHA: 'main' }), /FACTORY_SHA/);
   for (const bad of ['', 'main', SHA('a').slice(1)]) assert.throws(() => inputFromEnv({ ...env, PREPARED_SHA: bad }), /PREPARED_SHA/, `the commit that ran prepare: ${JSON.stringify(bad)}`);

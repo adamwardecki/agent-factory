@@ -17,7 +17,7 @@
 // and is never something read from the agent's files. GITHUB_RUN_ID and
 // GITHUB_RUN_ATTEMPT are the job's own.
 
-import { appendFileSync, lstatSync, readFileSync, type Stats } from 'node:fs';
+import { appendFileSync, closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { stale } from './attempt.ts';
 import { ATTEMPT, branchFor, ROUTER_LOGIN, STAGE_WORKFLOWS, type StageWorkflow } from './config.ts';
@@ -62,28 +62,57 @@ export type PublishInput = {
 // The agent's output directory.
 export type Files = { read(name: string): string; size(name: string): number; path(name: string): string };
 
-// The agent's output directory on disk. Only plain files count: an uploaded artifact could hold a symlink to
-// anything on the runner, and a file is checked for size before it is read into memory.
+// The agent's output directory on disk. Only plain files count: an uploaded artifact could hold a symlink to anything on the runner.
+// A name is opened once, without following a link (O_NOFOLLOW) and without blocking on a pipe (O_NONBLOCK), and everything after that
+// is judged on the descriptor (fstat), so a name that is swapped for a link between a check and a read cannot redirect the read.
+// A file is checked for size before it is read into memory.
 export function fsFiles(dir: string): Files {
-  const stat = (name: string) => {
-    let st: Stats;
+  const notPlain = (name: string) => new ContractError(`.factory/out/${name} is not a regular file`);
+  // The descriptor of a plain file, or null when there is no such name. A link, a directory, a pipe or anything else is refused.
+  const open = (name: string): { fd: number; size: number } | null => {
+    let fd: number;
     try {
-      st = lstatSync(join(dir, name));
-    } catch {
-      return null;
+      fd = openSync(join(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') return null;
+      // ELOOP: the name is a link (macOS and Linux both say so for O_NOFOLLOW); EACCES and the rest cannot be read, so are not plain files.
+      throw notPlain(name);
     }
-    if (!st.isFile()) throw new ContractError(`.factory/out/${name} is not a regular file`);
-    return st;
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile()) throw notPlain(name);
+      return { fd, size: st.size };
+    } catch (err) {
+      closeSync(fd);
+      throw err;
+    }
   };
   return {
     path: (name) => join(dir, name),
-    size: (name) => stat(name)?.size ?? 0,
+    size: (name) => {
+      const f = open(name);
+      if (!f) return 0;
+      closeSync(f.fd);
+      return f.size;
+    },
     read: (name) => {
-      const st = stat(name);
-      if (!st) throw new ContractError(`the agent did not write .factory/out/${name}`);
-      // MAX_TEXT characters, at most four bytes each.
-      if (st.size > MAX_TEXT * 4) throw new ContractError(`.factory/out/${name} is ${st.size} bytes, larger than the ${MAX_TEXT * 4} a text file may be`);
-      return readFileSync(join(dir, name), 'utf8');
+      const f = open(name);
+      if (!f) throw new ContractError(`the agent did not write .factory/out/${name}`);
+      try {
+        // MAX_TEXT characters, at most four bytes each.
+        if (f.size > MAX_TEXT * 4) throw new ContractError(`.factory/out/${name} is ${f.size} bytes, larger than the ${MAX_TEXT * 4} a text file may be`);
+        const buf = Buffer.alloc(f.size);
+        let got = 0;
+        while (got < f.size) {
+          const n = readSync(f.fd, buf, got, f.size - got, got);
+          if (n === 0) break;
+          got += n;
+        }
+        return buf.toString('utf8', 0, got);
+      } finally {
+        closeSync(f.fd);
+      }
     },
   };
 }
@@ -302,10 +331,12 @@ export function inputFromEnv(env: NodeJS.ProcessEnv): PublishInput {
   const rawVersion = env.OUTPUT_VERSION ?? '';
   const outputVersion = rawVersion === '' || rawVersion === '1' ? 1 : rawVersion === '2' ? 2 : null;
   if (outputVersion === null) throw new Error(`OUTPUT_VERSION must be 1 or 2, got ${JSON.stringify(rawVersion.slice(0, 20))}`);
-  const runId = env.GITHUB_RUN_ID ?? '';
-  if (!/^[1-9]\d{0,19}$/.test(runId)) throw new Error('GITHUB_RUN_ID must be a run id');
-  const runAttempt = env.GITHUB_RUN_ATTEMPT ?? '';
-  if (!/^[1-9]\d{0,5}$/.test(runAttempt)) throw new Error('GITHUB_RUN_ATTEMPT must be a whole number above zero');
+  // The run identity is stamped only into contract 2 records. A contract 1 attempt never reads it, so a job that has none behaves as it
+  // always did (and the fields hold nothing).
+  const runId = outputVersion === 2 ? (env.GITHUB_RUN_ID ?? '') : '';
+  if (outputVersion === 2 && !/^[1-9]\d{0,19}$/.test(runId)) throw new Error('GITHUB_RUN_ID must be a run id');
+  const runAttempt = outputVersion === 2 ? (env.GITHUB_RUN_ATTEMPT ?? '') : '0';
+  if (outputVersion === 2 && !/^[1-9]\d{0,5}$/.test(runAttempt)) throw new Error('GITHUB_RUN_ATTEMPT must be a whole number above zero');
   return {
     stage,
     issue,

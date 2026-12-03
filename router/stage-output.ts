@@ -31,11 +31,12 @@ export type PlanResult = { version: 2; outcome: PlanOutcome; touches: string[] }
 export type ReviewResult = { version: 2; findings: { severity: Severity; text: string }[] };
 export type CompletionResult = { version: 2; status: 'complete' };
 
-// A repository-root-relative path: no absolute or drive-letter start, no `.` or `..` segment, no empty segment, no control
-// character, backslash, backtick (it would break the rendered list), `*` or `?` (a glob), and no space at either end. A directory
-// ends in `/`; nothing is normalized, so what the agent wrote is what is checked.
+// A repository-root-relative path: no absolute or drive-letter start, no `.` or `..` segment, no `.git` segment in any case (git's own
+// directory is never work), no empty segment, no control character, no zero-width or direction-changing character (the path would read
+// as another one), no backslash, backtick (it would break the rendered list), `*` or `?` (a glob), and no space at either end. A
+// directory ends in `/`; nothing is normalized, so what the agent wrote is what is checked.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: refusing control characters is the point of the pattern
-export const TOUCH_PATTERN = /^(?!\s)(?![A-Za-z]:)(?!\/)(?!.*(?:^|\/)\.{1,2}(?:\/|$))(?!.*\/\/)[^\x00-\x1f\x7f-\x9f\u2028\u2029\\*?`]+(?<!\s)$/;
+export const TOUCH_PATTERN = /^(?!\s)(?![A-Za-z]:)(?!\/)(?!.*(?:^|\/)\.{1,2}(?:\/|$))(?!.*(?:^|\/)\.[Gg][Ii][Tt](?:\/|$))(?!.*\/\/)[^\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff\\*?`]+(?<!\s)$/;
 // Finding text: at least one visible character, and no control character other than a tab or a line feed.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: refusing control characters is the point of the pattern
 export const FINDING_PATTERN = /^(?=[\s\S]*\S)[^\x00-\x08\x0b-\x1f\x7f]+$/;
@@ -43,17 +44,19 @@ export const FINDING_PATTERN = /^(?=[\s\S]*\S)[^\x00-\x08\x0b-\x1f\x7f]+$/;
 // Fields only the publish job knows. A sidecar that names one is forging identity.
 const IDENTITY = ['attempt', 'sha', 'run', 'runId', 'runAttempt', 'release', 'factorySha', 'sourceSha', 'stage'];
 
+// An identity field is named as forged, wherever it is; anything else is simply not in the contract.
+function unknownField(what: string, k: string): ContractError {
+  if (IDENTITY.includes(k)) return new ContractError(`${what} sets "${k}": the publisher stamps ${k} from its own trusted inputs, and the agent may not`);
+  return new ContractError(`${what} has the unknown field ${JSON.stringify(k.slice(0, 40))}`);
+}
+
 function exact(raw: unknown, what: string, fields: readonly string[]): Record<string, unknown> {
   if (!isRecord(raw)) throw new ContractError(`${what} must be a JSON object`);
   // Own keys only, `__proto__` included: JSON.parse makes it an ordinary key.
   const keys = Object.keys(raw);
   if (!('version' in raw)) throw new ContractError(`${what} is missing version`);
   if (raw.version !== OUTPUT_VERSION) throw new ContractError(`${what} has unsupported version ${JSON.stringify(raw.version)}; only version ${OUTPUT_VERSION} is accepted`);
-  for (const k of keys) {
-    if (fields.includes(k)) continue;
-    if (IDENTITY.includes(k)) throw new ContractError(`${what} sets "${k}": the publisher stamps ${k} from its own trusted inputs, and the agent may not`);
-    throw new ContractError(`${what} has the unknown field ${JSON.stringify(k.slice(0, 40))}`);
-  }
+  for (const k of keys) if (!fields.includes(k)) throw unknownField(what, k);
   for (const f of fields) if (!(f in raw)) throw new ContractError(`${what} is missing ${f}`);
   return raw;
 }
@@ -70,8 +73,12 @@ function checkTouch(path: unknown, at: string): string {
   if (/[*?]/.test(path)) throw new ContractError(`${at} ${shown} is a glob; name a file, or a directory with a trailing /`);
   if (!TOUCH_PATTERN.test(path)) {
     // biome-ignore lint/suspicious/noControlCharactersInRegex: reporting a control character is the point of the test
-    const why = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(path)
+    const why = /[\x00-\x1f\x7f-\x9f]/.test(path)
       ? 'has a control character'
+      : /[\u200b-\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff]/.test(path)
+        ? 'has an invisible or direction-changing character'
+        : /(?:^|\/)\.git(?:\/|$)/i.test(path)
+          ? 'has a .git segment'
       : /^\/|^[A-Za-z]:/.test(path)
         ? 'is absolute'
         : /(?:^|\/)\.{1,2}(?:\/|$)/.test(path)
@@ -93,6 +100,7 @@ export function readPlanResult(raw: unknown): PlanResult {
   if (o.touches.length > MAX_TOUCHES) throw new ContractError(`plan.json has ${o.touches.length} touches; the limit is ${MAX_TOUCHES}`);
   const touches = o.touches.map((t, i) => checkTouch(t, `plan.json touches[${i}]`));
   if (new Set(touches).size !== touches.length) throw new ContractError('plan.json lists a touch twice');
+  if (o.outcome !== TRIAGE_READY && touches.length > 0) throw new ContractError(`only a ready-for-agent plan may list touches; write [] for ${o.outcome}`);
   if (o.outcome === TRIAGE_READY && touches.length === 0) throw new ContractError('a ready-for-agent plan needs at least one touch: the factory cannot tell where the work will happen');
   return { version: 2, outcome: o.outcome, touches };
 }
@@ -104,12 +112,13 @@ export function readReviewResult(raw: unknown): ReviewResult {
   const findings = o.findings.map((f: unknown, i): { severity: Severity; text: string } => {
     const at = `review.json findings[${i}]`;
     if (!isRecord(f)) throw new ContractError(`${at} must be an object`);
-    for (const k of Object.keys(f)) if (k !== 'severity' && k !== 'text') throw new ContractError(`${at} has the unknown field ${JSON.stringify(k.slice(0, 40))}`);
+    for (const k of Object.keys(f)) if (k !== 'severity' && k !== 'text') throw unknownField(at, k);
     if (!oneOf(SEVERITIES, f.severity)) throw new ContractError(`${at} severity must be ${SEVERITIES.join(' or ')}`);
     const text = f.text;
     if (typeof text !== 'string' || text.length > MAX_FINDING_TEXT || !FINDING_PATTERN.test(text)) throw new ContractError(`${at} text must be 1 to ${MAX_FINDING_TEXT} characters, with something visible and no control characters`);
     const marker = markerIn(text);
     if (marker) throw new ContractError(`${at} text contains the factory marker "${marker}", which only the factory writes`);
+    if (text.includes('<!--')) throw new ContractError(`${at} text contains an HTML comment, which could hide text from the people who read the review`);
     return { severity: f.severity, text };
   });
   return { version: 2, findings };
@@ -154,9 +163,24 @@ const TOUCHES_HEADING = '**touches:**';
 // Agent prose: not empty, within the limit, no factory marker of any kind (the publisher writes them all), and no mention or closing
 // keyword that would act when GitHub renders it.
 function prose(text: string, file: string): string {
-  const checked = checkText(text, file);
+  // One kind of line break first: the router reads the brief line by line on "\n", so a lone "\r" must not hide a line from it.
+  const checked = checkText(text.replace(/\r\n?/g, '\n'), file);
   if (FACTORY_COMMENT.test(checked)) throw new ContractError(`${file} contains a factory marker, which only the factory writes`);
-  return inert(checked).replace(/\r\n/g, '\n').trim();
+  if (checked.includes('<!--')) throw new ContractError(`${file} contains an HTML comment, which could hide text from the people who read it`);
+  return noLinks(inert(checked)).trim();
+}
+
+const ZWSP = '\u200b';
+// Agent text links nowhere: an inline link or image becomes its words and its address as plain text, an address that GitHub would turn
+// into a link has its scheme broken, a reference definition stops being one, and the tags that load or link something are escaped. The
+// words stay readable; nothing fetches, and nothing is clickable that the factory did not write.
+export function noLinks(text: string): string {
+  return text
+    .replace(/(!?)\[([^\]\n]*)\]\(([^)\n]*)\)/g, (_m, bang: string, label: string, target: string) => `${label} (${bang ? 'image: ' : ''}${target})`)
+    .replace(/\b([a-z][a-z0-9+.-]*):\/\//gi, `$1:${ZWSP}//`)
+    .replace(/\bwww\./gi, (m) => `${m.slice(0, 3)}${ZWSP}.`)
+    .replace(/^( {0,3}\[[^\]\n]+\]:)/gm, `$1${ZWSP}`)
+    .replace(/<(\/?)(img|a|iframe|picture|source|video|audio|svg|object|embed|link|form|script|style)\b/gi, '&lt;$1$2');
 }
 
 // The machine payload, as one comment line: the result and the trusted identity. `<` and `>` are escaped so that nothing in it can end
@@ -197,7 +221,7 @@ export function renderReview(review: ReviewResult, reviewMd: string, s: Stamp): 
   const body = prose(reviewMd, 'review.md');
   const { blocking, nits } = reviewCounts(review);
   const marker = `<!-- factory:review ${JSON.stringify({ blocking, nits, sha: s.sha, attempt: s.attempt })} -->`;
-  const findings = review.findings.length === 0 ? '_No findings._' : review.findings.map((f) => `- [${f.severity}] ${inert(f.text.trim()).replace(/\r?\n/g, '\n  ')}`).join('\n');
+  const findings = review.findings.length === 0 ? '_No findings._' : review.findings.map((f) => `- [${f.severity}] ${noLinks(inert(f.text.trim())).replace(/\n/g, '\n  ')}`).join('\n');
   const text = bounded([marker, resultMarker('review', { version: 2, blocking, nits }, s), '', `**Result:** ${blocking} blocking, ${nits} ${nits === 1 ? 'nit' : 'nits'}`, '', body, '', '## Findings', '', findings].join('\n'), 'review');
   const back = parseReview(text);
   if (back?.blocking !== blocking || back.nits !== nits || back.sha !== s.sha || back.attempt !== s.attempt) throw new ContractError('the rendered review does not read back as the findings in review.json');

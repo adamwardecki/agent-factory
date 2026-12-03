@@ -66,6 +66,12 @@ export function check(schema: Schema, value: unknown, root: Schema = schema, at 
       case 'uniqueItems':
         if (want === true && Array.isArray(value) && new Set(value.map((v) => JSON.stringify(v))).size !== value.length) problems.push(`${at}: repeats an item`);
         break;
+      case 'oneOf': {
+        // Exactly one alternative: none means the value is not any of them, and two means the schema cannot tell which it is.
+        const matching = (want as Schema[]).filter((alternative) => check(alternative, value, root, at).length === 0).length;
+        if (matching !== 1) problems.push(`${at}: matches ${matching} of ${(want as Schema[]).length} alternatives, not exactly one`);
+        break;
+      }
       case 'items':
         if (Array.isArray(value)) for (const [i, v] of value.entries()) problems.push(...check(want as Schema, v, root, `${at}[${i}]`));
         break;
