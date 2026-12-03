@@ -443,17 +443,28 @@ test('the PENDING gate index equals the validation files it was generated from',
     open += o;
   }
   assert.match(index, new RegExp(`\\| \\*\\*Total\\*\\* \\| \\*\\*${pending}\\*\\* \\| \\*\\*${open}\\*\\* \\|`), 'the totals row');
-  // Nothing in the validation record claims a pass: every gate row is still PENDING or OPEN. When one is run, its file, the
-  // index and this expectation change together.
+  // Every gate row is PENDING or OPEN except the few a live run passed, and those are exactly these, each with the run that
+  // shows it. When one is run, its file, the index and this list change together.
   assert.ok(pending > 100, 'a large record of unrun gates');
   assert.equal(open, 1, 'gate 24 of environment-v2.md is the one open decision');
   assert.match(plan, /control-reader\.md. \| 0 \| 0 \| gate FAILED/);
-  // The files that hold gates all say nothing was run live.
+  const PASSED = ['control-record.md 3', 'control-record.md Q', 'setup-verification.md 16', 'setup-verification.md 2'];
+  const passed: string[] = [];
   for (const f of files) {
     const text = read(`docs/validation/${f}`);
     if (gatesOf(f).length > 0) assert.match(collapse(text), /PENDING/);
-    assert.doesNotMatch(text, /^\| [A-Za-z0-9]+ \|.*\| (PASSED|PASS|passed|done) \|\s*$/m, `${f} has a gate marked passed`);
+    for (const line of text.split('\n')) {
+      const c = line.split(/(?<!\\)\|/).map((x) => x.trim());
+      if (c.length !== 5 || c[0] !== '' || c[4] !== '' || !/^[A-Za-z0-9]+$/.test(c[1] ?? '')) continue;
+      const status = c[3] ?? '';
+      // Any status that claims a pass, however it is spelled.
+      if (!/^(pass|done)/i.test(status)) continue;
+      assert.match(status, /^PASSED\b/, `${f} gate ${c[1]}: a pass is written PASSED`);
+      assert.match(status, /\b\d{11}\b/, `${f} gate ${c[1]}: a passed gate names the run that shows it`);
+      passed.push(`${f} ${c[1]}`);
+    }
   }
+  assert.deepEqual(passed.sort(), [...PASSED].sort(), 'the passed gates are exactly the ones listed here');
 });
 
 test('every relative link in the documentation resolves, anchors included', () => {

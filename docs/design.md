@@ -223,7 +223,8 @@ Five files (the first four are caller workflows: `factory-control.yml` and `fact
   blocked state and cancels.
   - **What is guaranteed.** After a guard observes the pause, that operation starts no further work write. A job that
     starts after `pause` stops at its first guard (the variable is set first, so this is immediate); a running job
-    stops at its next guard once the record is readable, normally within one workflow run.
+    stops at its next guard once the record is readable, that is when it next writes (28 seconds after the pause run
+    concluded, for a job paused during its agent step, in the 2026-12-03 rehearsal).
   - **What is not.** A request already sent when the pause lands can finish, and nothing is rolled back. So a pause that
     arrives between two writes of one operation (the brief comment and its label, a push and the PR update) stops the
     second and leaves the first in place. The CLI does not promise zero writes after `pause` returns: it says

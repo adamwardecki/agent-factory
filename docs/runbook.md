@@ -2,9 +2,8 @@
 
 What to do when the factory stops, fails or needs maintenance. Commands use `$FACTORY` for the installed CLI
 (`node --no-warnings ~/.local/share/agent-factory/current/factory.mjs`) and `OWNER/REPO` for your repository. Every
-procedure here is derived from the code and tests; **none has been run on a live repository** (no live gate of the adoption work has
-passed), and the live gates that would
-show it are PENDING (see [the PENDING index](validation/adoption-release.md#pending-gate-index)). Where this page states how
+procedure here is derived from the code and tests; only the adoption journey (install, setup verification, a reviewed PR, a setup failure, pause, `/stop`, resume and `/retry`) has
+been run live, once, in a pre-release rehearsal against an unreleased commit; the other live gates that would show it are PENDING (see [the PENDING index](validation/adoption-release.md#pending-gate-index)). Where this page states how
 long something takes, it is a design expectation, not an observation.
 
 ## Seeing what is happening
@@ -117,8 +116,8 @@ pause record, and says which of two states it reached:
 - **variable only**: the record is not confirmed. Running jobs may continue until it is. The variable stays set.
 
 A job that **starts** after `pause` returns sees the variable and stops at its first guard. A job **already running** stops
-at its next guard once the record is readable: the design expectation is about one workflow run (tens of seconds); that has
-not been observed (control-record gate 3 is PENDING). Every write is guarded immediately before it, and a guard that cannot
+at its next guard once the record is readable: in the 2026-12-03 rehearsal a job paused during its agent step refused its next
+write 28 seconds after the pause run concluded (control-record gate 3). The latency is the time until the job next writes. Every write is guarded immediately before it, and a guard that cannot
 read the control stops the write too.
 
 **What it does not guarantee.**

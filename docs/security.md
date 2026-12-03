@@ -1,9 +1,10 @@
 # Security and trust model
 
 What the factory protects, from whom, and where it deliberately does not. Everything here describes the code and tests in
-this checkout. **No live gate of the adoption work has passed** (the one that was run, of the pause variable, failed and was replaced by the
-signed control record; every other gate is PENDING, and gate 24 is an open decision): that GitHub's platform behaves as these designs assume (token permissions, the
-bubblewrap sandbox, artifact handling, the control record) is unproven until the evidence is recorded in
+this checkout. **Almost no live gate of the adoption work has passed**: a pre-release rehearsal (2026-12-03, unreleased commit) passed a few,
+the one probe of the pause variable failed and was replaced by the signed control record, every other gate is PENDING, and gate 24
+is an open decision. That GitHub's platform behaves as these designs assume (token permissions, the
+bubblewrap sandbox, artifact handling, the control record) is mostly unproven until the evidence is recorded in
 `docs/validation/` (see [the PENDING index](validation/adoption-release.md#pending-gate-index)). Read this before installing
 on a repository you care about.
 
