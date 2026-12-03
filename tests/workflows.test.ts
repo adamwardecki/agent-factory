@@ -655,6 +655,17 @@ test('the environment script starts the sandbox with an argument array and reads
   assert.match(script, /spawn\(sandbox, \[command, cwd\]/);
 });
 
+test('the factory runtime steps are named once, in config, and both workflows that run the trusted script use those names', () => {
+  assert.equal(FS.factoryRuntime, 'Set up the factory runtime');
+  assert.equal(FS.locateRuntime, 'Locate the factory runtime');
+  assert.equal(SETUP_STEPS.factoryRuntime, FS.factoryRuntime, 'setup.yml classifies by the same name as verify.yml');
+  for (const f of ['.github/workflows/verify.yml', '.github/workflows/setup.yml']) {
+    const yml = read(f);
+    for (const name of [FS.factoryRuntime, FS.locateRuntime]) assert.equal(yml.split(`- name: ${name}\n`).length - 1, 1, `${f}: ${name}`);
+    assert.ok(yml.indexOf(`- name: ${FS.factoryRuntime}\n`) < yml.indexOf(`- name: ${FS.locateRuntime}\n`), f);
+  }
+});
+
 // ---- setup verification -----------------------------------------------------------------------------------------------
 // Four jobs, four trust domains (setup.yml's header). The decisions are in router/setup-verification.ts; these hold the
 // workflow's shape: who holds which secret and token, what runs without a checkout, and what the report may read.

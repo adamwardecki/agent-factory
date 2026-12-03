@@ -57,6 +57,11 @@ const isControl = (ch: string): boolean => {
   return code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
 };
 
+// The one shape of a model name, for the config parser and every consumer of a parsed one (setup verification's binding and
+// matrix), so that a name one of them refuses never reaches a probe that spends usage.
+export const MODEL_MAX_LENGTH = 100;
+export const MODEL_NAME = new RegExp(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,${MODEL_MAX_LENGTH - 1}}$`);
+
 export function optString(v: unknown, field: string): string | null {
   if (v === undefined || v === null) return null;
   if (typeof v !== 'string' || v.trim() === '') throw new ConfigError(`${field} must be a non-empty string`);
@@ -181,8 +186,8 @@ export function parseRepoConfig(raw: unknown, authMode: AuthMode = 'oauth_token'
     prSkill: optString(raw.prSkill, 'prSkill'),
     models: perStage(raw.models, 'models', DEFAULT_MODELS, (x, f) => {
       const m = optString(x, f) ?? fail(`${f} must be a non-empty string`);
-      // The name goes into `--model <name>` unquoted.
-      if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(m)) throw new ConfigError(`${f} must be a model name: letters, digits and . _ : / -`);
+      // The name goes into `--model <name>` unquoted, and into a matrix job name and a setup report.
+      if (!MODEL_NAME.test(m)) throw new ConfigError(`${f} must be a model name of at most ${MODEL_MAX_LENGTH} characters: letters, digits and . _ : / -`);
       return m;
     }),
     maxTurns: perStage(raw.maxTurns, 'maxTurns', DEFAULT_TURNS, (x, f) => int(x, f, 1, 500, 1)),

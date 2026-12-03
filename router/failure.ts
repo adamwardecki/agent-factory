@@ -101,6 +101,8 @@ const VERIFY_RULES = {
   ...RUNNER,
   [S.setupNode]: 'runtime-setup',
   [S.setupPython]: 'runtime-setup',
+  [S.factoryRuntime]: 'runtime-setup',
+  [S.locateRuntime]: 'runtime-setup',
   [S.sandbox]: 'sandbox-install',
   [S.install]: 'install',
   [S.typecheck]: 'typecheck-failed',

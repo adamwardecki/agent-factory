@@ -195,7 +195,9 @@ test('a failure listed beside passing axes is never ready', () => {
 
 test('stale onboarding evidence is a diagnostic for the CLI only: nothing the workflows run reads the readiness code', () => {
   const sources = (dir: string): [string, string][] => readdirSync(new URL(`../${dir}/`, import.meta.url)).filter((f) => f.endsWith('.ts')).map((f) => [`${dir}/${f}`, readFileSync(new URL(`../${dir}/${f}`, import.meta.url), 'utf8')]);
-  for (const [name, src] of sources('router')) assert.doesNotMatch(src, /from '\.\.\/cli\//, `${name} must not import the CLI`);
+  // cli/entry.ts is the one exception: a leaf that only says whether a script is the entry point, and has no CLI logic.
+  for (const [name, src] of sources('router'))
+    assert.doesNotMatch(src.replace("from '../cli/entry.ts'", ''), /from '\.\.\/cli\//, `${name} must not import the CLI`);
   for (const [name, src] of [...sources('router'), ...sources('scripts')]) assert.doesNotMatch(src, /readiness\.ts|verify-setup\.ts/, `${name} must not read readiness`);
 });
 

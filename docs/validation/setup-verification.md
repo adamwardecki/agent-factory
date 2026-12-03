@@ -31,6 +31,14 @@ The tests prove the decisions (`tests/setup-verification.test.ts`) and the workf
 | 21 | `factory verify-setup` end to end against the designated disposable repository, as a configured queue user with `--allow-model-usage`, then without it, then `--no-wait`: the disclosure appears before the dispatch, the readiness reaches `ready-dry-run` only after a full pass, `ready-active` is reported only if the operator set `FACTORY_DRY_RUN=0` by hand, and **no variable is written by the CLI at any point** (check the repository's audit log). `status` and `doctor` show the same readiness | PENDING |
 | 22 | The interactive prompt (`Run the model probe too? [y/N]`) at a real terminal, and a pipe or CI run without `--allow-model-usage` verifying the environment only. The unit tests inject the answer; no real terminal was used. Also what a **write-only collaborator** (a configured queue user without administration access) can do: dispatch and read runs and artifacts (the fakes assume yes), while secrets and variables answer 403 (the fake assumes 403): confirm the notes read sensibly and that the readiness is `verification-partial` | PENDING |
 
+## Pre-release status of the `setup-verification` capability
+
+`release.json` declares the `setup-verification` capability for the unreleased bridge, so that the install and upgrade paths and doctor can be built and tested against it. It is **pre-release**: the release that carries it must **not be published** until gates 1 to 8 above have passed in a designated disposable repository and their evidence is recorded here. Declaring the capability is not a claim that the workflow has been seen to work on GitHub.
+
+## A rerun of only the failed jobs keeps its authorization
+
+"Re-run failed jobs" does not rerun a prepare job that succeeded, so everything prepare decided is **frozen** into the new attempt: the resolved source commit and binding, the environment, the models, and whether the opt-in was authorized (`usage`/`probe`). A failed-jobs-only rerun **by the same actor** therefore probes the same models against the same commit with the authorization decided at the original dispatch. It does not re-read `roles.queue`, does not re-check the pause, and does not re-resolve the default branch, even if the configuration or the branch has since moved. Its report still carries that frozen `sourceSha`, so the CLI sees it as evidence for the old commit if the branch moved. A rerun by a different actor is refused at the probe by its own `github.triggering_actor == github.actor` condition (and a full rerun fails prepare). A person who needs fresh authorization, a fresh pause check or the current commit dispatches a new run.
+
 ## What the run is
 
 Four jobs, four trust domains (`setup.yml` header):

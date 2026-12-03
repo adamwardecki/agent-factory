@@ -246,6 +246,8 @@ function world(name: string): { workspace: string; log: string; sandbox: string 
 function run(w: { workspace: string; sandbox: string }, step: string, environment: unknown, extra: Record<string, string> = {}) {
   const e: NodeJS.ProcessEnv = { PATH: process.env.PATH, GITHUB_WORKSPACE: w.workspace, FACTORY_SANDBOX: w.sandbox, ...extra };
   if (environment !== undefined) e.ENVIRONMENT = typeof environment === 'string' ? environment : JSON.stringify(environment);
+  // The workflows always pass prepare's digest; a test that is not about the digest passes the matching one.
+  if (typeof environment === 'object' && environment !== null && !('ENVIRONMENT_DIGEST' in extra)) e.ENVIRONMENT_DIGEST = environmentDigest(environment as Environment);
   return spawnSync(process.execPath, ['--no-warnings', join(ROOT, 'scripts/run-environment.ts'), step], { env: e, encoding: 'utf8' });
 }
 const withCommands = (commands: Partial<Environment['commands']>, more: Partial<Environment> = {}): Environment => ({ ...env, commands: { ...env.commands, ...commands }, ...more });
@@ -286,6 +288,21 @@ test('an unset optional step is skipped with a notice and the sandbox is never s
   assert.equal(existsSync(w.log), false);
 });
 
+test('every install-ish command is checked for an unpinned pip install, whatever the shell form', () => {
+  const base = withCommands({ install: 'npm ci' });
+  const warns = (e: Environment) => environmentWarnings(e).length;
+  for (const install of ['pip3.11 install -r r.txt', '(pip install -r r.txt)', "bash -c 'pip install -r r.txt'", 'sh -c "pip3 install x"', 'cd app && pip2.7 install x', 'python -m pip install x', '.venv/bin/pip3.12 install -e .']) {
+    assert.equal(warns({ ...base, commands: { ...base.commands, install } }), 1, install);
+  }
+  // Setup commands are install-ish too, and each is judged on its own: one hashed install does not vouch for another.
+  assert.equal(warns({ ...base, setup: ['pip install x'] }), 1, 'a setup command');
+  assert.equal(warns({ ...base, commands: { ...base.commands, install: 'pip install --require-hashes -r r.txt' }, setup: ['pip install x'] }), 1, 'hashed install, unhashed setup');
+  assert.equal(warns({ ...base, commands: { ...base.commands, install: 'pip install x' }, setup: ['pip install x', 'pip install y'] }), 1, 'said once');
+  for (const install of ['pip install --require-hashes -r r.txt', 'npm ci', 'echo pipeline install', 'mypipx install x', 'pip list']) {
+    assert.equal(warns({ ...base, commands: { ...base.commands, install } }), 0, install);
+  }
+});
+
 test('a legacy pip install is reported as a warning by the install step, and does not fail it', () => {
   const w = world('warning');
   const pip = withCommands({ install: 'echo pip install -r requirements.txt' }, { runtimes: { node: null, python: '3.13' } });
@@ -301,7 +318,7 @@ test('the script fails closed however it is reached: through a link or a path wi
   symlinkSync(join(ROOT, 'scripts'), linked);
   // import.meta.url is the real path and argv[1] the one given; a guard comparing them would skip main() and exit 0.
   for (const script of [join(linked, 'run-environment.ts'), join(ROOT, 'scripts', '..', 'scripts', 'run-environment.ts')]) {
-    const r = spawnSync(process.execPath, ['--no-warnings', script, 'test'], { env: { PATH: process.env.PATH, GITHUB_WORKSPACE: w.workspace, FACTORY_SANDBOX: w.sandbox, ENVIRONMENT: JSON.stringify(withCommands({ test: 'exit 1' })) }, encoding: 'utf8' });
+    const r = spawnSync(process.execPath, ['--no-warnings', script, 'test'], { env: { PATH: process.env.PATH, GITHUB_WORKSPACE: w.workspace, FACTORY_SANDBOX: w.sandbox, ENVIRONMENT: JSON.stringify(withCommands({ test: 'exit 1' })), ENVIRONMENT_DIGEST: environmentDigest(withCommands({ test: 'exit 1' })) }, encoding: 'utf8' });
     assert.equal(r.status, 1, `${script}: ${r.stderr}`);
     assert.match(r.stderr, /Test failed/);
   }
@@ -317,6 +334,9 @@ test('the script refuses a step name, an environment or a digest it does not rec
     ['an environment that is not JSON', run(w, 'test', '{')],
     ['an environment with a second command smuggled in', run(w, 'test', withCommands({ test: 'a\nb' }))],
     ['a digest that does not match', run(w, 'test', env, { ENVIRONMENT_DIGEST: 'f'.repeat(64) })],
+    ['an empty digest', run(w, 'test', env, { ENVIRONMENT_DIGEST: '' })],
+    ['no digest at all', run(w, 'test', JSON.stringify(env))],
+    ['a digest that is not a digest', run(w, 'test', env, { ENVIRONMENT_DIGEST: 'x' })],
     ['an escaping directory', run(w, 'test', withCommands({}, { workingDirectory: '../x' }))],
   ] as const) {
     assert.notEqual(r.status, 0, what);

@@ -50,6 +50,8 @@ test('every spec category has a failure that lands in it, with a code, the faile
     ['agent setup', 'build', stage(true, [step(S.setupPython, 'success'), step(S.agentSetup, 'failure')], true), 'environment', 'agent-setup', S.agentSetup],
     ['pin mismatch', 'build', stage([step(S.prepare, 'success'), step(S.pinMismatch, 'failure')], 'skipped', 'skipped'), 'environment', 'pin-mismatch', S.pinMismatch],
     ['sandbox', 'verify', verifyJobs(true, [step(S.sandbox, 'failure')]), 'environment', 'sandbox-install', S.sandbox],
+    ['factory runtime', 'verify', verifyJobs(true, [step(S.factoryRuntime, 'failure')]), 'environment', 'runtime-setup', S.factoryRuntime],
+    ['factory runtime lookup', 'verify', verifyJobs(true, [step(S.factoryRuntime, 'success'), step(S.locateRuntime, 'failure')]), 'environment', 'runtime-setup', S.locateRuntime],
     ['install', 'verify', verifyJobs(true, [step(S.sandbox, 'success'), step(S.install, 'failure')]), 'environment', 'install', S.install],
     ['typecheck', 'verify', verifyJobs(true, [step(S.install, 'success'), step(S.typecheck, 'failure')]), 'tests', 'typecheck-failed', S.typecheck],
     ['lint', 'verify', verifyJobs(true, [step(S.lint, 'failure')]), 'tests', 'lint-failed', S.lint],

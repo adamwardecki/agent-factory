@@ -2,10 +2,12 @@
 // trusted job outcomes alone. The workflows' own structure is held by tests/workflows.test.ts.
 
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import type { Roles } from '../router/authority.ts';
 import { CREDENTIAL_STEP, LIMIT_STEP, ROUTER_LOGIN, FAILURE_STEPS as S } from '../router/config.ts';
 import { ControlBlocked } from '../router/control.ts';
@@ -175,7 +177,7 @@ test('installed callers must all pin the running commit; a legacy install withou
 });
 
 test('an invalid or missing configuration is a reported failure, with no environment to digest', async () => {
-  for (const [what, config] of [['missing', null], ['not JSON', '{'], ['unknown version', { ...CONFIG, version: 9 }], ['unknown field', { ...CONFIG, surprise: 1 }], ['no test command', { ...CONFIG, commands: { install: 'npm ci' } }]] as const) {
+  for (const [what, config] of [['missing', null], ['not JSON', '{'], ['unknown version', { ...CONFIG, version: 9 }], ['unknown field', { ...CONFIG, surprise: 1 }], ['no test command', { ...CONFIG, commands: { install: 'npm ci' } }], ['an over-long model name', { ...CONFIG, models: { plan: `m${'a'.repeat(100)}` } }], ['an odd model name', { ...CONFIG, models: { build: 'claude sonnet' } }]] as const) {
     const p = await prepareSetup(world({ config }).gh, KEY, run());
     assert.equal(p.outcome, 'config-invalid', what);
     assert.equal(p.binding?.sourceSha, HEAD, what);
@@ -402,4 +404,19 @@ test('a report is read back strictly: unknown fields, versions and inconsistent 
     ['too large', JSON.stringify({ ...good, warnings: ['x'.repeat(600_000)] })],
   ];
   for (const [what, text] of bad) assert.throws(() => parseSetupReport(text), /setup report/, what);
+});
+
+test('setup-main runs as an entry point however it is reached: through a symlink or a path with a space', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'setup-main-'));
+  const linked = join(dir, 'with space');
+  symlinkSync(join(root, 'router'), linked);
+  // With no token the entry fails at once. A guard comparing import.meta.url with argv[1] as strings would skip main() and
+  // exit 0, which a workflow step would read as a pass.
+  for (const script of [join(linked, 'setup-main.ts'), join(root, 'router', '..', 'router', 'setup-main.ts')]) {
+    const r = spawnSync(process.execPath, ['--no-warnings', script, 'prepare'], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
+    assert.equal(r.status, 1, `${script}: ${r.stderr}`);
+    assert.match(r.stderr, /GITHUB_TOKEN is not set/);
+  }
+  assert.doesNotMatch(readFileSync(join(root, 'router', 'setup-main.ts'), 'utf8'), /import\.meta\.url === /, 'the naive guard');
 });

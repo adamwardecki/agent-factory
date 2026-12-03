@@ -70,6 +70,10 @@ export const FAILURE_STEPS = {
   publish: 'Publish the stage output',
   // Fails only when the agent's output did not meet the stage's contract; nothing was written.
   contract: 'Output failed its contract',
+  // The two steps that put a Node able to run the factory's own TypeScript on the job's PATH, before the repository's
+  // runtime is set up (verify.yml and setup.yml's environment job). Both fail only for a runtime reason.
+  factoryRuntime: 'Set up the factory runtime',
+  locateRuntime: 'Locate the factory runtime',
   sandbox: 'Install the sandbox',
   install: 'Install',
   typecheck: 'Typecheck',

@@ -2,8 +2,8 @@
 // out the PR head. The factory's own code, running outside the sandbox, decides the step's result from the exit status of
 // the process it started; the repository's command can write whatever it likes in the workspace, and none of it is read.
 //   node --no-warnings run-environment.ts <install|typecheck|lint|test>
-// Env: ENVIRONMENT (the normalized environment, JSON, from prepare's job output), GITHUB_WORKSPACE, and optionally
-//   ENVIRONMENT_DIGEST (refused unless it is the environment's digest) and FACTORY_SANDBOX (the sandbox script; by default
+// Env: ENVIRONMENT (the normalized environment, JSON, from prepare's job output), ENVIRONMENT_DIGEST (required, and refused
+//   unless it is the environment's digest), GITHUB_WORKSPACE, and optionally FACTORY_SANDBOX (the sandbox script; by default
 //   the sandboxed.sh next to this file).
 // The command is the environment's, never the command line's: argv names a step from a fixed list, so a workflow input can
 // never become a command. The sandbox is started with an argument array, with no shell in between.
@@ -58,7 +58,10 @@ async function main(): Promise<number> {
   if (!text) throw new Refused('ENVIRONMENT is not set');
   if (!workspace || !isAbsolute(workspace)) throw new Refused('GITHUB_WORKSPACE must be an absolute path');
   const env = parseEnvironment(text);
-  if (digest && digest !== environmentDigest(env)) throw new Refused('the environment does not match its digest');
+  // Mandatory: prepare's digest is what ties these commands to the default branch's configuration. A workflow that forgot to pass
+  // it (or passed an empty output) must fail closed, not run whatever environment it was handed.
+  if (!digest) throw new Refused('ENVIRONMENT_DIGEST is not set');
+  if (digest !== environmentDigest(env)) throw new Refused('the environment does not match its digest');
   insideWorkspace(workspace, env.workingDirectory);
   // What a pass does not show (an unpinned legacy pip install), said by the install step. Never a reason to fail.
   if (step === FAILURE_STEPS.install) for (const warning of environmentWarnings(env)) console.log(`::warning::${warning}`);

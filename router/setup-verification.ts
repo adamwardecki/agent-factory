@@ -22,7 +22,7 @@ import { canonicalJson, type Environment, environmentDigest, environmentWarnings
 import { clean, FAILURE_CATEGORIES, FAILURE_STATUSES, FAILURE_VERSION, RECOVERY_ACTIONS, type RecoveryAction, type StageFailure } from './failure.ts';
 import { branchHead, defaultBranch, type Gh, type Job, readRepoFile } from './github.ts';
 import { dig, str } from './json.ts';
-import { type AuthMode, parseAuthMode, parseRepoConfig, type RepoConfig } from './repo-config.ts';
+import { type AuthMode, MODEL_NAME, parseAuthMode, parseRepoConfig, type RepoConfig } from './repo-config.ts';
 import { isRecord, oneOf } from './util.ts';
 
 export const SETUP_REPORT_VERSION = 1;
@@ -39,7 +39,7 @@ const CLAUDE_SECRET = 'CLAUDE_CODE_OAUTH_TOKEN';
 // The names of setup.yml's own steps, a contract with the report like FAILURE_STEPS: the jobs API lists a step's conclusion
 // by name, and a step this file does not know is an unclassified failure.
 export const SETUP_STEPS = {
-  factoryRuntime: 'Set up the factory runtime',
+  factoryRuntime: S.factoryRuntime,
   prepare: 'Prepare the setup run',
   // Each fails only for the one reason it names, after prepare has said so.
   refused: 'Setup verification refused to start',
@@ -129,7 +129,6 @@ const SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
 const NONCE = /^[0-9a-f]{32}$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
-const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/;
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 
 const refusal = (outcome: 'refused' | 'paused' | 'pin-mismatch', reason: string, branch = ''): SetupPrepared => ({ outcome, reason, defaultBranch: branch, binding: null, environment: null, usage: 'not-requested' });
@@ -312,7 +311,8 @@ const failedSteps = (j: Job): string[] => (j.steps ?? []).filter((s) => s.conclu
 
 const ENVIRONMENT_RULES: Readonly<Record<string, SetupCode>> = {
   'Set up job': 'runner-setup',
-  [SETUP_STEPS.factoryRuntime]: 'runtime-setup',
+  [S.factoryRuntime]: 'runtime-setup',
+  [S.locateRuntime]: 'runtime-setup',
   [S.setupNode]: 'runtime-setup',
   [S.setupPython]: 'runtime-setup',
   [S.sandbox]: 'sandbox-install',
@@ -428,7 +428,7 @@ function parseBinding(raw: unknown): SetupBinding {
   if (!isRecord(raw)) return bad('binding is not an object');
   exact(raw, ['repo', 'sourceSha', 'factorySha', 'configDigest', 'environmentDigest', 'models', 'credentialUpdatedAt'], 'binding');
   if (typeof raw.repo !== 'string' || !/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(raw.repo)) bad('repo is not an owner/repo');
-  if (!Array.isArray(raw.models) || raw.models.length > 8 || !raw.models.every((m) => typeof m === 'string' && MODEL.test(m))) bad('models is not a short list of model names');
+  if (!Array.isArray(raw.models) || raw.models.length > 8 || !raw.models.every((m) => typeof m === 'string' && MODEL_NAME.test(m))) bad('models is not a short list of model names');
   if (raw.credentialUpdatedAt !== null && !(typeof raw.credentialUpdatedAt === 'string' && ISO.test(raw.credentialUpdatedAt))) bad('credentialUpdatedAt is not a timestamp or null');
   return {
     repo: String(raw.repo),

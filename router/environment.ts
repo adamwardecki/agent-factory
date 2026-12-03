@@ -68,9 +68,11 @@ export function environmentDigest(env: Environment): string {
 // What a passing run does not show. A version-1 pip install without hashes resolves whatever is newest, so passing it
 // today says nothing about the packages the next run installs. It is a warning on the report, never a failure.
 export function environmentWarnings(env: Environment): string[] {
-  const install = env.commands.install;
-  if (!env.legacy || install === null) return [];
-  if (!/(?:^|[\s/;&|])pip3?\s+install\b/.test(install) || /--require-hashes\b/.test(install)) return [];
+  if (!env.legacy) return [];
+  // Every command that installs, each judged on its own: a hashed install does not vouch for another one. `pip`, `pip3`,
+  // `pip3.11`, `python -m pip`, a path to one, or one inside `(...)` or a quoted `sh -c '...'` all match.
+  const installs = [env.commands.install, ...env.setup].filter((c): c is string => c !== null);
+  if (!installs.some((c) => /\bpip[0-9.]*\s+install\b/.test(c) && !/--require-hashes\b/.test(c))) return [];
   return ['The install runs pip without --require-hashes (configuration version 1), so dependency resolution is not reproducible: a passing install does not show that the same packages will be installed again.'];
 }
 

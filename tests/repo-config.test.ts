@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BASELINE_RISKY, parseAuthMode, parseRepoConfig } from '../router/repo-config.ts';
+import { BASELINE_RISKY, MODEL_MAX_LENGTH, MODEL_NAME, parseAuthMode, parseRepoConfig } from '../router/repo-config.ts';
 
 const minimal = { version: 1, roles: { queue: ['alice'] }, commands: { test: 'npm test' } };
 
@@ -79,6 +79,18 @@ test('no setting may hold a newline or other control character: they reach job o
     assert.throws(() => parseRepoConfig({ ...minimal, defaultBranch: bad }), /defaultBranch/);
     assert.throws(() => parseRepoConfig({ ...minimal, prSkill: bad }), /prSkill/);
   }
+});
+
+test('a model name has one shape and one length, shared with setup verification, and a bad one is a config error', () => {
+  assert.equal(MODEL_MAX_LENGTH, 100);
+  const longest = `m${'a'.repeat(MODEL_MAX_LENGTH - 1)}`;
+  assert.ok(MODEL_NAME.test(longest));
+  assert.ok(!MODEL_NAME.test(`${longest}a`));
+  assert.doesNotThrow(() => parseRepoConfig({ ...minimal, models: { plan: longest } }));
+  for (const bad of [`${longest}a`, 'a'.repeat(5000), '-opus', '.hidden', 'a b', 'a\u00e9b', 'a;b', 'a$(x)', 'a\\b', '']) {
+    assert.throws(() => parseRepoConfig({ ...minimal, models: { fix: bad } }), /models\.fix/, JSON.stringify(bad.slice(0, 20)));
+  }
+  for (const good of ['claude-opus-5-5', 'claude-sonnet-5-5', 'anthropic/claude:v1.2', 'opus']) assert.doesNotThrow(() => parseRepoConfig({ ...minimal, models: { fix: good } }), good);
 });
 
 test('commands and model names cannot break the quoting of the allowed-tools list', () => {

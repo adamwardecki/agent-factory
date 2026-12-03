@@ -18,8 +18,10 @@
 
 import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isEntryPoint } from '../cli/entry.ts';
 import { type Environment, environmentDigest, parseEnvironment } from './environment.ts';
 import { client, type Gh, runJobs } from './github.ts';
+import { MODEL_NAME } from './repo-config.ts';
 import {
   buildSetupReport,
   JOB_RESULTS,
@@ -48,7 +50,6 @@ function need(env: Env, name: string): string {
 const SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^(?:[0-9a-f]{64})?$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
-const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/;
 const FIXTURE_MAX_BYTES = 4096;
 const USAGES: readonly Usage[] = ['not-requested', 'authorized', 'unauthorized'];
 
@@ -113,7 +114,7 @@ export async function runReport(env: Env, gh: Gh): Promise<{ report: SetupReport
   const configDigest = env.FACTORY_SETUP_CONFIG_DIGEST ?? '';
   if (!DIGEST.test(configDigest)) throw new Error('the config digest is not a digest');
   const models: unknown = JSON.parse(env.FACTORY_SETUP_MODELS || '[]');
-  if (!Array.isArray(models) || !models.every((m) => typeof m === 'string' && MODEL.test(m))) throw new Error('the models are not a list of model names');
+  if (!Array.isArray(models) || !models.every((m) => typeof m === 'string' && MODEL_NAME.test(m))) throw new Error('the models are not a list of model names');
   const credential = env.FACTORY_SETUP_CREDENTIAL_UPDATED_AT ?? '';
   if (credential !== '' && !ISO.test(credential)) throw new Error('the credential timestamp is not a timestamp');
   const results = { environment: result(env, 'FACTORY_SETUP_ENVIRONMENT_RESULT'), probe: result(env, 'FACTORY_SETUP_PROBE_RESULT') };
@@ -188,7 +189,7 @@ async function main(): Promise<void> {
   throw new Error('usage: setup-main.ts <prepare|report>');
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isEntryPoint(import.meta.url)) {
   main().catch((err: unknown) => {
     console.error(errorText(err));
     process.exit(1);
