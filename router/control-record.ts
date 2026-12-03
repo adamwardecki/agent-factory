@@ -229,6 +229,6 @@ export async function readControl(gh: Gh, key: string, variable: string | undefi
   // Deleting the newest record leaves a chain that still links, one record shorter: a rollback (to unpaused, say) that the chain
   // alone cannot show. The control workflow never deletes a comment, so any deleted factory comment breaks the control: it is
   // paused until a person opens a new control issue (docs/runbook.md).
-  if (thread.deletedFactoryComments > 0) return { ...state, record: null, retired: false, broken: `${thread.deletedFactoryComments} comment(s) by the factory were deleted from the control issue #${issue}, which could have rolled its record back` };
+  if (thread.deletedFactoryComments > 0) return { ...state, record: null, retired: false, hash: null, commentId: null, broken: `${thread.deletedFactoryComments} comment(s) by the factory were deleted from the control issue #${issue}, which could have rolled its record back` };
   return state;
 }

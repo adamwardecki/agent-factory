@@ -358,3 +358,10 @@ test('the summary never carries the signing key or a token', async () => {
   const out = await go(f);
   assert.doesNotMatch(out.lines.join('\n'), new RegExp(KEY));
 });
+
+test('status names why a broken control is paused', async () => {
+  const f = world({ thread: [] });
+  const out = await go(f, { mode: 'status' });
+  assert.equal(out.ok, true);
+  assert.match(out.lines.join('\n'), /effective now: paused by the record \(broken: the control issue holds no valid control record\)/);
+});

@@ -204,7 +204,7 @@ export async function runControl(gh: Gh, key: string, run: ControlRun, now: Date
     if (mode === 'status') {
       const state = await readControl(gh, key, run.controlIssue);
       if (state.uninitialised) return out(true, ...describe('status', 'unchanged', state, 'control is not initialised'));
-      return out(true, ...describe('status', 'unchanged', state, `effective now: ${isPausedNow(state, undefined) ? 'paused' : 'not paused'} by the record`));
+      return out(true, ...describe('status', 'unchanged', state, `effective now: ${isPausedNow(state, undefined) ? 'paused' : 'not paused'} by the record${state.broken ? ` (broken: ${state.broken})` : ''}`));
     }
     return await change(gh, key, run, mode, now);
   } catch (err) {

@@ -144,6 +144,7 @@ test('a deleted record rolls nothing back: a deleted factory comment, or a cut i
   const rolledBack = await readControl(repoWith([bot(r1 ?? '')], { deleted: [BOT] }).host.gh, KEY, String(ISSUE));
   assert.equal(rolledBack.record, null);
   assert.match(rolledBack.broken ?? '', /deleted from the control issue/);
+  assert.equal(rolledBack.commentId, null, 'no comment of the cut chain is named as the effective one');
   assert.equal(isPausedNow(rolledBack, undefined), true);
   // A deleted comment whose author GitHub no longer names counts as the factory's; a person deleting their own does not.
   assert.equal(isPausedNow(await readControl(repoWith([bot(r1 ?? '')], { deleted: [''] }).host.gh, KEY, String(ISSUE)), undefined), true);
