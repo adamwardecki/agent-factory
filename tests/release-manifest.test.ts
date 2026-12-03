@@ -6,6 +6,7 @@ import { planInstall } from '../cli/install-plan.ts';
 import { resolveRelease } from '../cli/release.ts';
 import { CALLER_INTERFACE, STATE_VERSION } from '../router/config.ts';
 import { MANIFEST_FIELDS, MANIFEST_PATTERNS, parseReleaseManifest, ReleaseManifestError, readReleaseManifest } from '../router/release-manifest.ts';
+import { authorizeProbe, prepareSetup } from '../router/setup-verification.ts';
 import { packageRelease } from '../scripts/package-release.ts';
 import { CALLERS } from '../scripts/render-callers.ts';
 import { check } from './json-schema-lite.ts';
@@ -111,10 +112,16 @@ test('every declared capability is something this release has, and none claims w
     'failure-classification': () => assert.ok(existsSync(new URL('../router/failure.ts', import.meta.url))),
     'install-plan': () => assert.ok(typeof planInstall === 'function' && typeof applyInstall === 'function', 'inspect, plan and apply are separate layers'),
     'release-archive': () => assert.ok(typeof packageRelease === 'function' && typeof resolveRelease === 'function', 'the archive is packaged and the release resolved once'),
+    'setup-verification': () => {
+      assert.ok(typeof authorizeProbe === 'function' && typeof prepareSetup === 'function', 'setup verification decides who may spend and what it binds to');
+      for (const f of ['.github/workflows/setup.yml', 'templates/factory-setup.yml']) assert.ok(existsSync(new URL(`../${f}`, import.meta.url)), f);
+      assert.ok(m.callers.includes('factory-setup.yml'), 'its caller is in the inventory');
+    },
   };
   assert.deepEqual([...m.capabilities].sort(), Object.keys(proof).sort(), 'a capability needs proof here, and proof needs a capability');
   for (const c of m.capabilities) proof[c]?.();
-  // Environment v2 and sidecars arrive in later slices; until then nothing may claim them, and the config stays at 1.
+  // Environment v2 and sidecars arrive in later slices; until then nothing may claim them, and the config stays at 1. The
+  // guard stays as it is on purpose: `setup-verification` verifies the v1 environment and is not the normalized one's v2.
   for (const c of m.capabilities) assert.doesNotMatch(c, /v2|sidecar|environment|structured|contract/, `${c} would claim a later slice`);
   assert.deepEqual(m.configVersions, [1]);
   assert.deepEqual(m.outputVersions, [1]);

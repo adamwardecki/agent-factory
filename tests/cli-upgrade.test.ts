@@ -53,12 +53,36 @@ test('upgrade adds the control caller to a legacy install, at the same pin as th
   const r = await upgrade(f.host, NEXT);
   assert.equal(r.pr, 100);
   const files = f.repo.branches.get(`factory/upgrade-${NEXT.slice(0, 7)}`);
-  assert.deepEqual(CALLER_PATHS.map((p) => parsePin(files?.get(p) ?? '')?.sha), [NEXT, NEXT, NEXT]);
+  assert.deepEqual(CALLER_PATHS.map((p) => parsePin(files?.get(p) ?? '')?.sha), [NEXT, NEXT, NEXT, NEXT]);
   // Callers that already pin the target, but lack the control caller, still get a PR.
   const half = installed((r) => r.branches.get('main')?.delete('.github/workflows/factory-control.yml'));
   half.factory.commits = factoryWith({ [PIN]: [1, 1], [NEXT]: [1, 1] }).commits;
   const same = await upgrade(half.host, PIN);
   assert.equal(same.pr, 100, same.message);
+});
+
+test('upgrade adds the setup caller to an install that has the others, at the same pin', async () => {
+  const f = installed((r) => r.branches.get('main')?.delete('.github/workflows/factory-setup.yml'));
+  const r = await upgrade(f.host, NEXT);
+  assert.equal(r.pr, 100, r.message);
+  const files = f.repo.branches.get(`factory/upgrade-${NEXT.slice(0, 7)}`);
+  assert.equal(parsePin(files?.get('.github/workflows/factory-setup.yml') ?? '')?.sha, NEXT);
+  assert.deepEqual(CALLER_PATHS.map((p) => parsePin(files?.get(p) ?? '')?.sha), [NEXT, NEXT, NEXT, NEXT], 'one pin for every caller');
+});
+
+test('upgrade to a release from before the setup caller renders the callers that release declares, not this CLI\'s', async () => {
+  // The bridge and state-2 releases are the intermediate steps a protocol upgrade must pass through; they have no setup template.
+  const three = { manifestVersion: 1, version: '1.0.0-bridge', minimumNode: '22.18.0', configVersions: [1], callerInterface: 1, stateReadVersions: [1], stateWriteVersion: 1, outputVersions: [1], capabilities: ['fresh-control'], callers: ['factory-router.yml', 'factory-stage.yml', 'factory-control.yml'] };
+  for (const [what, manifest] of [['a manifest listing three callers', three], ['no manifest at all', null]] as const) {
+    const f = installed((r) => r.branches.get('main')?.delete('.github/workflows/factory-setup.yml'));
+    f.factory.commits = factoryWith({ [PIN]: [1, 1], [NEXT]: [1, 1] }, { [NEXT]: manifest }).commits;
+    f.factory.commits.get(NEXT)?.delete('templates/factory-setup.yml');
+    const r = await upgrade(f.host, NEXT);
+    assert.equal(r.pr, 100, `${what}: ${r.message}`);
+    const files = f.repo.branches.get(`factory/upgrade-${NEXT.slice(0, 7)}`);
+    assert.deepEqual(CALLER_PATHS.slice(0, 3).map((p) => parsePin(files?.get(p) ?? '')?.sha), [NEXT, NEXT, NEXT], what);
+    assert.equal(files?.has('.github/workflows/factory-setup.yml'), false, `${what}: the release has no setup caller to write`);
+  }
 });
 
 test('upgrade to a release with a newer state version needs the pinned release to carry the guards, and says what to do', async () => {

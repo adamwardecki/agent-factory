@@ -47,11 +47,11 @@ test('a tag that moves after resolution does not change what the callers pin', a
   const { plan, release } = await planInit(f.host, options('v1.0.0'));
   assert.equal(release.sha, PIN);
   const pinned = (p: typeof plan) => (filesOperationOf(p)?.files ?? []).filter((x) => x.path.startsWith('.github/workflows/')).map((x) => /@([0-9a-f]{40})\b/.exec(x.content)?.[1]);
-  assert.deepEqual(pinned(plan), [PIN, PIN, PIN]);
+  assert.deepEqual(pinned(plan), [PIN, PIN, PIN, PIN]);
   // The tag moves; a replan against the release already resolved still pins the one the person was shown.
   factory.tags?.set('v1.0.0', NEXT);
   const again = await planInit(f.host, options('v1.0.0'), release);
-  assert.deepEqual(pinned(again.plan), [PIN, PIN, PIN]);
+  assert.deepEqual(pinned(again.plan), [PIN, PIN, PIN, PIN]);
   assert.equal(again.plan.release.sha, PIN);
   // Resolving the name again is a new resolution, and says so.
   assert.equal((await resolveRelease(f.host, 'v1.0.0')).sha, NEXT);

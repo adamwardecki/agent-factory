@@ -10,7 +10,11 @@ import { join } from 'node:path';
 // doctor write and check every entry, and the guards refuse to write while any is missing or pinned elsewhere. The
 // router caller stays first: `upgrade` reads the pin from CALLERS[0].
 export const CONTROL_CALLER = 'factory-control.yml';
-export const CALLERS = ['factory-router.yml', 'factory-stage.yml', CONTROL_CALLER] as const;
+// The setup verification caller (`factory verify-setup`) is installed with the others. Unlike the control caller it is not
+// required for work to run: an established install without it keeps dispatching, and doctor and `upgrade` ask for it. One
+// that is installed must pin the same commit as the rest (router/control.ts checkPins).
+export const SETUP_CALLER = 'factory-setup.yml';
+export const CALLERS = ['factory-router.yml', 'factory-stage.yml', CONTROL_CALLER, SETUP_CALLER] as const;
 
 export function render(template: string, vars: Record<string, string>): string {
   return template.replace(/\$\$\{|\$\{(\w+)\}/g, (m, name: string | undefined) => {

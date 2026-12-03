@@ -1,0 +1,275 @@
+name: factory setup
+
+# Setup verification, called by the target repo's factory-setup.yml, which is started by hand or by `factory verify-setup`.
+# Caller interface 1. It proves, before anyone is told to activate, that the default branch's environment installs and
+# passes its checks and that each configured model answers. Four jobs, four trust domains:
+#   prepare      holds the signing key (only to verify the control record) and reads. Refuses unless this is a first-hand
+#                dispatch on the default branch while not paused; resolves the default branch's commit once; decides whether
+#                this run may spend model usage; writes the fixture. Runs no repository code and sees no Claude credential.
+#   environment  runs the repository's configured checks on that commit through the shared sandbox runner. No secrets, a
+#                read-only token, no outputs: only whether the job passed counts.
+#   probe        holds the Claude credential and nothing else: no checkout, no repository code, no tools. One request, one
+#                turn, per distinct configured model; five minutes. Only the model's name and whether it answered survive.
+#   report       holds nothing secret. Builds the report from the other jobs' own results, the jobs API and prepare's
+#                outputs, and validates the transferred fixture; a file written by a command is never read.
+# Who may spend model usage is decided in router/setup-verification.ts from this run's metadata (the actor, the triggering
+# actor, the configured queue list on the default branch), never from an input. Inputs are only the interface, the CLI's
+# nonce and the opt-in; paused and control_issue come from the caller's vars, which a dispatch cannot set.
+
+on:
+  workflow_call:
+    inputs:
+      interface: { type: number, required: true }
+      # The CLI's name for one dispatch (it is also in the caller's run name). Optional: a run started by hand has none.
+      nonce: { type: string, required: false, default: '' }
+      allow_model_usage: { type: boolean, required: false, default: false }
+      paused: { type: string, required: false, default: '' }
+      control_issue: { type: string, required: false, default: '' }
+    secrets:
+      FACTORY_SIGNING_KEY: { required: true }
+      # Not required: a run without it still verifies the environment, and says the credential is missing if it probes.
+      CLAUDE_CODE_OAUTH_TOKEN: { required: false }
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: { contents: read, issues: read, actions: read }
+    outputs:
+      outcome: ${{ steps.prep.outputs.outcome }}
+      ready: ${{ steps.prep.outputs.ready }}
+      fixture: ${{ steps.prep.outputs.fixture }}
+      usage: ${{ steps.prep.outputs.usage }}
+      probe: ${{ steps.prep.outputs.probe }}
+      attempt: ${{ steps.prep.outputs.attempt }}
+      source-sha: ${{ steps.prep.outputs.source-sha }}
+      config-digest: ${{ steps.prep.outputs.config-digest }}
+      credential-updated-at: ${{ steps.prep.outputs.credential-updated-at }}
+      models: ${{ steps.prep.outputs.models }}
+      node: ${{ steps.prep.outputs.node }}
+      python: ${{ steps.prep.outputs.python }}
+      environment: ${{ steps.prep.outputs.environment }}
+      environment-digest: ${{ steps.prep.outputs.environment-digest }}
+    steps:
+      - name: Check the caller interface
+        env: { INTERFACE: '${{ inputs.interface }}' }
+        run: '[[ "$INTERFACE" == "1" ]] || { echo "::error::This agent-factory release speaks caller interface 1, not $INTERFACE. Re-render the caller workflows for the release you pin."; exit 1; }'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 24.x }
+      - name: Prepare the setup run
+        id: prep
+        run: node --no-warnings router/setup-main.ts prepare
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_SIGNING_KEY: ${{ secrets.FACTORY_SIGNING_KEY }}
+          FACTORY_SHA: ${{ job.workflow_sha }}
+          FACTORY_NONCE: ${{ inputs.nonce }}
+          FACTORY_ALLOW_USAGE: ${{ inputs.allow_model_usage }}
+          FACTORY_PAUSED: ${{ inputs.paused }}
+          FACTORY_CONTROL_ISSUE: ${{ inputs.control_issue }}
+          FACTORY_EVENT_NAME: ${{ github.event_name }}
+          FACTORY_REF: ${{ github.ref }}
+          FACTORY_ACTOR: ${{ github.actor }}
+          FACTORY_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          FACTORY_AUTH_MODE: oauth_token
+          FACTORY_FIXTURE_DIR: ${{ runner.temp }}/factory-setup-fixture
+      # The harmless file the report job will compare with what it can compute: it proves the artifact path works. It is
+      # uploaded here, by factory code, and never by a job that runs repository code.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ steps.prep.outputs.fixture == 'true' }}
+        with: { name: 'factory-setup-fixture-${{ github.run_attempt }}', path: '${{ runner.temp }}/factory-setup-fixture/fixture.json', retention-days: 1, if-no-files-found: error }
+      # A refusal is an output of the step above, so that the run fails here, by name, and the report job and the CLI read
+      # why from the jobs API. Each fails only for the one reason it names.
+      - name: Setup verification refused to start
+        if: ${{ steps.prep.outputs.outcome == 'refused' }}
+        run: |
+          echo "::error::Setup verification refused to start: it must be a dispatch on the default branch, rerun only by the person who started it."
+          exit 1
+      - name: The factory is paused
+        if: ${{ steps.prep.outputs.outcome == 'paused' }}
+        run: |
+          echo "::error::The factory is paused, and a paused factory refuses new setup verification. Resume it first."
+          exit 1
+      - name: Installed callers do not match this release
+        if: ${{ steps.prep.outputs.outcome == 'pin-mismatch' }}
+        run: |
+          echo "::error::An installed caller workflow pins a different factory commit than this release, or is missing. Re-render them together (upgrade)."
+          exit 1
+
+  environment:
+    needs: prepare
+    if: ${{ needs.prepare.outputs.ready == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: { contents: read }
+    steps:
+      # The factory's own scripts are TypeScript, which needs a newer Node than a repository may configure (or any, for a
+      # Python repository). This Node runs them; the repository's runtime is set up after it and is the one its commands see.
+      - name: Set up the factory runtime
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      # The sandbox clears its command's environment, so repository code never sees this.
+      - name: Locate the factory runtime
+        run: echo "FACTORY_NODE=$(command -v node)" >> "$GITHUB_ENV"
+      # The factory's scripts go to the runner's temp directory, which the sandbox hides: the repository's code can
+      # neither read them nor replace them between two commands. The shared action runs first, while they are still here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', path: .factory-src, persist-credentials: false }
+      - name: Install the sandbox
+        timeout-minutes: 5
+        uses: ./.factory-src/actions/environment
+      - run: mv .factory-src "$RUNNER_TEMP/factory-src"
+      # The commit prepare resolved on the default branch: never this run's own ref or sha, which a rerun keeps.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: '${{ needs.prepare.outputs.source-sha }}', persist-credentials: false }
+      - name: Set up Node
+        if: needs.prepare.outputs.node != ''
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ needs.prepare.outputs.node }}
+      - name: Set up Python
+        if: needs.prepare.outputs.python != ''
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ needs.prepare.outputs.python }}
+      # The same one-step-per-check runner ordinary verification uses; each takes its command from the environment
+      # prepare derived, runs it in the sandbox and passes on its exit status. The report reads these steps' conclusions.
+      - name: Install
+        env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}' }
+        run: '"$FACTORY_NODE" --no-warnings "$RUNNER_TEMP/factory-src/scripts/run-environment.ts" install'
+      - name: Typecheck
+        env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}' }
+        run: '"$FACTORY_NODE" --no-warnings "$RUNNER_TEMP/factory-src/scripts/run-environment.ts" typecheck'
+      - name: Lint
+        env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}' }
+        run: '"$FACTORY_NODE" --no-warnings "$RUNNER_TEMP/factory-src/scripts/run-environment.ts" lint'
+      - name: Test
+        env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}' }
+        run: '"$FACTORY_NODE" --no-warnings "$RUNNER_TEMP/factory-src/scripts/run-environment.ts" test'
+
+  probe:
+    needs: prepare
+    # Prepare decided that this actor may spend. A rerun of only the failed jobs keeps prepare's result, so the person who
+    # started this attempt must be the person who started the run: someone else's rerun cannot reuse a queue user's opt-in.
+    if: ${{ needs.prepare.outputs.probe == 'true' && github.triggering_actor == github.actor }}
+    runs-on: ubuntu-latest
+    # Fixed: the probe is a credential-bearing job and one tiny request, never a long-running one.
+    timeout-minutes: 5
+    # No checkout and no repository code: the job has a token only because the action wants one, and reads nothing with it.
+    permissions: { contents: read }
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ${{ fromJSON(needs.prepare.outputs.models) }}
+    steps:
+      # Fails only when the repository has no credential configured, which is told apart from a refused one.
+      - name: Claude credential is not configured
+        env: { CLAUDE_CODE_OAUTH_TOKEN: '${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}' }
+        run: '[[ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]] || { echo "::error::The Claude credential is not configured: claude setup-token, then gh secret set CLAUDE_CODE_OAUTH_TOKEN."; exit 1; }'
+      # One minimal request: a fixed prompt, one turn, no tools. Nothing the model answers is used or kept.
+      - name: Probe the model
+        id: claude
+        uses: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed # v1.0.271
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          allowed_bots: github-actions
+          bot_id: '41898282'
+          bot_name: github-actions[bot]
+          prompt: Reply with the single word ok.
+          claude_args: >-
+            --model ${{ matrix.model }}
+            --max-turns 1
+            --tools ""
+      # The same two checks, by the same names, as the agent job: Claude refused the credential before its first model call.
+      - name: Claude refused the credential
+        if: ${{ !cancelled() && steps.claude.outcome == 'failure' }}
+        # The action names its output file; the path it uses today is the fallback.
+        env: { EXECUTION_FILE: '${{ steps.claude.outputs.execution_file }}' }
+        run: |
+          f="${EXECUTION_FILE:-$RUNNER_TEMP/claude-execution-output.json}"
+          [[ -f "$f" ]] || exit 0
+          if jq -e '[.[] | select(.type == "result")] | last | select(.is_error == true and (.total_cost_usd // 0) == 0) | ((.result // "") + " " + ((.errors // []) | map(tostring) | join(" "))) | test("failed to authenticate|authentication_error|invalid bearer|oauth access token"; "i")' "$f" >/dev/null; then
+            echo "::error::Claude refused the credential. Renew it: claude setup-token, then gh secret set CLAUDE_CODE_OAUTH_TOKEN."
+            exit 1
+          fi
+      - name: Claude hit the usage limit
+        if: ${{ !cancelled() && steps.claude.outcome == 'failure' }}
+        env: { EXECUTION_FILE: '${{ steps.claude.outputs.execution_file }}' }
+        run: |
+          f="${EXECUTION_FILE:-$RUNNER_TEMP/claude-execution-output.json}"
+          [[ -f "$f" ]] || exit 0
+          if jq -e '[.[] | select(.type == "result")] | last | select(.is_error == true and (.total_cost_usd // 0) == 0) | ((.result // "") + " " + ((.errors // []) | map(tostring) | join(" "))) | test("hit your .*limit|usage limit reached"; "i")' "$f" >/dev/null; then
+            echo "::error::The Claude subscription hit its usage limit. Run the model probe again later."
+            exit 1
+          fi
+      # The model named in factory.json does not exist or is not available to this credential: an error result at no cost.
+      - name: Model is unavailable
+        if: ${{ !cancelled() && steps.claude.outcome == 'failure' }}
+        env: { EXECUTION_FILE: '${{ steps.claude.outputs.execution_file }}' }
+        run: |
+          f="${EXECUTION_FILE:-$RUNNER_TEMP/claude-execution-output.json}"
+          [[ -f "$f" ]] || exit 0
+          if jq -e '[.[] | select(.type == "result")] | last | select(.is_error == true and (.total_cost_usd // 0) == 0) | ((.result // "") + " " + ((.errors // []) | map(tostring) | join(" "))) | test("not_found_error|issue with the selected model|may not exist or you may not have access"; "i")' "$f" >/dev/null; then
+            echo "::error::A model named in .github/factory.json is not available to this credential."
+            exit 1
+          fi
+      # The raw output is discarded: nothing uploads it, and it is deleted from the runner before the job ends.
+      - name: Discard the raw output
+        if: ${{ always() }}
+        env: { EXECUTION_FILE: '${{ steps.claude.outputs.execution_file }}' }
+        run: rm -f "${EXECUTION_FILE:-$RUNNER_TEMP/claude-execution-output.json}"
+
+  report:
+    needs: [prepare, environment, probe]
+    # Reports unless the run itself was cancelled. A job that timed out is not a cancelled run, so its report still goes out.
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Reads the run's own jobs; holds no secret and writes nothing to the repository.
+    permissions: { contents: read, actions: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 24.x }
+      # A missing artifact is a failed validation, not a failed job.
+      - name: Download the fixture
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: factory-setup-fixture-${{ needs.prepare.outputs.attempt }}
+          path: ${{ runner.temp }}/factory-setup-fixture
+      - name: Build the setup report
+        id: report
+        run: node --no-warnings router/setup-main.ts report
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_SHA: ${{ job.workflow_sha }}
+          FACTORY_NONCE: ${{ inputs.nonce }}
+          FACTORY_REPORT_DIR: ${{ runner.temp }}/factory-setup-report
+          FACTORY_FIXTURE_DIR: ${{ runner.temp }}/factory-setup-fixture
+          FACTORY_SETUP_OUTCOME: ${{ needs.prepare.outputs.outcome }}
+          FACTORY_SETUP_USAGE: ${{ needs.prepare.outputs.usage }}
+          FACTORY_SETUP_SOURCE_SHA: ${{ needs.prepare.outputs.source-sha }}
+          FACTORY_SETUP_CONFIG_DIGEST: ${{ needs.prepare.outputs.config-digest }}
+          FACTORY_SETUP_ENVIRONMENT: ${{ needs.prepare.outputs.environment }}
+          FACTORY_SETUP_ENVIRONMENT_DIGEST: ${{ needs.prepare.outputs.environment-digest }}
+          FACTORY_SETUP_MODELS: ${{ needs.prepare.outputs.models }}
+          FACTORY_SETUP_CREDENTIAL_UPDATED_AT: ${{ needs.prepare.outputs.credential-updated-at }}
+          FACTORY_SETUP_PREPARE_ATTEMPT: ${{ needs.prepare.outputs.attempt }}
+          FACTORY_SETUP_ENVIRONMENT_RESULT: ${{ needs.environment.result }}
+          FACTORY_SETUP_PROBE_RESULT: ${{ needs.probe.result }}
+      # What the CLI reads: an artifact of this run, which the CLI checks against the run's own metadata (workflow path, ref,
+      # attempt, actor, title nonce) before it believes a word of it. One per attempt, so a rerun never overwrites another.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: 'factory-setup-report-${{ github.run_attempt }}', path: '${{ runner.temp }}/factory-setup-report/setup-report.json', retention-days: 1, if-no-files-found: error }
+      # After the upload, so a failed verification is still a report: the run is red whenever the report lists a failure.
+      - name: Setup verification failed
+        if: ${{ !cancelled() && steps.report.outputs.passed != 'true' }}
+        run: |
+          echo "::error::Setup verification failed; the report lists what and how to fix it."
+          exit 1

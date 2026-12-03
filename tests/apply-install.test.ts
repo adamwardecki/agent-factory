@@ -548,9 +548,9 @@ test('the lock is checked again before the branch is made, before each file and 
   const mid = await lose((m, _p, puts) => m === 'PUT' && puts === 1);
   assert.equal(mid.puts, 1);
   // Lost during the last file: every file is there, the PR is not opened.
-  const last = await lose((m, _p, puts) => m === 'PUT' && puts === 5);
-  assert.equal(last.files, 5);
-  assert.equal(last.puts, 5);
+  const last = await lose((m, _p, puts) => m === 'PUT' && puts === 6);
+  assert.equal(last.files, 6);
+  assert.equal(last.puts, 6);
 });
 
 test('a default branch that moves while the PR is opened is a next step, not a failure', async () => {

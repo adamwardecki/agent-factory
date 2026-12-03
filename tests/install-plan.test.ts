@@ -73,7 +73,7 @@ test('a missing install is every operation, in the order init applies them, each
   assert.deepEqual(byKey.get('setting:variable:FACTORY_DRY_RUN'), { kind: 'setting', key: 'setting:variable:FACTORY_DRY_RUN', setting: 'variable', summary: 'set FACTORY_DRY_RUN=1 (dry run)', name: 'FACTORY_DRY_RUN', expected: null, desired: '1' });
   const files = filesOp(plan);
   assert.ok(files);
-  assert.deepEqual(files.files.map((x) => x.path), ['.github/workflows/factory-router.yml', '.github/workflows/factory-stage.yml', '.github/workflows/factory-control.yml', '.github/factory.json', '.gitignore']);
+  assert.deepEqual(files.files.map((x) => x.path), ['.github/workflows/factory-router.yml', '.github/workflows/factory-stage.yml', '.github/workflows/factory-control.yml', '.github/workflows/factory-setup.yml', '.github/factory.json', '.gitignore']);
   assert.equal(files.pr, null);
   assert.equal(files.branch, 'factory/install');
   assert.equal(files.expected.baseBranch, 'main');

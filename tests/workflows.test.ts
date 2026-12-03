@@ -7,14 +7,15 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { CALLER_INTERFACE, CREDENTIAL_STEP, FAILURE_STEPS as FS, LIMIT_STEP, STOPPED_STEP } from '../router/config.ts';
 import { parseRepoConfig } from '../router/repo-config.ts';
+import { PROBE_TIMEOUT_MINUTES, SETUP_STEPS } from '../router/setup-verification.ts';
 import { allowedTools } from '../router/tools.ts';
-import { CALLERS, CONTROL_CALLER, callerVars, render } from '../scripts/render-callers.ts';
+import { CALLERS, CONTROL_CALLER, callerVars, render, SETUP_CALLER } from '../scripts/render-callers.ts';
 
 const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 const WORKFLOWS = readdirSync(new URL('../.github/workflows', import.meta.url)).map((f) => `.github/workflows/${f}`);
 const ACTIONS = ['prepare', 'agent-setup', 'publish', 'environment'].map((a) => `actions/${a}/action.yml`);
 const SKILLS = ['plan', 'build', 'review', 'fix'].map((s) => `skills/factory-${s}/SKILL.md`);
-const REUSABLE = ['router', 'stage', 'verify', 'control'].map((w) => `.github/workflows/${w}.yml`);
+const REUSABLE = ['router', 'stage', 'verify', 'control', 'setup'].map((w) => `.github/workflows/${w}.yml`);
 
 // One job's block in a workflow: from "  <name>:" to the next job at the same indent.
 function section(yml: string, name: string): string {
@@ -123,6 +124,7 @@ test('the reusable workflows check out their own pinned commit from the job cont
   assert.equal(selfCheckouts('.github/workflows/stage.yml'), 3);
   assert.equal(selfCheckouts('.github/workflows/verify.yml'), 2);
   assert.equal(selfCheckouts('.github/workflows/control.yml'), 1);
+  assert.equal(selfCheckouts('.github/workflows/setup.yml'), 3, 'prepare, the environment job\'s scripts and the report job; the probe checks out nothing');
 });
 
 test('git is set up for the agent with the bot identity and no interactive editor', () => {
@@ -238,6 +240,7 @@ const INTERFACE_1: Record<string, string[]> = {
   stage: ['interface!', 'stage!', 'issue!', 'attempt!', 'paused', 'control_issue', 'FACTORY_SIGNING_KEY!', 'CLAUDE_CODE_OAUTH_TOKEN!'],
   verify: ['interface!', 'issue!', 'attempt!', 'FACTORY_SIGNING_KEY!'],
   control: ['interface!', 'mode!', 'control_issue', 'nonce', 'FACTORY_SIGNING_KEY!'],
+  setup: ['interface!', 'nonce', 'allow_model_usage', 'paused', 'control_issue', 'FACTORY_SIGNING_KEY!', 'CLAUDE_CODE_OAUTH_TOKEN'],
 };
 
 test('the reusable workflows keep caller interface 1', () => {
@@ -376,7 +379,7 @@ test('Claude Code adds no co-author trailer to the agent\'s commits, and the ski
 });
 
 test('no plain YAML value in a workflow holds ": " (sandbox trial: GitHub refused stage.yml for one)', () => {
-  for (const f of [...WORKFLOWS, ...ACTIONS, 'templates/factory-router.yml', 'templates/factory-stage.yml', 'templates/factory-control.yml']) {
+  for (const f of [...WORKFLOWS, ...ACTIONS, 'templates/factory-router.yml', 'templates/factory-stage.yml', 'templates/factory-control.yml', 'templates/factory-setup.yml']) {
     read(f).split('\n').forEach((line, n) => {
       const m = /^\s*(?:- )?[\w-]+: (\$\{\{.*)$/.exec(line);
       if (m?.[1]) assert.ok(!m[1].includes(': '), `${f}:${n + 1}: quote it or fold it`);
@@ -402,10 +405,10 @@ test('the agent job says when Claude refused the credential, in a step the route
 
 test('the reusable workflows and the templates speak the interface the CLI reads from a release', () => {
   // upgrade reads CALLER_INTERFACE from a release's router/config.ts; the workflows' own check has to agree with it.
-  for (const f of ['.github/workflows/router.yml', '.github/workflows/stage.yml', '.github/workflows/verify.yml', '.github/workflows/control.yml']) {
+  for (const f of ['.github/workflows/router.yml', '.github/workflows/stage.yml', '.github/workflows/verify.yml', '.github/workflows/control.yml', '.github/workflows/setup.yml']) {
     assert.match(read(f), new RegExp(`\\[\\[ "\\$INTERFACE" == "${CALLER_INTERFACE}" \\]\\]`), f);
   }
-  for (const f of ['templates/factory-router.yml', 'templates/factory-stage.yml', 'templates/factory-control.yml']) {
+  for (const f of ['templates/factory-router.yml', 'templates/factory-stage.yml', 'templates/factory-control.yml', 'templates/factory-setup.yml']) {
     const lines = [...read(f).matchAll(/^\s+interface: (\d+)$/gm)].map((m) => Number(m[1]));
     assert.ok(lines.length > 0 && lines.every((n) => n === CALLER_INTERFACE), f);
   }
@@ -510,9 +513,10 @@ test('the rendered control caller is dispatch-only, pinned once, and takes the i
   assert.match(caller, /FACTORY_SIGNING_KEY: \$\{\{ secrets\.FACTORY_SIGNING_KEY \}\}/);
 });
 
-test('the control caller is part of the installed inventory, after the router and stage callers', () => {
-  assert.deepEqual([...CALLERS], ['factory-router.yml', 'factory-stage.yml', 'factory-control.yml']);
+test('the control and setup callers are part of the installed inventory, after the router and stage callers', () => {
+  assert.deepEqual([...CALLERS], ['factory-router.yml', 'factory-stage.yml', 'factory-control.yml', 'factory-setup.yml']);
   assert.equal(CONTROL_CALLER, 'factory-control.yml');
+  assert.equal(SETUP_CALLER, 'factory-setup.yml');
   assert.equal(CALLERS[0], 'factory-router.yml', 'upgrade reads the router caller first');
 });
 
@@ -649,4 +653,159 @@ test('the environment script starts the sandbox with an argument array and reads
   const script = read('scripts/run-environment.ts');
   assert.doesNotMatch(script, /shell:\s*true|execSync|\bexec\(|spawnSync|readFile|readFileSync|JSON\.parse/);
   assert.match(script, /spawn\(sandbox, \[command, cwd\]/);
+});
+
+// ---- setup verification -----------------------------------------------------------------------------------------------
+// Four jobs, four trust domains (setup.yml's header). The decisions are in router/setup-verification.ts; these hold the
+// workflow's shape: who holds which secret and token, what runs without a checkout, and what the report may read.
+
+const setupYml = () => read('.github/workflows/setup.yml');
+const code = (yml: string) => yml.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n');
+
+test('setup verification has four jobs, and only prepare holds the signing key and only the probe holds the Claude credential', () => {
+  const yml = setupYml();
+  assert.deepEqual([...yml.matchAll(/^ {2}(\w+):\n {4}(?:needs|runs-on)/gm)].map((m) => m[1]), ['prepare', 'environment', 'probe', 'report']);
+  const secretsIn = (job: string) => [...code(section(yml, job)).matchAll(/secrets\.(\w+)/g)].map((m) => m[1]);
+  assert.deepEqual(secretsIn('prepare'), ['FACTORY_SIGNING_KEY']);
+  assert.deepEqual(secretsIn('environment'), []);
+  assert.deepEqual([...new Set(secretsIn('probe'))], ['CLAUDE_CODE_OAUTH_TOKEN']);
+  assert.deepEqual(secretsIn('report'), []);
+  for (const job of ['environment', 'probe', 'report']) assert.doesNotMatch(code(section(yml, job)), /signing-key|SIGNING_KEY/i, job);
+  assert.doesNotMatch(code(section(yml, 'prepare')), /CLAUDE|claude/);
+  assert.doesNotMatch(yml, /id-token|write-all|: write/, 'nothing here writes to the repository');
+});
+
+test('the environment job runs repository code with no secret, no output and a read-only token', () => {
+  const job = section(setupYml(), 'environment');
+  assert.match(job, /permissions: \{ contents: read \}/);
+  assert.doesNotMatch(code(job), /secrets\.|github\.token|GH_TOKEN|GITHUB_TOKEN|\boutputs:|upload-artifact|cache/);
+  assert.match(job, /persist-credentials: false/);
+  // The commit prepare resolved, never the run's own ref or sha: a rerun and a moving branch must not change what is tested.
+  assert.match(job, /ref: '\$\{\{ needs\.prepare\.outputs\.source-sha \}\}', persist-credentials: false/);
+  assert.doesNotMatch(job, /github\.(sha|ref)\b/);
+  // The same trusted runner, one step per check under the names the report reads.
+  const names = [...job.matchAll(/- name: (Install|Typecheck|Lint|Test)\n\s+env: .*\n\s+run: '"\$FACTORY_NODE" --no-warnings "\$RUNNER_TEMP\/factory-src\/scripts\/run-environment\.ts" (\w+)'/g)];
+  assert.deepEqual(names.map((m) => [m[1], m[2]]), [['Install', 'install'], ['Typecheck', 'typecheck'], ['Lint', 'lint'], ['Test', 'test']]);
+  assert.deepEqual(names.map((m) => m[1]), [FS.install, FS.typecheck, FS.lint, FS.test]);
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub expression, quoted from the workflow
+  assert.ok(job.indexOf('mv .factory-src "$RUNNER_TEMP/factory-src"') < job.indexOf("ref: '${{ needs.prepare.outputs.source-sha }}'"), 'the scripts leave the workspace before the repository is checked out');
+  for (const step of [SETUP_STEPS.factoryRuntime, FS.sandbox, FS.setupNode, FS.setupPython]) assert.ok(job.includes(`- name: ${step}\n`), step);
+  assert.match(job, /if: \$\{\{ needs\.prepare\.outputs\.ready == 'true' \}\}/);
+});
+
+test('the probe has the credential and nothing else: no checkout, no upload, no tools, one turn, five minutes', () => {
+  const job = section(setupYml(), 'probe');
+  assert.doesNotMatch(code(job), /actions\/checkout|upload-artifact|download-artifact|\.factory-src|setup-node|setup-python|npm |pip /, 'no repository, no factory code, no installs');
+  assert.match(job, new RegExp(`timeout-minutes: ${PROBE_TIMEOUT_MINUTES}\\n`));
+  assert.equal(PROBE_TIMEOUT_MINUTES, 5);
+  assert.match(job, /permissions: \{ contents: read \}/);
+  assert.match(job, /matrix:\n\s+model: \$\{\{ fromJSON\(needs\.prepare\.outputs\.models\) \}\}/);
+  assert.match(job, /fail-fast: false/);
+  assert.match(job, /uses: anthropics\/claude-code-action@[0-9a-f]{40} # v/);
+  assert.match(read('.github/workflows/stage.yml'), new RegExp(`anthropics/claude-code-action@${/claude-code-action@([0-9a-f]{40})/.exec(job)?.[1]}`), 'the pin the agent job uses');
+  assert.match(job, /github_token: \$\{\{ github\.token \}\}/, 'an explicit token, so the action does not ask for an OIDC one');
+  assert.match(job, /claude_args: >-\n\s+--model \$\{\{ matrix\.model \}\}\n\s+--max-turns 1\n\s+--tools ""\n/);
+  assert.match(job, /prompt: Reply with the single word ok\./);
+  // The raw output is deleted, and never uploaded or printed by a step of ours.
+  assert.match(job, /- name: Discard the raw output\n\s+if: \$\{\{ always\(\) \}\}/);
+  assert.doesNotMatch(code(job), /cat |echo "\$\(|::add-mask|GITHUB_STEP_SUMMARY/);
+});
+
+test('a rerun by someone else cannot reuse the opt-in of the person who started the run', () => {
+  const job = section(setupYml(), 'probe');
+  // Rerunning only the failed jobs keeps prepare's outputs, so the probe checks who started this attempt itself.
+  assert.match(job, /if: \$\{\{ needs\.prepare\.outputs\.probe == 'true' && github\.triggering_actor == github\.actor \}\}/);
+});
+
+test('the probe names the steps the report classifies it by, and the shared two keep the agent job\'s own names', () => {
+  const job = section(setupYml(), 'probe');
+  const stage = read('.github/workflows/stage.yml');
+  for (const step of [SETUP_STEPS.credentialMissing, SETUP_STEPS.probe, SETUP_STEPS.modelUnavailable, CREDENTIAL_STEP, LIMIT_STEP]) assert.ok(job.includes(`- name: ${step}\n`), step);
+  // The two checks are the agent job's, character for character, so what counts as a refusal cannot drift between them.
+  for (const step of [CREDENTIAL_STEP, LIMIT_STEP]) {
+    const jq = (yml: string) => /if jq -e '([^\n]*)'/.exec(yml.slice(yml.indexOf(`- name: ${step}\n`)))?.[1];
+    assert.ok(jq(job), step);
+    assert.equal(jq(job), jq(stage), step);
+  }
+  // Only a refusal at no cost (before any model call), as in the agent job.
+  const unavailable = job.slice(job.indexOf(`- name: ${SETUP_STEPS.modelUnavailable}\n`));
+  assert.match(unavailable, /\.is_error == true and \(\.total_cost_usd \/\/ 0\) == 0/);
+  assert.match(unavailable, /if: \$\{\{ !cancelled\(\) && steps\.claude\.outcome == 'failure' \}\}/);
+});
+
+test('prepare refuses by naming a step, writes the fixture itself and runs no repository code', () => {
+  const job = section(setupYml(), 'prepare');
+  assert.match(job, /permissions: \{ contents: read, issues: read, actions: read \}/);
+  for (const [outcome, name] of [['refused', SETUP_STEPS.refused], ['paused', SETUP_STEPS.paused], ['pin-mismatch', SETUP_STEPS.pinMismatch]]) {
+    const at = job.indexOf(`- name: ${name}\n`);
+    assert.ok(at > job.indexOf('- name: Prepare the setup run'), name);
+    assert.match(job.slice(at, at + 200), new RegExp(`if: \\$\\{\\{ steps\\.prep\\.outputs\\.outcome == '${outcome}' \\}\\}`), name);
+  }
+  assert.equal(SETUP_STEPS.pinMismatch, FS.pinMismatch, 'the router\'s name for the same cause');
+  assert.match(job, /uses: actions\/upload-artifact@[0-9a-f]{40} # v[\d.]+\n\s+if: \$\{\{ steps\.prep\.outputs\.fixture == 'true' \}\}\n\s+with: \{ name: 'factory-setup-fixture-\$\{\{ github\.run_attempt \}\}'/);
+  assert.doesNotMatch(code(job), /actions\/checkout@[^\n]*\n\s+with: \{ ref:|npm |pip |sandboxed|run-environment/);
+  const step = job.slice(job.indexOf('- name: Prepare the setup run'));
+  for (const [name, value] of [
+    ['FACTORY_EVENT_NAME', 'github.event_name'],
+    ['FACTORY_REF', 'github.ref'],
+    ['FACTORY_ACTOR', 'github.actor'],
+    ['FACTORY_TRIGGERING_ACTOR', 'github.triggering_actor'],
+    ['FACTORY_NONCE', 'inputs.nonce'],
+    ['FACTORY_ALLOW_USAGE', 'inputs.allow_model_usage'],
+    ['FACTORY_PAUSED', 'inputs.paused'],
+    ['FACTORY_CONTROL_ISSUE', 'inputs.control_issue'],
+    ['FACTORY_SHA', 'job.workflow_sha'],
+    ['FACTORY_SIGNING_KEY', 'secrets.FACTORY_SIGNING_KEY'],
+  ] as const) {
+    assert.match(step, new RegExp(`${name}: \\$\\{\\{ ${value.replace('.', '\\.')} \\}\\}`), name);
+  }
+  assert.match(step, /run: node --no-warnings router\/setup-main\.ts prepare/);
+});
+
+test('the report job reads only trusted job results, uploads before it fails, and a missing fixture is a failed validation', () => {
+  const job = section(setupYml(), 'report');
+  assert.match(job, /permissions: \{ contents: read, actions: read \}/);
+  assert.match(job, /if: \$\{\{ !cancelled\(\) && needs\.prepare\.result == 'success' \}\}/);
+  assert.doesNotMatch(code(job), /secrets\.|npm |pip |sandboxed|run-environment|ref: '\$\{\{ needs\.prepare\.outputs\.source-sha/, 'no secret and no repository code');
+  assert.match(job, /FACTORY_SETUP_ENVIRONMENT_RESULT: \$\{\{ needs\.environment\.result \}\}/);
+  assert.match(job, /FACTORY_SETUP_PROBE_RESULT: \$\{\{ needs\.probe\.result \}\}/);
+  assert.match(job, /- name: Download the fixture\n\s+continue-on-error: true\n/);
+  // Every input of the report is prepare's output, the workflow's own result or the job context: never an environment artifact.
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub expression, quoted from the workflow
+  assert.deepEqual([...job.matchAll(/download-artifact@[^\n]*\n\s+with:\n\s+name: ([^\n]*)/g)].map((m) => m[1]), ['factory-setup-fixture-${{ needs.prepare.outputs.attempt }}']);
+  const upload = job.indexOf('uses: actions/upload-artifact@');
+  const fail = job.indexOf(`- name: ${SETUP_STEPS.failed}\n`);
+  assert.ok(job.indexOf('- name: Build the setup report') < upload && upload < fail, 'build, upload, then fail');
+  assert.match(job, /name: 'factory-setup-report-\$\{\{ github\.run_attempt \}\}', path: '\$\{\{ runner\.temp \}\}\/factory-setup-report\/setup-report\.json', retention-days: 1, if-no-files-found: error/);
+  assert.match(job.slice(fail), /if: \$\{\{ !cancelled\(\) && steps\.report\.outputs\.passed != 'true' \}\}/);
+  assert.match(job, /run: node --no-warnings router\/setup-main\.ts report/);
+  // Same upload pin as the stage and control workflows.
+  const pin = /upload-artifact@([0-9a-f]{40})/.exec(job)?.[1];
+  assert.match(read('.github/workflows/stage.yml'), new RegExp(`upload-artifact@${pin}`));
+});
+
+test('the setup workflow never puts an input in a script, and checks out only the factory repo and the resolved commit', () => {
+  const yml = setupYml();
+  for (const m of yml.matchAll(/^\s+run: (.*)$/gm)) assert.doesNotMatch(m[1] ?? '', /\$\{\{ *(inputs|github|matrix)\./, `run: ${m[1]}`);
+  assert.doesNotMatch(yml, /inputs\.factory_(repo|ref)/);
+  const refs = [...yml.matchAll(/uses: actions\/checkout@[^\n]*\n\s+with: \{([^\n]*)\}/g)].map((m) => m[1] ?? '');
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub expression, quoted from the workflow
+  for (const r of refs) assert.ok(r.includes("repository: '${{ job.workflow_repository }}'") || r.includes("ref: '${{ needs.prepare.outputs.source-sha }}'"), r);
+  assert.equal(refs.length, 4);
+});
+
+test('the rendered setup caller is dispatch-only with the nonce and the opt-in as its only inputs, pinned once', () => {
+  const caller = render(read(`templates/${SETUP_CALLER}`), vars);
+  const on = caller.slice(caller.indexOf('\non:'), caller.indexOf('\npermissions:'));
+  assert.deepEqual([...on.matchAll(/^ {2}(\w+):/gm)].map((m) => m[1]), ['workflow_dispatch'], 'no other trigger');
+  assert.deepEqual([...on.matchAll(/^ {6}(\w+):/gm)].map((m) => m[1]), ['nonce', 'allow_model_usage'], 'the dispatch inputs');
+  assert.match(on, /allow_model_usage: \{ type: boolean, required: false, default: false \}/, 'no opt-in unless asked');
+  assert.match(caller, /^permissions:\n {2}contents: read\n {2}issues: read\n {2}actions: read\n\njobs:/m, 'a reusable workflow gets at most what its caller grants');
+  assert.equal(caller.match(/a{40}/g)?.length, 1);
+  assert.match(caller, /setup\.yml@a{40}/);
+  assert.match(caller, /run-name: 'factory-setup \$\{\{ inputs\.nonce \}\}'/);
+  assert.match(caller, /paused: \$\{\{ vars\.FACTORY_PAUSED \}\}\n\s+control_issue: \$\{\{ vars\.FACTORY_CONTROL_ISSUE \}\}/);
+  assert.equal(caller.match(/interface: 1/g)?.length, 1, 'the interface is not a dispatch input');
+  assert.match(caller, /FACTORY_SIGNING_KEY: \$\{\{ secrets\.FACTORY_SIGNING_KEY \}\}\n\s+CLAUDE_CODE_OAUTH_TOKEN: \$\{\{ secrets\.CLAUDE_CODE_OAUTH_TOKEN \}\}/);
+  assert.doesNotMatch(caller, /dispatch.*control_issue|inputs\.(control_issue|paused|interface)|github\.actor|id-token|\$\$\{|[^$]\{factory/);
 });

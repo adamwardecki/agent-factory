@@ -6,7 +6,7 @@
 import { CONTROL_ISSUE_VARIABLE } from '../router/control-record.ts';
 import { defaultBranch, listComments, readRepoFile } from '../router/github.ts';
 import { stateVersion } from '../router/markers.ts';
-import { CALLERS, callerVars, render } from '../scripts/render-callers.ts';
+import { CALLERS, callerVars, render, SETUP_CALLER } from '../scripts/render-callers.ts';
 import type { Host } from './host.ts';
 import { changedFiles, commitExists, type FileChange, getVariable, issuesInFlight, parsePin, proposeFiles, releaseManifest, releaseVersions } from './repo.ts';
 
@@ -54,7 +54,11 @@ export async function upgrade(h: Host, sha: string): Promise<{ pr: number | null
 
   const vars = callerVars(h.factory.repo, sha, pin.cron ?? '*/30 * * * *');
   const files: FileChange[] = [];
-  for (const name of CALLERS) {
+  // The callers the target release declares, not this CLI's own inventory: the bridge and state-2 releases are intermediate
+  // steps a protocol upgrade must pass through, and they have no setup caller. A release from before manifests has the
+  // callers that predate setup verification.
+  const target = await releaseManifest(h.factory, sha);
+  for (const name of target ? target.callers : CALLERS.filter((n) => n !== SETUP_CALLER)) {
     const template = await readRepoFile(h.factory, `templates/${name}`, sha);
     if (template === null) throw new Error(`${h.factory.repo}@${sha} has no templates/${name}`);
     files.push({ path: `.github/workflows/${name}`, content: render(template, vars) });

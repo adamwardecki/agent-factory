@@ -6,7 +6,7 @@ import { CONTROL_ISSUE_VARIABLE } from '../router/control-record.ts';
 import { defaultBranch, GitHubError, readRepoFile } from '../router/github.ts';
 import { dig, rows, str } from '../router/json.ts';
 import { parseRepoConfig } from '../router/repo-config.ts';
-import { CONTROL_CALLER } from '../scripts/render-callers.ts';
+import { CONTROL_CALLER, SETUP_CALLER } from '../scripts/render-callers.ts';
 import type { Host } from './host.ts';
 import {
   CALLER_PATHS,
@@ -134,10 +134,13 @@ async function contract(h: Host, base: string): Promise<Finding[]> {
   for (const path of CALLER_PATHS) {
     const text = await readRepoFile(h.gh, path, base);
     if (text === null) {
-      // The other callers are installed and this one is not: an install from before signed control. Unsigned status is
-      // never trusted, so a release that guards writes refuses to write until `upgrade` installs it.
-      const legacy = path.endsWith(`/${CONTROL_CALLER}`) && present.size > 0 && install === null;
-      out.push(legacy ? { level: 'error', check: 'callers', message: `${path} is missing on ${base}; this install predates signed control: run \`upgrade <sha>\` to install it (until then a factory release that guards writes refuses to write)` } : pending(path));
+      // The other callers are installed and this one is not: an install from before this caller existed. Unsigned status is
+      // never trusted, so a release that guards writes refuses to write until `upgrade` installs the control caller. The
+      // setup caller is not needed for work (established dispatch is unaffected) but setup verification cannot run without it.
+      const legacy = present.size > 0 && install === null;
+      if (legacy && path.endsWith(`/${CONTROL_CALLER}`)) out.push({ level: 'error', check: 'callers', message: `${path} is missing on ${base}; this install predates signed control: run \`upgrade <sha>\` to install it (until then a factory release that guards writes refuses to write)` });
+      else if (legacy && path.endsWith(`/${SETUP_CALLER}`)) out.push({ level: 'error', check: 'callers', message: `${path} is missing on ${base}; this install predates setup verification: run \`upgrade <sha>\` to install it (ordinary dispatch is unaffected, but setup cannot be verified until then)` });
+      else out.push(pending(path));
       continue;
     }
     const pin = parsePin(text);

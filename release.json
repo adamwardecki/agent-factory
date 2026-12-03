@@ -7,6 +7,6 @@
   "stateReadVersions": [1, 2],
   "stateWriteVersion": 2,
   "outputVersions": [1],
-  "capabilities": ["fresh-control", "failure-classification", "install-plan", "release-archive"],
-  "callers": ["factory-router.yml", "factory-stage.yml", "factory-control.yml"]
+  "capabilities": ["fresh-control", "failure-classification", "install-plan", "release-archive", "setup-verification"],
+  "callers": ["factory-router.yml", "factory-stage.yml", "factory-control.yml", "factory-setup.yml"]
 }

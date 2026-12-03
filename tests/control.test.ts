@@ -115,6 +115,18 @@ test('installed caller pins must all equal the commit the guard runs from', asyn
   assert.equal(await mismatch({ 'factory-stage.yml': stageCaller('main') }), 'pin-mismatch', 'a moving ref is not a pin');
 });
 
+test('the setup caller is checked when installed and never required: an established install keeps working without it', async () => {
+  const setup = (sha: string) => `name: factory-setup\njobs:\n  setup:\n    uses: o/agent-factory/.github/workflows/setup.yml@${sha}\n`;
+  const mismatch = async (pins: Record<string, string | null>, options?: { requireSetup?: boolean }) => reason(checkPins(world(state('building'), { pins }).gh, 'main', SHA, options));
+  assert.equal(await mismatch({}), 'allowed', 'a legacy install without a setup caller still dispatches');
+  assert.equal(await mismatch({ 'factory-setup.yml': setup(SHA) }), 'allowed');
+  assert.equal(await mismatch({ 'factory-setup.yml': setup(OTHER_SHA) }), 'pin-mismatch', 'an installed setup caller pinned elsewhere is a mixed set');
+  assert.equal(await mismatch({ 'factory-setup.yml': 'name: factory-setup\n' }), 'pin-unreadable', 'an installed setup caller with no pin');
+  assert.equal(await mismatch({}, { requireSetup: true }), 'pin-unreadable', 'setup verification itself needs the caller');
+  await assert.rejects(checkPins(world().gh, 'main', SHA, { requireSetup: true }), /factory-setup\.yml is missing.*predates setup verification.*upgrade/);
+  assert.equal(await mismatch({ 'factory-setup.yml': setup(SHA) }, { requireSetup: true }), 'allowed');
+});
+
 test('a malformed factory commit, or a pin read that fails, blocks', async () => {
   const w = world();
   for (const factorySha of ['', 'main', SHA.slice(1), SHA.toUpperCase()]) assert.equal(await reason(guardPublication(input({ factorySha }), controls(w).deps)), 'pin-mismatch', factorySha);

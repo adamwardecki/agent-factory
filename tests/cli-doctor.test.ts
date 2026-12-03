@@ -40,6 +40,7 @@ test('each doctor check fires on its fixture', async () => {
     ['other interface', edit('.github/workflows/factory-router.yml', 'interface: 1', 'interface: 2'), 'error', /caller interface 2/],
     ['no pin', set('.github/workflows/factory-router.yml', 'name: factory-router\n'), 'error', /no pinned/],
     ['legacy install without the control caller', (r) => { r.branches.get('main')?.delete('.github/workflows/factory-control.yml'); }, 'error', /factory-control\.yml is missing on main; this install predates signed control: run `upgrade <sha>`/],
+    ['legacy install without the setup caller', (r) => { r.branches.get('main')?.delete('.github/workflows/factory-setup.yml'); }, 'error', /factory-setup\.yml is missing on main; this install predates setup verification: run `upgrade <sha>`/],
     ['control not initialised', (r) => { r.variables.delete('FACTORY_CONTROL_ISSUE'); }, 'warning', /control not initialised \(FACTORY_CONTROL_ISSUE is unset\)/],
     ['control issue variable is not an issue number', (r) => { r.variables.set('FACTORY_CONTROL_ISSUE', 'x'); }, 'error', /FACTORY_CONTROL_ISSUE is "x", not an issue number/],
     ['no labels', (r) => { r.labels.delete('agent:queued'); }, 'error', /missing labels: agent:queued/],
