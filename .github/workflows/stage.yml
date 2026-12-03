@@ -210,6 +210,15 @@ jobs:
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: factory-out, path: .factory/out, retention-days: 1, include-hidden-files: true }
+      # The runner reads agent-setup's action.yml again for its post step (it holds nested actions), after every step above,
+      # from the workspace path it was started from. Without this the job fails there (the directory was moved out), and
+      # worse, the runner would read whatever the agent left at that path. Put the factory's own copy back, replacing it.
+      - name: Restore the factory code for the post steps
+        if: always()
+        run: |
+          [[ -d "$RUNNER_TEMP/factory-src" ]] || exit 0
+          rm -rf .factory-src
+          mv "$RUNNER_TEMP/factory-src" .factory-src
 
   publish:
     needs: [prepare, agent]

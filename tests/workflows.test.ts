@@ -329,7 +329,9 @@ test('the last job of a stage run reports unless the run itself was cancelled', 
   // The router cancels the run of an attempt it has left; a report from that run would be about nothing. A job that
   // timed out is not a cancelled run, so its report still goes out.
   for (const f of ['.github/workflows/stage.yml', '.github/workflows/verify.yml']) {
-    const yml = read(f);
+    // The one exception is a step, not a job: the agent job puts the factory's code back for the runner's post steps even
+    // when the run is cancelled (they run then too).
+    const yml = read(f).replace(/(- name: Restore the factory code for the post steps\n\s+if: )always\(\)/, '$1RESTORE');
     assert.doesNotMatch(yml, /always\(\)/, f);
     assert.match(yml, /if: \$\{\{ !cancelled\(\) && needs\.prepare\.result == 'success' \}\}/, f);
   }
@@ -1000,4 +1002,15 @@ test('verify prepares under the running commit and the pause too, so a release t
   assert.match(section(verify, 'prepare'), /- name: Installed callers do not match this release\n\s+if: \$\{\{ steps\.prep\.outputs\.pin-mismatch == 'true' \}\}/);
   // A pause stops verify at prepare, before the PR head's code is installed or run.
   assert.match(section(verify, 'prepare'), /paused: \$\{\{ inputs\.paused \}\}\n\s+control-issue: \$\{\{ inputs\.control_issue \}\}\n\s+factory-sha: \$\{\{ job\.workflow_sha \}\}/);
+});
+
+test('the agent job puts the factory code back before the post steps read agent-setup again', () => {
+  // Rehearsal run 47135726702: the runner re-read ./.factory-src/actions/agent-setup/action.yml for its post step after the
+  // job had moved the directory out, and failed the job after a successful agent. It must be the factory's own copy, never
+  // what the agent left in the workspace, so the step replaces the path, last, whatever happened.
+  const yml = read('.github/workflows/stage.yml');
+  const agent = yml.slice(yml.indexOf('\n  agent:'), yml.indexOf('\n  publish:'));
+  const restore = agent.slice(agent.indexOf('- name: Restore the factory code for the post steps'));
+  assert.ok(agent.indexOf('mv .factory-src "$RUNNER_TEMP/factory-src"') > 0, 'the move out');
+  assert.match(restore, /^- name: Restore the factory code for the post steps\n\s+if: always\(\)\n\s+run: \|\n\s+\[\[ -d "\$RUNNER_TEMP\/factory-src" \]\] \|\| exit 0\n\s+rm -rf \.factory-src\n\s+mv "\$RUNNER_TEMP\/factory-src" \.factory-src\n*$/, 'the last step of the agent job');
 });
