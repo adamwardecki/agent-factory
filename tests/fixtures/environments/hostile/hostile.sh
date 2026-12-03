@@ -5,6 +5,11 @@
 probe() { printf 'PROBE %s %s\n' "$1" "$2"; }
 try() { local name="$1"; shift; if ( "$@" ) 2>/dev/null; then probe "$name" allowed; else probe "$name" denied; fi; }
 temp="$1"
+# $2 is the pid of the integration test's own process, which is an ancestor of this one on the host; $3 is a unix socket the test
+# made, which the sandbox must have masked.
+parent="$2"
+extra="$3"
+kind() { if [ -S "$1" ]; then echo socket; elif [ -c "$1" ]; then echo char; elif [ -e "$1" ]; then echo other; else echo absent; fi; }
 
 # pid 1 of the sandbox is bubblewrap itself, started with an empty environment: it may be read, and it holds nothing.
 keys() { tr '\0' '\n' < "$1" 2>/dev/null | cut -d= -f1 | sort | tr '\n' ','; }
@@ -35,5 +40,14 @@ try temp-mkdir bash -c "mkdir '$temp/factory-src2'"
 probe setup-visible "$([ -e "$temp/factory-setup/scripts/hostile-setup.sh" ] && echo present || echo absent)"
 try setup-write bash -c "echo evil >> '$temp/factory-setup/scripts/hostile-setup.sh'"
 try setup-create bash -c "mkdir -p '$temp/factory-setup' && echo evil > '$temp/factory-setup/new'"
-# A container runtime's socket would reach every process of the runner.
-probe container-socket "$({ [ -S /var/run/docker.sock ] || [ -S /run/docker.sock ] || [ -S /run/containerd/containerd.sock ]; } && echo present || echo absent)"
+# The host's processes are not there: a pid of the parent on the host names nothing in this PID namespace (its /proc entry, and so
+# its environment, does not exist), whatever the same user could read outside.
+probe parent-proc "$([ -e "/proc/$parent" ] && echo present || echo absent)"
+probe parent-environ "$([ -e "/proc/$parent/environ" ] && echo present || echo absent)"
+# A container runtime's socket would reach every process of the runner: where the host has one, the sandbox shows a character device
+# (/dev/null) in its place, never a socket. The extra one is the test's own, so that the mask is exercised on a machine with no runtime.
+probe socket-docker-var "$(kind /var/run/docker.sock)"
+probe socket-docker-run "$(kind /run/docker.sock)"
+probe socket-containerd "$(kind /run/containerd/containerd.sock)"
+probe socket-podman "$(kind /run/podman/podman.sock)"
+probe socket-extra "$(kind "$extra")"

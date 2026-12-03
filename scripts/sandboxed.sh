@@ -82,10 +82,13 @@ SANDBOX_HOME="$RUNNER_TEMP/sandbox-home"
 mkdir -p -m 700 "$SANDBOX_HOME"
 
 # The container runtime's sockets are readable by the runner's user, and a command that can talk to one can start a container that
-# mounts anything of the runner, its other processes' environments included. They stay in the sandbox as empty files.
+# mounts anything of the runner, its other processes' environments included. They stay in the sandbox as empty files (character devices), mounted last so that nothing mounted before can sit over them.
 masks=()
 masked=" "
-for sock in /var/run/docker.sock /run/docker.sock /run/containerd/containerd.sock /run/podman/podman.sock; do
+# FACTORY_SANDBOX_EXTRA_MASKS (space-separated paths) only adds to the list: it is how the integration tests give the mask a socket
+# of their own to hide when the machine has no container runtime. It can never take a path off it.
+# shellcheck disable=SC2086
+for sock in /var/run/docker.sock /run/docker.sock /run/containerd/containerd.sock /run/podman/podman.sock ${FACTORY_SANDBOX_EXTRA_MASKS:-}; do
   [[ -S "$sock" ]] || continue
   # /var/run is a link to /run on the hosted images: mask each socket once, by its real directory.
   real="$(cd -P -- "${sock%/*}" 2>/dev/null && pwd -P)/${sock##*/}"
@@ -105,12 +108,12 @@ exec env -i PATH="$PATH" bwrap \
   --ro-bind / / \
   --dev /dev \
   --proc /proc \
-  ${masks[@]+"${masks[@]}"} \
   --tmpfs /tmp \
   --bind "$SANDBOX_HOME" "$HOME" \
   --tmpfs "$RUNNER_TEMP" \
   --bind "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE" \
   ${mounts[@]+"${mounts[@]}"} \
+  ${masks[@]+"${masks[@]}"} \
   --unshare-pid --unshare-ipc --unshare-uts \
   --new-session --die-with-parent \
   --clearenv \

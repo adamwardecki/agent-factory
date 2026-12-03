@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { homedir, platform } from 'node:os';
 import { join } from 'node:path';
 import { after, type TestContext, test } from 'node:test';
@@ -21,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { gitIn } from '../router/contract.ts';
 import { checkDependencyPolicy, checkInstallPolicy } from '../router/dependencies.ts';
 import { canonicalJson, type Environment, environmentDigest, normalizeEnvironment, SETUP_DIRECTORY } from '../router/environment.ts';
+import { hostExec, provisionPackageManager } from '../router/provision.ts';
 import { parseRepoConfig } from '../router/repo-config.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -111,7 +113,7 @@ function world(name: string, fixture: string) {
   mkdirSync(temp);
   cpSync(join(FIXTURES, fixture), workspace, { recursive: true });
   const config = join(workspace, '.github', 'factory.json');
-  const rendered = readFileSync(config, 'utf8').replaceAll('@NPM_VERSION@', npmVersion ?? '0.0.0').replaceAll('@PIP_VERSION@', pipVersion ?? '0.0').replaceAll('@TEMP@', temp);
+  const rendered = readFileSync(config, 'utf8').replaceAll('@NPM_VERSION@', npmVersion ?? '0.0.0').replaceAll('@PIP_VERSION@', pipVersion ?? '0.0').replaceAll('@TEMP@', temp).replaceAll('@PID@', String(process.pid)).replaceAll('@SOCK@', join(workspace, 'masked.sock'));
   writeFileSync(config, rendered);
   const env = normalizeEnvironment(parseRepoConfig(JSON.parse(rendered)));
   git(workspace, 'init', '-q', '-b', 'main');
@@ -147,8 +149,8 @@ function harnessEnv(w: World, env: Environment): Record<string, string> {
 
 type Ran = { status: number | null; out: string };
 // One step of the environment, through the real sandbox script.
-function run(w: World, step: string, env: Environment = w.env): Ran {
-  const r = spawnSync(process.execPath, ['--no-warnings', join(ROOT, 'scripts/run-environment.ts'), step], { env: harnessEnv(w, env), encoding: 'utf8', timeout: 240_000 });
+function run(w: World, step: string, env: Environment = w.env, extra: Record<string, string> = {}): Ran {
+  const r = spawnSync(process.execPath, ['--no-warnings', join(ROOT, 'scripts/run-environment.ts'), step], { env: { ...harnessEnv(w, env), ...extra }, encoding: 'utf8', timeout: 240_000 });
   return { status: r.status, out: `${r.stdout}${r.stderr}` };
 }
 
@@ -288,8 +290,24 @@ for (const fixture of ['node-locked', 'monorepo']) {
 
 // ---- the hostile fixture -----------------------------------------------------------------------------------------------------
 
-sandboxed('hostile: a setup script and a command cannot read the parent\'s secrets or change the protected setup copy', () => {
+sandboxed('hostile: a setup script and a command cannot read the parent\'s secrets or change the protected setup copy', async () => {
   const w = world('hostile', 'hostile');
+  // A unix socket of the test's own in the workspace, which the sandbox is asked to mask (FACTORY_SANDBOX_EXTRA_MASKS): the mask is
+  // exercised whether or not this machine has a container runtime. The one the machine has is checked too, below.
+  const sock = join(w.workspace, 'masked.sock');
+  assert.ok(sock.length < 100, `the test's socket path is too long for a unix socket (${sock.length}): set RUNNER_TEMP to a shorter directory`);
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => server.once('error', reject).listen(sock, resolve));
+  assert.equal(statSync(sock).isSocket(), true, 'the test made a socket');
+  try {
+    await hostile(w, sock);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+// The body of the hostile test, once a socket of its own exists for the mask to hide.
+async function hostile(w: World, sock: string): Promise<void> {
   const secret = join(w.temp, 'factory-src', 'secret.txt');
   const before = readdirSync(w.temp).sort();
   // The head rewrote the setup script: the install must run the baseline's, which is the hostile one, from the read-only mount.
@@ -308,7 +326,7 @@ sandboxed('hostile: a setup script and a command cannot read the parent\'s secre
   assert.match(setup.get('setup-own-keys') ?? '', CLEAN_KEYS, 'a clean environment: nothing of the job survives');
 
   // Then an ordinary command, in the same job.
-  const test = run(w, 'test');
+  const test = run(w, 'test', w.env, { FACTORY_SANDBOX_EXTRA_MASKS: sock });
   assert.equal(test.status, 0, test.out);
   const p = probes(test.out);
   assert.ok(['', 'PATH,'].includes(p.get('proc1-keys') ?? 'x'), `pid 1 of the sandbox holds nothing of the job's environment: ${p.get('proc1-keys')}`);
@@ -323,7 +341,24 @@ sandboxed('hostile: a setup script and a command cannot read the parent\'s secre
   assert.equal(p.get('home-sentinel'), 'absent');
   assert.equal(p.get('setup-visible'), 'absent', 'an ordinary command does not see the setup mount at all');
   assert.equal(p.get('setup-write'), 'denied');
-  assert.equal(p.get('container-socket'), 'absent', 'no container runtime to reach the rest of the runner through');
+  // The parent: the test process's own pid, from outside, names nothing in the sandbox.
+  assert.ok(process.pid > 64, 'the test process has a pid the sandbox could not hand out to one of its own processes');
+  assert.equal(p.get('parent-proc'), 'absent', `/proc/${process.pid} does not exist inside the sandbox`);
+  assert.equal(p.get('parent-environ'), 'absent', `/proc/${process.pid}/environ does not exist inside the sandbox`);
+  // No container runtime to reach the rest of the runner through: the test's own socket was made, and is now /dev/null.
+  assert.equal(p.get('socket-extra'), 'char', 'the socket the test made is masked by a character device');
+  const hostSockets: [string, string][] = [['socket-docker-var', '/var/run/docker.sock'], ['socket-docker-run', '/run/docker.sock'], ['socket-containerd', '/run/containerd/containerd.sock'], ['socket-podman', '/run/podman/podman.sock']];
+  for (const [name, path] of hostSockets) {
+    const onHost = (() => {
+      try {
+        return statSync(path).isSocket();
+      } catch {
+        return false;
+      }
+    })();
+    assert.notEqual(p.get(name), 'socket', `${path} is not a socket inside`);
+    if (onHost) assert.equal(p.get(name), 'char', `${path} is a socket on this host, and a character device inside`);
+  }
   noSecrets('install', install.out);
   noSecrets('test', test.out);
 
@@ -334,7 +369,7 @@ sandboxed('hostile: a setup script and a command cannot read the parent\'s secre
   assertBaselineCopy(w);
   assert.deepEqual(readdirSync(join(w.temp, SETUP_DIRECTORY)), ['scripts']);
   assert.deepEqual(readdirSync(join(w.temp, SETUP_DIRECTORY, 'scripts')), ['hostile-setup.sh']);
-});
+}
 
 test('a hostile command that is not run through the sandbox script is refused, not run: the runner starts it with an argument array', () => {
   // The trusted script takes its command from the digested environment and nothing else; a modified one never starts.
@@ -343,4 +378,65 @@ test('a hostile command that is not run through the sandbox script is refused, n
   const r = spawnSync(process.execPath, ['--no-warnings', join(ROOT, 'scripts/run-environment.ts'), 'test'], { env: { ...harnessEnv(w, tampered), ENVIRONMENT_DIGEST: environmentDigest(w.env) }, encoding: 'utf8' });
   assert.equal(r.status, 2);
   assert.equal(existsSync(join(w.workspace, 'pwned')), false);
+});
+
+// ---- provisioning a version the machine does not have -------------------------------------------------------------------------
+
+// The real provisioning path: the pinned version is not the one installed, so the install step runs `npm install --global` (with
+// empty --userconfig and --globalconfig and a throwaway cache) or `pip install --isolated --no-cache-dir`, from the trusted parent,
+// into the runtime's own prefix, and the sandbox then sees the pinned version. It needs a network and changes the global npm or pip of
+// the machine it runs on, and puts it back afterwards, so it runs only where that is harmless: the CI sandbox job, which
+// sets FACTORY_SANDBOX_REQUIRED. Elsewhere it is skipped with that reason; under FACTORY_SANDBOX_REQUIRED a reason it cannot run is a failure.
+const disposable = required;
+const provisioningProblem = disposable ? null : 'it installs another npm and pip into this machine\'s global tool prefix, and is run only with FACTORY_SANDBOX_REQUIRED=1 (the CI sandbox job: a disposable runner, with the tests of other files not sharing its prefix)';
+const differentFrom = (installed: string | null, candidates: string[]): string => candidates.find((c) => c !== installed) ?? candidates[0] ?? '';
+
+const provisioned = (name: string, fn: (t: TestContext) => void | Promise<void>) =>
+  sandboxed(name, (t) => {
+    if (provisioningProblem !== null) return t.skip(`provisioning test not run: ${provisioningProblem}`);
+    return fn(t);
+  });
+
+provisioned('provisioning: an npm pinned to a version the machine does not have is installed by the real path, and the sandbox then runs it', () => {
+  assert.ok(npmVersion !== null, 'npm is available');
+  const pinned = differentFrom(npmVersion, ['10.9.2', '10.8.3']);
+  const w = world('provision-npm', 'node-locked');
+  const env: Environment = { ...w.env, packageManager: { name: 'npm', version: pinned } };
+  try {
+    const r = run(w, 'install', env);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, new RegExp(`npm ${pinned.replaceAll('.', '\\.')} was provisioned`), 'the install step provisioned it rather than finding it');
+    noSecrets('provision', r.out);
+    assert.equal(tool('npm', ['--version']), pinned, 'the runtime\'s npm is now the pinned one');
+    assert.deepEqual(readdirSync(w.temp).filter((f) => f.startsWith('factory-provision-')), [], 'the scratch directory and its cache are gone');
+    // The sandbox's steps run, and verify, that version.
+    for (const step of ['typecheck', 'lint', 'test']) assert.equal(run(w, step, env).status, 0, step);
+    assert.equal(run(w, 'test', { ...env, packageManager: { name: 'npm', version: npmVersion as string } }).status, 2, 'a step whose pin is not what is installed is refused');
+  } finally {
+    provisionPackageManager({ name: 'npm', version: npmVersion as string }, hostExec, { scratch: mkdtempSync(join(w.temp, 'restore-')), path: process.env.PATH ?? '' });
+  }
+  assert.equal(tool('npm', ['--version']), npmVersion, 'the machine\'s npm is back as it was');
+});
+
+provisioned('provisioning: a pip pinned to a version the machine does not have is installed isolated and uncached, and the sandbox then runs it', (t) => {
+  if (pythonProblem !== null) {
+    assert.ok(!required, `FACTORY_SANDBOX_REQUIRED is set, so a skip is a failure: ${pythonProblem}`);
+    return t.skip(pythonProblem);
+  }
+  const pinned = differentFrom(pipVersion, ['24.0', '23.3.2']);
+  const w = world('provision-pip', 'python-hashed');
+  pipOffline(w);
+  const env: Environment = { ...w.env, packageManager: { name: 'pip', version: pinned } };
+  const installed = (): string | null => /^pip (\d+(?:\.\d+)+)/.exec(tool('python3', ['-m', 'pip', '--version']) ?? '')?.[1] ?? null;
+  try {
+    const r = run(w, 'install', env);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, new RegExp(`pip ${pinned.replaceAll('.', '\\.')} was provisioned`));
+    noSecrets('provision', r.out);
+    assert.equal(installed(), pinned, 'the runtime\'s pip is now the pinned one');
+    for (const step of ['typecheck', 'lint', 'test']) assert.equal(run(w, step, env).status, 0, step);
+  } finally {
+    provisionPackageManager({ name: 'pip', version: pipVersion as string }, hostExec, { scratch: mkdtempSync(join(w.temp, 'restore-')), path: process.env.PATH ?? '' });
+  }
+  assert.equal(installed(), pipVersion, 'the machine\'s pip is back as it was');
 });

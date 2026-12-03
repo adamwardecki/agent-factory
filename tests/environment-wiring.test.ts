@@ -293,3 +293,40 @@ test('agent-install refuses an environment that is not the one prepare digested,
   const none = spawnSync(process.execPath, ['--no-warnings', join(ROOT, 'scripts/run-environment.ts'), 'agent-install'], { env: { PATH: process.env.PATH, GITHUB_WORKSPACE: w.workspace, RUNNER_TEMP: w.temp, ENVIRONMENT: JSON.stringify(env) }, encoding: 'utf8' });
   assert.equal(none.status, 2, 'the digest is required');
 });
+
+// ---- what the provisioning environment lets through --------------------------------------------------------------------------
+
+test('provisioning passes a toolcache Python what it needs to start and no secret-looking variable', () => {
+  const seen: Record<string, string>[] = [];
+  const exec = (_file: string, _args: readonly string[], options: { env: Readonly<Record<string, string>> }) => {
+    seen.push({ ...options.env });
+    return '10.8.0';
+  };
+  const where = {
+    scratch: mkdtempSync(join(TMP, 'pass-')),
+    path: '/bin',
+    parent: { ...SECRETS, pythonLocation: '/opt/hostedtoolcache/Python/3.12.1/x64', LD_LIBRARY_PATH: '/opt/hostedtoolcache/Python/3.12.1/x64/lib', NPM_TOKEN: 'sentinel-npm', AWS_SECRET_ACCESS_KEY: 'sentinel-aws', PIP_INDEX_URL: 'https://user:sentinel-pw@example.invalid/simple', NODE_AUTH_TOKEN: 'sentinel-node-auth', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'sentinel-oidc' },
+  };
+  installedVersion({ name: 'pip', version: '24.0' }, exec, where);
+  assert.equal(seen.length, 1);
+  const env = seen[0] ?? {};
+  assert.equal(env.pythonLocation, '/opt/hostedtoolcache/Python/3.12.1/x64');
+  assert.equal(env.LD_LIBRARY_PATH, '/opt/hostedtoolcache/Python/3.12.1/x64/lib');
+  assert.deepEqual(Object.keys(env).sort(), ['CI', 'HOME', 'LANG', 'LD_LIBRARY_PATH', 'PATH', 'npm_config_update_notifier', 'pythonLocation']);
+  for (const [key, value] of Object.entries(env)) assert.doesNotMatch(`${key}=${value}`, /token|secret|key|password|auth|credential|sentinel|PIP_/i, key);
+  // Unset or empty, they are not passed at all.
+  seen.length = 0;
+  installedVersion({ name: 'pip', version: '24.0' }, exec, { scratch: where.scratch, path: '/bin', parent: { ...SECRETS, LD_LIBRARY_PATH: '' } });
+  assert.deepEqual(Object.keys(seen[0] ?? {}).sort(), ['CI', 'HOME', 'LANG', 'PATH', 'npm_config_update_notifier']);
+});
+
+test('through run-environment, the shim sees the toolcache variables and none of the job\'s secrets', () => {
+  const w = world('pm-pass');
+  const s = shims('pm-pass-shims', { npm: '10.8.0' });
+  const r = run(w, 'install', npm('10.9.2'), { PATH: `${s.bin}:${process.env.PATH}`, pythonLocation: '/tool/py', LD_LIBRARY_PATH: '/tool/lib', NPM_TOKEN: 'sentinel-npm', NODE_AUTH_TOKEN: 'sentinel-node-auth' });
+  assert.equal(r.status, 0, r.stderr);
+  const calls = s.calls();
+  assert.match(calls, /^ENV pythonLocation=\/tool\/py$/m);
+  assert.match(calls, /^ENV LD_LIBRARY_PATH=\/tool\/lib$/m);
+  assert.doesNotMatch(calls, /sentinel|TOKEN|SIGNING/);
+});

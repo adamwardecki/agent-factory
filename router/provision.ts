@@ -48,9 +48,22 @@ export type Where = {
   // An empty directory outside the workspace and outside anything a repository can write. The manager runs from here.
   scratch: string;
   path: string;
+  // The parent's own environment, of which only PASSED_THROUGH is read.
+  parent?: Readonly<Record<string, string | undefined>>;
 };
 
-const environmentOf = (where: Where): Record<string, string> => ({ PATH: where.path, HOME: join(where.scratch, 'home'), LANG: 'C.UTF-8', CI: 'true', npm_config_update_notifier: 'false' });
+// What a setup-python toolcache Python needs to start (it is not relocatable without them), and nothing else of the parent's
+// environment: a value is passed only by this exact name, so no token, key or other variable can come along.
+export const PASSED_THROUGH = ['pythonLocation', 'LD_LIBRARY_PATH'] as const;
+
+const environmentOf = (where: Where): Record<string, string> => {
+  const passed: Record<string, string> = {};
+  for (const name of PASSED_THROUGH) {
+    const value = where.parent?.[name];
+    if (value !== undefined && value !== '') passed[name] = value;
+  }
+  return { ...passed, PATH: where.path, HOME: join(where.scratch, 'home'), LANG: 'C.UTF-8', CI: 'true', npm_config_update_notifier: 'false' };
+};
 
 // The version of the package manager a step would run, or null when it is not there or does not say.
 export function installedVersion(pm: PackageManager, exec: Exec, where: Where): string | null {

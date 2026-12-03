@@ -592,12 +592,16 @@ test('CI runs the environment contracts in the real sandbox, in a job that fails
   assert.match(test, /skip: problem === null \? false : `no sandbox: \$\{problem\}`/);
 });
 
-test('the sandbox hides a container runtime\'s sockets, which would reach the rest of the runner', () => {
+test('source-text check only: sandboxed.sh names the container sockets it masks (the behavior is the integration test\'s hostile fixture, under real bubblewrap)', () => {
   const sandbox = read('scripts/sandboxed.sh');
   for (const sock of ['/var/run/docker.sock', '/run/docker.sock', '/run/containerd/containerd.sock']) assert.ok(sandbox.includes(sock), sock);
   assert.ok(sandbox.includes('masks+=(--ro-bind /dev/null "$real")'), 'each socket once, by its real path');
   assert.ok(sandbox.includes('case "$masked" in *" $real "*) continue ;; esac'));
-  assert.ok(sandbox.includes('${masks[@]+"${masks[@]}"}'));
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: shell syntax, quoted from the script
+  const expansion = '${masks[@]+"${masks[@]}"}';
+  assert.ok(sandbox.includes(expansion));
+  assert.ok(sandbox.indexOf(expansion) > sandbox.indexOf('--bind "$GITHUB_WORKSPACE"'), 'masks go on last');
+  assert.ok(sandbox.includes('FACTORY_SANDBOX_EXTRA_MASKS:-'));
 });
 
 test('CI runs the bootstrap and terminal tests on macOS, where Bash is 3.2, and fails when they cannot run', () => {

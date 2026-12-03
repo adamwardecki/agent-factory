@@ -69,7 +69,7 @@ function packageManager(env: Environment, temp: string | undefined, provision: b
   mkdirSync(temp, { recursive: true });
   const scratch = mkdtempSync(join(temp, 'factory-provision-'));
   try {
-    const where = { scratch, path: process.env.PATH ?? '' };
+    const where = { scratch, path: process.env.PATH ?? '', parent: process.env };
     if (provision) console.log(`::notice::${pm.name} ${pm.version} ${provisionPackageManager(pm, hostExec, where) ? 'was provisioned' : 'is already provisioned'}`);
     else verifyPackageManager(pm, hostExec, where);
   } finally {
