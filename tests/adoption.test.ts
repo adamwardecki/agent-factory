@@ -387,7 +387,8 @@ test('the docs do not claim a live gate passed, and no rehearsal trial claims a 
   assert.match(plan, /Gate status: PENDING\. A pre-release rehearsal ran in part; no trial has passed against a release/);
   const evidence = plan.slice(plan.indexOf('## Evidence'), plan.indexOf('## Maintainer decisions'));
   const trials = evidence.split('\n').filter((l) => /^\| R[1-9] /.test(l));
-  assert.equal(trials.length, 5, 'install, verification, a normal PR, a setup failure, stop and resume');
+  // One row per trial, and one more per rerun.
+  assert.deepEqual([...new Set(trials.map((t) => t.slice(2, 4)))], ['R1', 'R2', 'R3', 'R4', 'R5'], 'install, verification, a normal PR, a setup failure, stop and resume');
   for (const t of trials) {
     const c = cells(t);
     assert.equal(c.length, 10, `${c[0]}: ten cells`);
