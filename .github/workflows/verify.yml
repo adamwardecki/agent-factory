@@ -25,10 +25,8 @@ jobs:
       gated-sha: ${{ steps.prep.outputs.gated-sha }}
       node: ${{ steps.prep.outputs.node }}
       python: ${{ steps.prep.outputs.python }}
-      install: ${{ steps.prep.outputs.install }}
-      typecheck: ${{ steps.prep.outputs.typecheck }}
-      lint: ${{ steps.prep.outputs.lint }}
-      test: ${{ steps.prep.outputs.test }}
+      environment: ${{ steps.prep.outputs.environment }}
+      environment-digest: ${{ steps.prep.outputs.environment-digest }}
     steps:
       - name: Check the caller interface
         env: { INTERFACE: '${{ inputs.interface }}' }
@@ -58,13 +56,27 @@ jobs:
     timeout-minutes: 30
     permissions: { contents: read }
     steps:
-      # The factory's script goes to the runner's temp directory, which the sandbox hides: the branch's code can
-      # neither read it nor replace it between two commands.
+      # The factory's own scripts are TypeScript, which needs a newer Node than a repository may configure (or any, for a
+      # Python repository). This Node runs them; the repository's runtime is set up after it and is the one its commands see.
+      - name: Set up the factory runtime
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      # The sandbox clears its command's environment, so repository code never sees this.
+      - name: Locate the factory runtime
+        run: echo "FACTORY_NODE=$(command -v node)" >> "$GITHUB_ENV"
+      # The factory's scripts go to the runner's temp directory, which the sandbox hides: the branch's code can
+      # neither read them nor replace them between two commands. The shared action runs first, while they are still here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', path: .factory-src, persist-credentials: false }
+      - name: Install the sandbox
+        timeout-minutes: 5
+        uses: ./.factory-src/actions/environment
       - run: mv .factory-src "$RUNNER_TEMP/factory-src"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: '${{ needs.prepare.outputs.gated-sha }}', persist-credentials: false }
+      # Runtimes come from the normalized environment prepare derived from the default branch's factory.json. They stay
+      # steps of the job, under these names: setup-node and setup-python have post steps, which a composite action can't have.
       - name: Set up Node
         if: needs.prepare.outputs.node != ''
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -75,28 +87,21 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ needs.prepare.outputs.python }}
-      # The hosted image ships bubblewrap. apt is the fallback for one that doesn't, and never starts with
-      # `apt-get update`: on the 26.04 image it hung for minutes on mirror DNS failures (phase 0, check 3).
-      - name: Install the sandbox
-        timeout-minutes: 5
-        run: |
-          command -v bwrap >/dev/null || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap
-          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+      # One job step per check, named as the router reads them. Each runs the factory's script for that one step, which
+      # takes the command from the environment (never from this file), runs it in the sandbox and passes on its exit status.
+      # A check that is not configured is skipped by the script.
       - name: Install
-        if: needs.prepare.outputs.install != ''
-        env: { CMD: '${{ needs.prepare.outputs.install }}' }
-        run: '"$RUNNER_TEMP/factory-src/scripts/sandboxed.sh" "$CMD"'
+        env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}' }
+        run: '"$FACTORY_NODE" --no-warnings "$RUNNER_TEMP/factory-src/scripts/run-environment.ts" install'
       - name: Typecheck
-        if: needs.prepare.outputs.typecheck != ''
-        env: { CMD: '${{ needs.prepare.outputs.typecheck }}' }
-        run: '"$RUNNER_TEMP/factory-src/scripts/sandboxed.sh" "$CMD"'
+        env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}' }
+        run: '"$FACTORY_NODE" --no-warnings "$RUNNER_TEMP/factory-src/scripts/run-environment.ts" typecheck'
       - name: Lint
-        if: needs.prepare.outputs.lint != ''
-        env: { CMD: '${{ needs.prepare.outputs.lint }}' }
-        run: '"$RUNNER_TEMP/factory-src/scripts/sandboxed.sh" "$CMD"'
+        env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}' }
+        run: '"$FACTORY_NODE" --no-warnings "$RUNNER_TEMP/factory-src/scripts/run-environment.ts" lint'
       - name: Test
-        env: { CMD: '${{ needs.prepare.outputs.test }}' }
-        run: '"$RUNNER_TEMP/factory-src/scripts/sandboxed.sh" "$CMD"'
+        env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}' }
+        run: '"$FACTORY_NODE" --no-warnings "$RUNNER_TEMP/factory-src/scripts/run-environment.ts" test'
 
   report:
     needs: [prepare, verify]

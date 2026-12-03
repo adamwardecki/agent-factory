@@ -39,13 +39,8 @@ runs:
         INSTALL: ${{ inputs.install }}
       # From factory.json on the default branch, on the default branch's lockfile: the PR branch's is never installed.
       run: bash -c "$INSTALL"
+    # The env scrub runs agent subprocesses under bubblewrap, with socat: the shared environment action installs both.
     - if: inputs.scrub == '1'
-      shell: bash
-      # The env scrub runs agent subprocesses under bubblewrap, with socat. The 26.04 image ships bubblewrap but not
-      # socat, so install only what is missing, and never start with `apt-get update`: it hung for minutes on mirror
-      # DNS failures (phase 0, check 3). Newer Ubuntu blocks the unprivileged user namespaces bubblewrap needs.
-      # A composite step can't take timeout-minutes, so the install carries its own timeout.
-      run: |
-        missing=""; for p in bubblewrap socat; do command -v "${p/bubblewrap/bwrap}" >/dev/null || missing="$missing $p"; done
-        if [ -n "$missing" ]; then sudo DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y --no-install-recommends $missing; fi
-        if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+      uses: ./.factory-src/actions/environment
+      with:
+        socat: '1'

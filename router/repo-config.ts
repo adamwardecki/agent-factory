@@ -57,7 +57,7 @@ const isControl = (ch: string): boolean => {
   return code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
 };
 
-function optString(v: unknown, field: string): string | null {
+export function optString(v: unknown, field: string): string | null {
   if (v === undefined || v === null) return null;
   if (typeof v !== 'string' || v.trim() === '') throw new ConfigError(`${field} must be a non-empty string`);
   // These values become job outputs (`name=value` lines), prompts and workflow inputs. A newline would write another
@@ -69,7 +69,7 @@ function optString(v: unknown, field: string): string | null {
 // Commands become Bash allow rules, the agents' Checks list and the verify job's steps; one line each, so a value
 // can't smuggle a second command. There is no CI workflow setting: the factory runs these commands itself (verify),
 // and the repo's own CI waits for a maintainer's approval on the PR.
-function command(v: unknown, field: string, required: boolean): string | null {
+export function command(v: unknown, field: string, required: boolean): string | null {
   const s = optString(v, field);
   if (s === null) {
     if (required) throw new ConfigError(`${field} is required`);

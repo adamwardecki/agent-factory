@@ -18,6 +18,7 @@ import { ATTEMPT, branchFor, CONFIG_PATH, RUN_WORKFLOWS, type RunWorkflow } from
 import { buildContext, ciRunId, gatedHead, noteCandidates } from './context.ts';
 import { ControlBlocked, checkControl, checkPins } from './control.ts';
 import { readControl } from './control-record.ts';
+import { canonicalJson, environmentDigest, normalizeEnvironment } from './environment.ts';
 import { branchHead, client, collaboratorRole, commentEditors, defaultBranch, type Gh, listComments, listReviewComments, listReviews, readRepoFile } from './github.ts';
 import type { FactoryState } from './markers.ts';
 import { parseAuthMode, parseRepoConfig, type RepoConfig } from './repo-config.ts';
@@ -64,7 +65,9 @@ export type Prepared = { workflow: RunWorkflow; attempt: string; defaultBranch: 
 // rest are SHAs, numbers and fixed words.
 export function outputs(p: Prepared, config: RepoConfig): Record<string, string> {
   const gated = gatedHead(p.state, p.workflow);
-  const c = config.commands;
+  // Every runtime and command a job runs comes from this one value, not from the config's own fields.
+  const env = normalizeEnvironment(config);
+  const c = env.commands;
   const checked = (o: Record<string, string>): Record<string, string> => {
     // Each output is one `name=value` line of $GITHUB_OUTPUT; a newline in a value would write another output.
     for (const [k, v] of Object.entries(o)) if (/[\r\n]/.test(v)) throw new Error(`the ${k} output has a line break`);
@@ -78,8 +81,12 @@ export function outputs(p: Prepared, config: RepoConfig): Record<string, string>
     'gated-sha': gated ?? '',
     pr: p.state.pr === undefined ? '' : String(p.state.pr),
     'fix-reason': p.workflow === 'fix' ? (p.state.fixReason ?? '') : '',
-    node: config.toolchain.node ?? '',
-    python: config.toolchain.python ?? '',
+    node: env.runtimes.node ?? '',
+    python: env.runtimes.python ?? '',
+    // The whole value on one line (JSON escapes any line break) and its digest. A job that runs a repository command takes
+    // its commands from here, through the environment and never through a shell.
+    environment: canonicalJson(env),
+    'environment-digest': environmentDigest(env),
   };
   if (p.workflow === 'verify') return checked({ ...common, install: c.install ?? '', test: c.test, lint: c.lint ?? '', typecheck: c.typecheck ?? '' });
   const runsCode = p.workflow === 'build' || p.workflow === 'fix';
@@ -87,7 +94,7 @@ export function outputs(p: Prepared, config: RepoConfig): Record<string, string>
     ...common,
     model: config.models[p.workflow],
     'max-turns': String(config.maxTurns[p.workflow]),
-    'allowed-tools': allowedTools(p.workflow, config).join(','),
+    'allowed-tools': allowedTools(p.workflow, { ...config, commands: c }).join(','),
     // The planner runs no code and reads the issue with gh, which the scrub would break.
     scrub: p.workflow === 'plan' ? '' : '1',
     install: runsCode ? (c.install ?? '') : '',
@@ -116,7 +123,7 @@ async function context(gh: Gh, issue: number, key: string, p: Prepared, config: 
     prConversation,
     edits,
     mayNote: (l) => authority.known('queue', l),
-    commands: config.commands,
+    commands: normalizeEnvironment(config).commands,
     commits: {
       defaultBranch: p.defaultBranch,
       base: p.baseSha,

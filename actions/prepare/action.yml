@@ -21,6 +21,10 @@ outputs:
   fix-reason: { value: '${{ steps.prep.outputs.fix-reason }}' }
   node: { value: '${{ steps.prep.outputs.node }}' }
   python: { value: '${{ steps.prep.outputs.python }}' }
+  # The normalized environment (JSON, one line) and its digest: the jobs that run repository commands take their commands
+  # from here. install, test, lint and typecheck below are the same values, kept for the agent stages.
+  environment: { value: '${{ steps.prep.outputs.environment }}' }
+  environment-digest: { value: '${{ steps.prep.outputs.environment-digest }}' }
   install: { value: '${{ steps.prep.outputs.install }}' }
   model: { value: '${{ steps.prep.outputs.model }}' }
   max-turns: { value: '${{ steps.prep.outputs.max-turns }}' }

@@ -283,6 +283,8 @@ Each stage run has three jobs.
   test bans repo-specific words in `skills/`.
 - **Toolchain:** runs the `toolchain` setup, `.github/actions/factory-setup` if present, and `commands.install`,
   all before the branch switch, only for build and fix.
+  The runtimes and `install` come from the same normalized environment as verify's. Unlike verify, this install is not
+  sandboxed (the agent needs the tool caches it leaves in the real home) and runs on the default branch's lockfile.
 - **Branch:** review and fix check out the PR branch afterwards and verify that its head equals `gatedSha`.
 - **Claude:** runs `claude-code-action` with:
   - the credential for the repo's auth mode (see Claude credential);
@@ -391,7 +393,18 @@ diff gate, and `ci` runs `verify.yml`. It has three jobs:
 - **`prepare`:** as in the agent stages.
 - **`verify`:** checks out `gatedSha` and runs the repo's configured install, typecheck, lint and test commands.
   - `contents: read`, no secrets, no caches;
-  - each command runs through `scripts/sandboxed.sh`: bubblewrap, a clean environment, its own PID namespace.
+  - the commands come from the **normalized environment** that prepare derives from the default branch's `factory.json`
+    (`router/environment.ts`: working directory, runtimes, commands, dependency policy `unchanged`; version 1 normalizes to
+    today's root behavior with `legacy: true`). Prepare outputs it as one line of JSON plus its SHA-256 digest;
+  - each of the four checks stays one named job step (Install, Typecheck, Lint, Test: the router classifies a failure by the
+    name) that runs `scripts/run-environment.ts` for that one step. The script re-validates the environment, starts
+    `scripts/sandboxed.sh` with an argument array (bubblewrap, a clean environment, its own PID namespace) and takes the
+    step's result from the exit status of that process. A file the command writes cannot declare a step passed. An unset
+    optional check is skipped;
+  - the script is TypeScript, so a factory Node (24.x) is set up first and the repository's runtime after it; the
+    sandbox clears the environment, so repository code never sees the factory's Node path;
+  - a version-1 pip install without `--require-hashes` is reported as a warning (dependency resolution is not
+    reproducible). It never fails an otherwise passing step.
 - **`report`:** factory code only. It dispatches the result to the router, like publish does.
 
 When verify passes, the state records `verifiedSha`. Review runs only on that SHA.

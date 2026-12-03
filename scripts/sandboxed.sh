@@ -6,10 +6,25 @@
 # home. The home is a fresh directory of its own that lasts for the whole job: install and test are separate calls,
 # and what an install leaves there (pip --user, tool caches) has to be there for the test. The network stays on:
 # installs need the registry.
-# Usage: sandboxed.sh '<command>'
+# Usage: sandboxed.sh '<command>' [<directory>]
+# The directory is where the command runs: relative to the workspace, without a `..` component, and inside it once links
+# are resolved (a link out of the workspace is refused). Without one, the command runs in the workspace itself.
 set -euo pipefail
-[[ $# -eq 1 && -n "$1" ]] || { echo "usage: sandboxed.sh '<command>'" >&2; exit 2; }
+usage() { echo "usage: sandboxed.sh '<command>' [<directory>]" >&2; exit 2; }
+[[ $# -ge 1 && $# -le 2 && -n "$1" ]] || usage
 : "${GITHUB_WORKSPACE:?}" "${RUNNER_TEMP:?}" "${HOME:?}"
+
+workdir="${2-.}"
+case "$workdir" in
+  '' | /* | -* | *$'\n'* | .. | ../* | */.. | */../*) echo "sandboxed.sh: the directory must be relative to the workspace, without '..': $workdir" >&2; exit 2 ;;
+esac
+chdir="$GITHUB_WORKSPACE"
+if [[ "$workdir" != . ]]; then
+  chdir="$GITHUB_WORKSPACE/$workdir"
+  root=$(cd -P -- "$GITHUB_WORKSPACE" && pwd -P)
+  real=$(cd -P -- "$chdir" 2>/dev/null && pwd -P) || { echo "sandboxed.sh: no such directory in the workspace: $workdir" >&2; exit 2; }
+  [[ "$real" == "$root" || "$real" == "$root"/* ]] || { echo "sandboxed.sh: the directory leaves the workspace: $workdir" >&2; exit 2; }
+fi
 
 SANDBOX_HOME="$RUNNER_TEMP/sandbox-home"
 mkdir -p -m 700 "$SANDBOX_HOME"
@@ -34,5 +49,5 @@ exec env -i PATH="$PATH" bwrap \
   --setenv HOME "$HOME" \
   --setenv LANG C.UTF-8 \
   --setenv CI true \
-  --chdir "$GITHUB_WORKSPACE" \
+  --chdir "$chdir" \
   bash -c "$1"

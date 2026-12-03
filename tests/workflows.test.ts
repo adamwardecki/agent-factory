@@ -12,7 +12,7 @@ import { CALLERS, CONTROL_CALLER, callerVars, render } from '../scripts/render-c
 
 const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 const WORKFLOWS = readdirSync(new URL('../.github/workflows', import.meta.url)).map((f) => `.github/workflows/${f}`);
-const ACTIONS = ['prepare', 'agent-setup', 'publish'].map((a) => `actions/${a}/action.yml`);
+const ACTIONS = ['prepare', 'agent-setup', 'publish', 'environment'].map((a) => `actions/${a}/action.yml`);
 const SKILLS = ['plan', 'build', 'review', 'fix'].map((s) => `skills/factory-${s}/SKILL.md`);
 const REUSABLE = ['router', 'stage', 'verify', 'control'].map((w) => `.github/workflows/${w}.yml`);
 
@@ -66,15 +66,37 @@ test('the publish job runs factory code only, and the agent\'s output reaches it
   }
 });
 
-test('the verify job has a read-only token, no secrets and no caches, and sandboxes every command', () => {
+test('the verify job has a read-only token, no secrets and no caches, and runs every check through the environment script', () => {
   const verify = section(read('.github/workflows/verify.yml'), 'verify');
   assert.match(verify, /permissions: \{ contents: read \}/);
   assert.doesNotMatch(verify, /secrets\.|github\.token|GH_TOKEN|GITHUB_TOKEN/);
   assert.doesNotMatch(verify, /cache/);
   assert.match(verify, /persist-credentials: false/);
-  const commands = [...verify.matchAll(/^ {8}run: (.*)$/gm)].map((m) => m[1] ?? '').filter((r) => r.includes('$CMD'));
-  assert.equal(commands.length, 4, 'install, typecheck, lint and test');
-  for (const r of commands) assert.match(r, /^'"\$RUNNER_TEMP\/factory-src\/scripts\/sandboxed\.sh" "\$CMD"'$/);
+  // One job step per check, so the router can name the failed one: each runs the trusted script for exactly one step, which
+  // starts the sandbox with an argument array. The command is in the environment the script reads, never on a command line.
+  const steps = verify.split(/\n {6}- /).slice(1);
+  const checks = steps.filter((st) => st.includes('run-environment.ts'));
+  assert.deepEqual(
+    checks.map((st) => /name: (\w+)\n/.exec(st)?.[1]),
+    [FS.install, FS.typecheck, FS.lint, FS.test],
+    'install, typecheck, lint and test, in that order',
+  );
+  for (const [i, st] of checks.entries()) {
+    const step = ['install', 'typecheck', 'lint', 'test'][i];
+    assert.match(st, new RegExp(`\\n {8}run: '"\\$FACTORY_NODE" --no-warnings "\\$RUNNER_TEMP/factory-src/scripts/run-environment\\.ts" ${step}'(?:\\n|$)`), step);
+    assert.match(st, /ENVIRONMENT: '\$\{\{ needs\.prepare\.outputs\.environment \}\}'/, step);
+    assert.match(st, /ENVIRONMENT_DIGEST: '\$\{\{ needs\.prepare\.outputs\.environment-digest \}\}'/, step);
+  }
+  // No workflow value is interpolated into a script, and no step runs the sandbox script by hand.
+  for (const st of steps) {
+    const run = /\n {8}run: ([\s\S]*)$/.exec(st)?.[1];
+    if (run !== undefined) assert.ok(!run.includes('${{'), `an expression inside a run: ${run.slice(0, 60)}`);
+  }
+  assert.doesNotMatch(verify, /sandboxed\.sh|\$CMD|outputs\.(install|typecheck|lint|test)\b/);
+  // The trusted script needs a Node that can run TypeScript, whatever the repository's own runtime is: it is set up first.
+  assert.ok(verify.indexOf('- name: Set up the factory runtime') < verify.indexOf(`- name: ${FS.setupNode}`));
+  assert.match(verify, /echo "FACTORY_NODE=\$\(command -v node\)" >> "\$GITHUB_ENV"/);
+  assert.match(verify, /name: Set up the factory runtime\n\s+uses: actions\/setup-node@[0-9a-f]{40} # [^\n]+\n\s+with:\n\s+node-version: 24\.x/);
   // The script is out of the workspace before the branch is checked out, so the branch can't replace it.
   // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub expression, quoted from the workflow
   const branchCheckout = "ref: '${{ needs.prepare.outputs.gated-sha }}'";
@@ -138,7 +160,9 @@ test('packages are installed only when missing, and apt never starts with an upd
       }
     });
   }
-  assert.match(read('.github/workflows/verify.yml'), /command -v bwrap >\/dev\/null \|\| sudo/);
+  // The sandbox is installed by one shared action, only when missing.
+  assert.match(read('actions/environment/action.yml'), /command -v bwrap >\/dev\/null \|\| missing=/);
+  assert.doesNotMatch(read('.github/workflows/verify.yml'), /apt-get/);
 });
 
 test('the router can mark a PR ready, and checks out only the factory repo', () => {
@@ -309,7 +333,7 @@ test('the last job of a stage run reports unless the run itself was cancelled', 
 test('composite action steps use only the keys a composite action supports', () => {
   // GitHub refuses to load a composite action with a job-step-only key such as timeout-minutes (sandbox trial, run 1).
   const allowed = new Set(['name', 'id', 'if', 'run', 'shell', 'uses', 'with', 'env', 'working-directory', 'continue-on-error']);
-  for (const f of ['actions/prepare/action.yml', 'actions/agent-setup/action.yml', 'actions/publish/action.yml']) {
+  for (const f of ['actions/prepare/action.yml', 'actions/agent-setup/action.yml', 'actions/publish/action.yml', 'actions/environment/action.yml']) {
     const steps = read(f).split(/^ {4}- /m).slice(1);
     for (const step of steps) {
       const keys = [...`  ${step}`.matchAll(/^ {6}([a-z-]+):/gm)].map((m) => m[1] ?? '');
@@ -575,4 +599,44 @@ test('an output that failed its contract fails a named step; the report that wou
   // The report is sent from inside the action, before the named step runs, so for a contract failure the sweep reads the
   // finished run instead (as it does for a stopped publish).
   assert.match(action, /if: \$\{\{ always\(\) && steps\.publish\.outputs\.stopped != 'true' && steps\.publish\.outputs\.contract-failed != 'true' \}\}/);
+});
+
+test('the shared environment action provisions the sandbox, holds no secret and starts no action with a post step', () => {
+  const action = read('actions/environment/action.yml');
+  assert.doesNotMatch(action, /secret|TOKEN|SIGNING|CLAUDE|github\.token|signing-key/i);
+  assert.doesNotMatch(action, /\buses:/, 'a nested action with a post step fails once the factory directory has left the workspace');
+  assert.match(action, /using: composite/);
+  assert.match(action, /sudo DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install/);
+  // Both consumers use it: verify's sandbox step (which the router names), and the agent's scrub setup.
+  const verify = read('.github/workflows/verify.yml');
+  assert.match(verify, new RegExp(`- name: ${FS.sandbox}\\n\\s+timeout-minutes: 5\\n\\s+uses: \\./\\.factory-src/actions/environment\\n`));
+  assert.ok(verify.indexOf('uses: ./.factory-src/actions/environment') < verify.indexOf('mv .factory-src "$RUNNER_TEMP/factory-src"'), 'the action runs before the factory directory leaves the workspace');
+  assert.match(read('actions/agent-setup/action.yml'), /uses: \.\/\.factory-src\/actions\/environment\n\s+with:\n\s+socat: '1'/);
+  assert.doesNotMatch(read('actions/agent-setup/action.yml'), /apt-get/);
+});
+
+test('prepare hands the normalized environment to the jobs that run repository commands', () => {
+  const prepare = read('actions/prepare/action.yml');
+  const verify = section(read('.github/workflows/verify.yml'), 'prepare');
+  for (const name of ['environment', 'environment-digest']) {
+    assert.match(prepare, new RegExp(`${name}: \\{ value: '\\$\\{\\{ steps\\.prep\\.outputs\\.${name} \\}\\}' \\}`), name);
+    assert.match(verify, new RegExp(`${name}: \\$\\{\\{ steps\\.prep\\.outputs\\.${name} \\}\\}`), name);
+  }
+});
+
+test('agents still install from the default branch before the switch to the gated head', () => {
+  const stage = read('.github/workflows/stage.yml');
+  const at = (s: string) => stage.indexOf(s);
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub expression, quoted from the workflow
+  assert.ok(at('ref: \'${{ needs.prepare.outputs.base-sha }}\'') < at('uses: ./.factory-src/actions/agent-setup'));
+  assert.ok(at('uses: ./.factory-src/actions/agent-setup') < at(`- name: ${FS.headCheck}`));
+  assert.match(stage, /install: \$\{\{ needs\.prepare\.outputs\.install \}\}/);
+  assert.match(read('actions/agent-setup/action.yml'), /run: bash -c "\$INSTALL"/);
+  assert.match(read('.github/workflows/verify.yml'), /ref: '\$\{\{ needs\.prepare\.outputs\.gated-sha \}\}'/);
+});
+
+test('the environment script starts the sandbox with an argument array and reads no file the command could write', () => {
+  const script = read('scripts/run-environment.ts');
+  assert.doesNotMatch(script, /shell:\s*true|execSync|\bexec\(|spawnSync|readFile|readFileSync|JSON\.parse/);
+  assert.match(script, /spawn\(sandbox, \[command, cwd\]/);
 });

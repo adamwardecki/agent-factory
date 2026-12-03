@@ -1,0 +1,24 @@
+name: factory environment
+description: Provisions the bubblewrap sandbox that a repository's commands run under. Takes no credential and runs no repository code.
+inputs:
+  # '1' also installs socat, which the agent's environment scrub needs.
+  socat: { required: false, default: '' }
+runs:
+  using: composite
+  steps:
+    # Not setup-node or setup-python: both have post steps, and the runner reads a composite action's file again for
+    # those, after the job has moved this directory out of the workspace (sandbox trial, run 2). The runtimes are set up
+    # by the jobs themselves, from the normalized environment's runtimes, under the step names the router classifies.
+    # The hosted image ships bubblewrap, so install only what is missing, and never start with `apt-get update`: on the
+    # 26.04 image it hung for minutes on mirror DNS failures (phase 0, check 3). A composite step can't take
+    # timeout-minutes, so the install carries its own timeout; the caller's step bounds the rest. Newer Ubuntu blocks the
+    # unprivileged user namespaces bubblewrap needs.
+    - shell: bash
+      env:
+        SOCAT: ${{ inputs.socat }}
+      run: |
+        missing=""
+        command -v bwrap >/dev/null || missing="$missing bubblewrap"
+        if [[ "$SOCAT" == 1 ]]; then command -v socat >/dev/null || missing="$missing socat"; fi
+        if [ -n "$missing" ]; then sudo DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y --no-install-recommends $missing; fi
+        if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
