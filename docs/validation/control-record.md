@@ -10,7 +10,7 @@ Unit tests cover the format, the reader and the control workflow's decisions aga
 | --- | --- | --- |
 | 1 | `GITHUB_TOKEN` with `issues: write` creates the control issue and its comments; the variable is set only by the CLI | PENDING |
 | 2 | Whether the Actions token can comment on a locked issue, and lock one | PENDING |
-| 3 | A running job observes a pause record within one workflow run | PENDING |
+| 3 | A running job observes a pause record within one workflow run | PASSED (2026-12-03, `adamwardecki/factory-rehearsal` at factory `10f2d5d`, unreleased: run 47190903008, paused mid-agent by record rev 4, refused its first write 28 seconds after the pause run concluded, with the job's `paused` input and `FACTORY_PAUSED` both empty) |
 | 4 | GraphQL `comments(last:100, before:)` paging on a real issue with more than 100 comments | PENDING |
 | 5 | Comment-listing rate use per guard | PENDING |
 | A | Authority metadata in a dispatched reusable workflow is what `router/control-main.ts` assumes | PENDING |

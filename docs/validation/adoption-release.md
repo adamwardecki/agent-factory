@@ -12,9 +12,16 @@ with `npm ci` and `npm test`, created for this and holding no real work), and as
 **an unreleased commit**, `b256b1662daa12d329a8a119b5c310e83340ba80` (the PR #3 branch), pinned with `init --ref` from a clone
 of this repository, because there is no published release: the one-line installer refuses anything but a release tag, so it
 was not run. These rows are therefore not release evidence, and the gate stays PENDING until a published release is
-rehearsed. The repository has no Claude credential (`CLAUDE_CODE_OAUTH_TOKEN` can only be created by the owner with
-`claude setup-token`), so every step that needs a model (the probe of R2, R3, R5, and R4's return to `ready-dry-run`) is
-BLOCKED, not passed.
+rehearsed. The first rows (no credential yet) left the model steps BLOCKED; the owner then set `CLAUDE_CODE_OAUTH_TOKEN`, and
+the rows marked "with the credential" ran every trial. The rehearsal found three factory bugs, each fixed on this branch and
+the repository moved onto the fix with `upgrade` before the trial went on: the probe's `--tools ""` (`ec4f571`), a 401 the
+probe could not classify (`826cc25`), and the agent job failing at agent-setup's post step after a successful agent
+(`10f2d5d`). Final pin: `10f2d5d3e7a19ac776d07a5bacff2d7bc9cdbcd5`.
+
+One observation needs a decision rather than a fix: GitHub ran **none** of the router's `*/30` schedules in the repository
+for more than five hours (the sandbox shows about one scheduled run a day). Everything that waits for the sweep (a retryable
+failure, a `wait` after a pause, a dispatch to retry) waits until something else wakes the router; the sweeps in these
+trials were dispatched by hand.
 
 The local journey test (`tests/adoption.test.ts`) drives install, failed and repaired readiness, activation, a reviewed PR
 through the router's decision core, pause, stop and retry through in-memory fakes. It proves the logic and the wording, and
@@ -57,13 +64,18 @@ One row per trial (add a row for each rerun). Times are UTC.
 | R4 Setup failure recovery | `adamwardecki/factory-rehearsal` | `b256b16` (unreleased) | `319d883` (broken test), `746feeb` (revert) | failed [47114987627](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47114987627), fixed [47115197913](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47115197913) | 13:21:50 | 13:24:29 | With the baseline test broken on `main`, the run concluded failure and `verify-setup` printed `failed: Test [tests-failed]: The configured tests fail on the default branch itself.`; no issue, PR, branch or router run was created (only issue #2, PR #1, the `main` and `factory/install` branches). After the revert the run passed (environment passed, models skipped). The headline readiness was `credentials-missing` both times (it precedes `verification-failed`), so `ready-dry-run` for the new binding was not reachable | Pushed the breaking commit and its revert (the trial's steps) | PARTIAL: failure half observed; recovery to `ready-dry-run` BLOCKED (no credential) |
 | R4 Setup failure recovery (rerun with the credential) | `adamwardecki/factory-rehearsal` | `826cc25` (unreleased) | `ff2b7ca` (broken test), `37152c9` (revert) | failed [47134833863](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47134833863), fixed [47135325536](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47135325536) | 15:07:50 | 15:11:36 | `verify-setup --allow-model-usage` with the test broken on `main`: `verification-failed`, `failed: Test [tests-failed]`, models passed, nothing published (issues, PRs and branches unchanged). After the revert: `ready-dry-run` for the new binding | The two commits the trial calls for | PARTIAL (every expectation held, against an unreleased commit) |
 | R5 Stop and resume | `adamwardecki/factory-rehearsal` | `b256b16` (unreleased) | n/a | none | n/a | n/a | Not run: it needs an issue building, which needs `CLAUDE_CODE_OAUTH_TOKEN` | n/a | BLOCKED (no credential) |
+| R5 Stop and resume (with the credential) | `adamwardecki/factory-rehearsal` | `10f2d5d` (unreleased) | `3e37d6b` | pause [47190097603](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47190097603), refused build [47190086468](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47190086468), `/stop` router [47190242855](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47190242855), resume [47190489912](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47190489912), sweep [47190703973](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47190703973), `/retry` build [47190903008](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47190903008), second pause [47191037989](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47191037989), resume [47191389989](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47191389989), sweep [47191483481](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47191483481) | 19:51:41 | 20:02 | Issue #8 queued; `pause` ran the moment it showed `agent:building` (19:54:13) and reached **confirmed** (record rev 2). The build run had started at 19:54:13 with `FACTORY_PAUSED` already set, so it stopped at its first guard: prepare refused at 19:54:23, "the factory is paused", before the pause run concluded (19:54:32). `/stop` while paused blocked #8. `resume` (record rev 3) removed `FACTORY_PAUSED` and left `FACTORY_DRY_RUN` at `0` (its `updated_at` unchanged, 15:11:46); a sweep after it started no stage run for the stopped attempt. `/retry` started a **new** attempt, `mx7z9b1w` (the stopped one was `mx7z0rr1`). A second `pause`, sent while that attempt's agent step was running (confirmed, record rev 4, run concluded 19:59:45), stopped its publish at the first write: "Not writing (push): the factory is paused (paused)." at 20:00:13.9, although the job's `paused` input and `FACTORY_PAUSED` were both empty (read before the pause): the signed record stopped it. **Pause latency: 28 seconds** from the pause run's conclusion to the refusal, which is the time until the job's next write. The jobs API showed the failed `Publish stopped before it finished` step, the router read it as `publish-stopped` (nothing spent) and waits `RETRY_AFTER_MS` (one hour) before the sweep restarts the stage | `pause`, `/stop`, `resume`, `/retry`, a second `pause` and `resume`, two sweeps dispatched by hand (the trial's steps; the schedule did not fire) | PARTIAL (every expectation held, against an unreleased commit) |
 
 Measured from the trial's own timestamps and reports (the factory has no telemetry service): installation completion
 (yes or no), minutes from first install command to `ready-dry-run`, minutes from `agent:queued` to `ready`, the number of
 manual interventions, and the failure categories seen. From the 2026-12-03 pre-release run: installation completed (yes,
-from an unreleased commit, without the installer), about 3 minutes from the first `init --yes` to a merged install with its
-control issue, `ready-dry-run` not reached (no credential), `agent:queued` to `ready` not measured (R3 BLOCKED), two manual
-interventions (the merge, and the R4 commits the trial calls for), and one failure category seen (`tests-failed`).
+from an unreleased commit, without the installer); about 3 minutes from the first `init --yes` to a merged install with its
+control issue, and 1 minute 12 seconds from setting the credential to `ready-dry-run` (the first attempts were lost to the
+probe bugs and a broken token); from `agent:queued` to `ready` 9 minutes (issue #5, from `/retry` on the fixed release); pause
+latency 28 seconds (the time to the running job's next write); manual interventions: the install merge, activation, the
+credential (owner, twice), three upgrade merges and a `/stop` and `/retry` to move an issue onto a fix, and sweeps dispatched
+by hand; failure categories seen: `tests-failed`, `probe-failed`, `credential-refused`, `step-failed`, `prepare-refused`,
+`publish-stopped`.
 
 ## Maintainer decisions needed before a release
 
@@ -86,7 +98,7 @@ passed against a release) are counted separately and are not in these totals.
 | File | PENDING | OPEN | Note |
 | --- | --- | --- | --- |
 | `control-reader.md` | 0 | 0 | gate FAILED (2026-12-02): a workflow token cannot read the variable; superseded by the signed control record, so not a PENDING gate |
-| `control-record.md` | 31 | 0 |  |
+| `control-record.md` | 30 | 0 | gate 3 PASSED (2026-12-03 rehearsal) |
 | `environment-normalization.md` | 8 | 0 |  |
 | `environment-v2.md` | 23 | 1 | gate 24 is OPEN: a maintainer decision (agent-stage install unsandboxed), not a live trial |
 | `install-apply.md` | 12 | 0 |  |
@@ -94,13 +106,12 @@ passed against a release) are counted separately and are not in these totals.
 | `setup-verification.md` | 21 | 0 | gate 16 PASSED (2026-12-03 rehearsal) |
 | `structured-outputs.md` | 14 | 0 |  |
 | `upgrade-compatibility.md` | 10 | 0 |  |
-| **Total** | **127** | **1** | |
+| **Total** | **126** | **1** | |
 
 | File | Gate | What it checks | Status |
 | --- | --- | --- | --- |
 | `control-record.md` | 1 | GITHUB_TOKEN with issues: write creates the control issue and its comments; | PENDING |
 | `control-record.md` | 2 | Whether the Actions token can comment on a locked issue, and lock one | PENDING |
-| `control-record.md` | 3 | A running job observes a pause record within one workflow run | PENDING |
 | `control-record.md` | 4 | GraphQL comments(last:100, before:) paging on a real issue with more than 100 comments | PENDING |
 | `control-record.md` | 5 | Comment-listing rate use per guard | PENDING |
 | `control-record.md` | A | Authority metadata in a dispatched reusable workflow is what router/control-main.ts assumes | PENDING |

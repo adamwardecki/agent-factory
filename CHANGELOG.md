@@ -4,8 +4,9 @@ One entry per release, newest first. Each release lists its commit SHA so an ado
 whether it needs new caller files or only a new pin.
 
 **Nothing has been published yet.** There is no tag, no GitHub release and no archive: the entry below describes an
-unreleased checkout, and none of its live gates (`docs/validation/`) has passed: they are PENDING, except the pause-variable probe, which failed and was
-replaced by the signed control record, and gate 24, an open decision. See
+unreleased checkout, and most of its live gates (`docs/validation/`) are PENDING. The exceptions: the pause-variable probe,
+which failed and was replaced by the signed control record; gate 24, an open decision; and the few gates a pre-release
+rehearsal on a disposable repository passed on 2026-12-03 (each marked PASSED in its file, none against a published release). See
 [the PENDING index](docs/validation/adoption-release.md#pending-gate-index).
 
 **Tag convention (undefined, maintainer to decide).** The repository has no tag naming rule. `factory doctor` tries a tag
@@ -56,6 +57,16 @@ Commit SHA: to be filled in at publication (callers pin it). Upgrading from an e
   the run link and the failed step; a run with no result blocks at once, and a timeout reads as a cancellation and blocks.
 - `upgrade` refuses a step that would strand an issue in flight, and a protocol-changing step needs the drain procedure.
 
+### Fixed by the pre-release rehearsal
+
+- The setup probe passed `--tools ""`, which claude-code-action turns into a flag with no value, so every probe failed; it
+  passes `--tools=` (the agent SDK's own form for no tools).
+- A token Claude does not accept now answers "Not logged in" with status 401, which the probe and the agent job did not
+  recognise; both read a 401 before the first model call as `credential-refused`.
+- The agent job failed after a successful agent at "Post Set up the agent environment": the runner reads the local
+  `agent-setup` action again for its post step, after the job had moved `.factory-src` out of the workspace (and would have
+  read whatever the agent left there). The job's last step puts the factory's own copy back.
+
 ### Not in this release (see "Deferred work" in [docs/design.md](docs/design.md))
 
 OIDC credentials, permission levels in `roles`, more than one active issue, `preset`, `triageLabels`, `commands.extra`,
@@ -64,8 +75,14 @@ telemetry service.
 
 ### Known limits and open decisions
 
-- **No live gate of the adoption work has passed.** The pause latency ("about one workflow run"), the sandbox's isolation, the control issue's
-  behaviour under real GitHub limits and every setup-verification behaviour are designs, not observations.
+- **Most live gates of the adoption work are still PENDING.** A pre-release rehearsal (2026-12-03, unreleased commit, disposable
+  repository) ran install, setup verification with models, a reviewed PR to `ready`, a setup failure and its recovery, and
+  pause, `/stop`, resume and `/retry`; it measured a pause latency of 28 seconds (to the running job's next write) and found
+  and fixed three bugs (below). The sandbox's isolation and the control issue's behaviour under real GitHub limits are still
+  designs, not observations. See [the rehearsal evidence](docs/validation/adoption-release.md#evidence).
+- **GitHub did not run the router's schedule** in the rehearsal repository for more than five hours. Anything that waits for
+  the sweep (a retry, a wait after a pause) waits until another event wakes the router. Not yet decided: a shorter path that
+  does not depend on `schedule`.
 - **The agent stages (build, fix) install dependencies unsandboxed** as the default branch's own code (gate 24, OPEN).
 - `rotate-key --now` with issues in flight leaves the factory paused until `resume --reseal` (writes the first record of the new control chain,
   then resumes; states signed with the replaced key are blocked `key-rotated` afterwards): see the [runbook](docs/runbook.md#rotating-the-signing-key).
