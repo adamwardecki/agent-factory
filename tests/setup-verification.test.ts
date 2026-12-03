@@ -27,6 +27,7 @@ import {
   type SetupBinding,
   type SetupRun,
   setupFixture,
+  setupOutputs,
 } from '../router/setup-verification.ts';
 import { fake, fakeRepo } from './fake-github.ts';
 import { controlCaller, routerCaller, stageCaller } from './guard-fixtures.ts';
@@ -185,6 +186,45 @@ test('an invalid or missing configuration is a reported failure, with no environ
     assert.deepEqual(p.binding?.models, [], what);
     assert.equal(p.usage, 'not-requested', `${what}: nothing is probed without a usable configuration`);
   }
+});
+
+// Version 2 promises a frozen install (spec section 5). Verifying a default branch whose install is not one must fail rather than
+// report a readiness that every build, fix and verify run would reject, and it fails before anything is installed.
+const V2 = (commands: Record<string, string>, more: Record<string, unknown> = {}) => ({ version: 2, roles: { queue: ['alice'] }, environment: { runtimes: { node: '22' }, commands: { test: 'npm test', ...commands }, ...more } });
+
+test('a version-2 install that is not frozen fails verification with its own code, and nothing is run', async () => {
+  for (const [what, install, more] of [
+    ['npm install', 'npm install', {}],
+    ['npm ci with another registry', 'npm ci --registry https://example.invalid', {}],
+    ['unhashed pip', 'pip install -r requirements.txt', { runtimes: { python: '3.12' } }],
+    ['another package manager', 'yarn install', {}],
+  ] as const) {
+    const p = await prepareSetup(world({ config: V2({ install }, more) }).gh, KEY, run({ allowUsage: true }));
+    assert.equal(p.outcome, 'install-not-frozen', what);
+    assert.match(p.reason, /^Dependency policy "unchanged": /, what);
+    // The configuration is valid: the binding is the real one, so the report is verifiable against this commit.
+    assert.equal(p.binding?.sourceSha, HEAD, what);
+    assert.notEqual(p.binding?.environmentDigest, '', what);
+    assert.ok(p.environment, what);
+    assert.equal(p.usage, 'not-requested', `${what}: no model usage is spent on a configuration that already fails`);
+    const out = setupOutputs(p);
+    assert.equal(out.ready, 'false', `${what}: the environment job does not run`);
+    assert.equal(out.probe, 'false', what);
+    assert.equal(out.fixture, 'true', `${what}: there is a commit to bind the report to`);
+    // The report: one failure, the factory's own, and no spurious "no result" for the jobs that were skipped.
+    const r = buildSetupReport({ nonce: NONCE, runId: 77, runAttempt: 1, prepare: { outcome: 'install-not-frozen', binding: p.binding as SetupBinding, environment: p.environment, usage: 'not-requested' }, results: { environment: 'skipped', probe: 'skipped' }, jobs: [], fixture: { expected: 'f', actual: 'f' } });
+    assert.deepEqual(codes(r), ['install-not-frozen'], what);
+    assert.equal(r.environment, 'failed', what);
+    assert.equal(r.failures[0]?.category, 'environment', what);
+    assert.equal(r.failures[0]?.recoveryAction, 'fix-environment', what);
+    assert.equal(r.failures[0]?.retryable, false, what);
+    assert.equal(parseSetupReport(JSON.stringify(r)).failures[0]?.code, 'install-not-frozen', 'the CLI reads the code');
+  }
+  // A frozen version-2 install is ready, and version 1 keeps every install it had.
+  assert.equal((await prepareSetup(world({ config: V2({ install: 'npm ci' }) }).gh, KEY, run())).outcome, 'ready');
+  assert.equal((await prepareSetup(world({ config: V2({ install: 'pip install --require-hashes -r requirements.txt' }, { runtimes: { python: '3.12' } }) }).gh, KEY, run())).outcome, 'ready');
+  assert.equal((await prepareSetup(world({ config: V2({}) }).gh, KEY, run())).outcome, 'ready', 'no install command, nothing to freeze');
+  assert.equal((await prepareSetup(world({ config: { ...CONFIG, commands: { install: 'npm install', test: 'npm test' } } }).gh, KEY, run())).outcome, 'ready');
 });
 
 // ---- the report -------------------------------------------------------------------------------------------------------

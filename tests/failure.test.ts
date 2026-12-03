@@ -47,6 +47,8 @@ test('every spec category has a failure that lands in it, with a code, the faile
     ['usage limit', 'plan', stage(true, [step(CREDENTIAL_STEP, 'skipped'), step(LIMIT_STEP, 'failure')], true), 'infrastructure', 'usage-limit', LIMIT_STEP],
     ['caller interface', 'build', stage([step(S.callerInterface, 'failure')], true, true), 'environment', 'caller-interface', S.callerInterface],
     ['runtime setup', 'build', stage(true, [step(S.setupNode, 'failure')], true), 'environment', 'runtime-setup', S.setupNode],
+    ['factory runtime in the agent job', 'build', stage(true, [step(S.factoryRuntime, 'failure')], true), 'environment', 'runtime-setup', S.factoryRuntime],
+    ['factory runtime lookup in the agent job', 'build', stage(true, [step(S.factoryRuntime, 'success'), step(S.locateRuntime, 'failure')], true), 'environment', 'runtime-setup', S.locateRuntime],
     ['agent setup', 'build', stage(true, [step(S.setupPython, 'success'), step(S.agentSetup, 'failure')], true), 'environment', 'agent-setup', S.agentSetup],
     ['pin mismatch', 'build', stage([step(S.prepare, 'success'), step(S.pinMismatch, 'failure')], 'skipped', 'skipped'), 'environment', 'pin-mismatch', S.pinMismatch],
     ['dependency change in a stage', 'fix', stage([step(S.prepare, 'success'), step(S.dependencyChange, 'failure')], 'skipped', 'skipped'), 'environment', 'dependency-policy', S.dependencyChange],

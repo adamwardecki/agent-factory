@@ -1,0 +1,12 @@
+{
+  "name": "app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The one directory of the monorepo that the configuration names.",
+  "scripts": {
+    "test": "node check.js test"
+  },
+  "dependencies": {
+    "localdep": "file:vendor/localdep-1.0.0.tgz"
+  }
+}

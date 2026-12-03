@@ -71,7 +71,8 @@ test('the verify job has a read-only token, no secrets and no caches, and runs e
   const verify = section(read('.github/workflows/verify.yml'), 'verify');
   assert.match(verify, /permissions: \{ contents: read \}/);
   assert.doesNotMatch(verify, /secrets\.|github\.token|GH_TOKEN|GITHUB_TOKEN/);
-  assert.doesNotMatch(verify, /cache/);
+  // The only mention of a cache is the switch that turns setup-node's automatic one off.
+  assert.doesNotMatch(verify.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n').replaceAll('package-manager-cache: false', ''), /cache/);
   assert.match(verify, /persist-credentials: false/);
   // One job step per check, so the router can name the failed one: each runs the trusted script for exactly one step, which
   // starts the sandbox with an argument array. The command is in the environment the script reads, never on a command line.
@@ -566,6 +567,39 @@ test('CI runs the installer terminal tests in a job that fails when the harness 
   assert.doesNotMatch(read('tests/fixtures/pty-bin/curl'), /GH_TOKEN|GITHUB_TOKEN|authorization|\bexec\b|command curl|\/usr\/bin\/curl|\bwget\b/i);
 });
 
+test('CI runs the environment contracts in the real sandbox, in a job that fails when bubblewrap cannot run', () => {
+  const ci = read('.github/workflows/ci.yml');
+  const job = section(ci, 'sandbox');
+  assert.match(job, /runs-on: ubuntu-latest/);
+  // The same condition is a skip on a developer's machine and a failure here.
+  assert.match(job, /FACTORY_SANDBOX_REQUIRED: '1'/);
+  assert.match(job, /timeout-minutes: \d+/);
+  assert.doesNotMatch(job, /continue-on-error|if: always\(\)|cache/);
+  // Provisioned by the same action the jobs use (apt only when missing, with its timeout, and the user-namespace setting that a
+  // newer Ubuntu image blocks), then proved by running bubblewrap before any test.
+  assert.match(job, /- name: Install the sandbox\n\s+timeout-minutes: 5\n\s+uses: \.\/actions\/environment\n/);
+  assert.match(job, /- name: Run a command in a namespace\n\s+run: bwrap --ro-bind \/ \/ --dev \/dev --proc \/proc --tmpfs \/tmp --unshare-pid --unshare-ipc --unshare-uts --die-with-parent --clearenv true\n/);
+  assert.ok(job.indexOf('uses: ./actions/environment') < job.indexOf('bwrap --ro-bind'));
+  assert.ok(job.indexOf('bwrap --ro-bind') < job.indexOf('tests/environment-integration.test.ts'));
+  assert.match(job, /python-version: '3\.12'/);
+  assert.match(job, /run: node --no-warnings --test tests\/environment-integration\.test\.ts\s*$/);
+  assert.match(job, /persist-credentials: false/);
+  // The matrix job runs the file too, and records its skip when it cannot make namespaces: it never claims the sandbox.
+  assert.doesNotMatch(section(ci, 'test'), /FACTORY_SANDBOX_REQUIRED/);
+  // The test skips with a recorded reason, and the required switch is read by the test itself.
+  const test = read('tests/environment-integration.test.ts');
+  assert.match(test, /FACTORY_SANDBOX_REQUIRED/);
+  assert.match(test, /skip: problem === null \? false : `no sandbox: \$\{problem\}`/);
+});
+
+test('the sandbox hides a container runtime\'s sockets, which would reach the rest of the runner', () => {
+  const sandbox = read('scripts/sandboxed.sh');
+  for (const sock of ['/var/run/docker.sock', '/run/docker.sock', '/run/containerd/containerd.sock']) assert.ok(sandbox.includes(sock), sock);
+  assert.ok(sandbox.includes('masks+=(--ro-bind /dev/null "$real")'), 'each socket once, by its real path');
+  assert.ok(sandbox.includes('case "$masked" in *" $real "*) continue ;; esac'));
+  assert.ok(sandbox.includes('${masks[@]+"${masks[@]}"}'));
+});
+
 test('CI runs the bootstrap and terminal tests on macOS, where Bash is 3.2, and fails when they cannot run', () => {
   const job = section(read('.github/workflows/ci.yml'), 'installer-macos');
   assert.match(job, /runs-on: macos-latest/);
@@ -683,15 +717,60 @@ test('prepare hands the normalized environment to the jobs that run repository c
   }
 });
 
-test('agents still install from the default branch before the switch to the gated head', () => {
+test('agents still install from the default branch before the switch to the gated head, through the environment script', () => {
   const stage = read('.github/workflows/stage.yml');
   const at = (s: string) => stage.indexOf(s);
   // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub expression, quoted from the workflow
   assert.ok(at('ref: \'${{ needs.prepare.outputs.base-sha }}\'') < at('uses: ./.factory-src/actions/agent-setup'));
   assert.ok(at('uses: ./.factory-src/actions/agent-setup') < at(`- name: ${FS.headCheck}`));
-  assert.match(stage, /install: \$\{\{ needs\.prepare\.outputs\.install \}\}/);
-  assert.match(read('actions/agent-setup/action.yml'), /run: bash -c "\$INSTALL"/);
+  const action = read('actions/agent-setup/action.yml');
+  // The install is the environment's (the configured directory, the pinned setup scripts and package manager, then the install
+  // command), taken from prepare's digested environment: never from a command string the workflow interpolates into a script.
+  assert.doesNotMatch(action, /bash -c "\$INSTALL"|INSTALL:/);
+  const install = action.slice(action.indexOf("- if: inputs.stage == 'build'"));
+  assert.match(install, /ENVIRONMENT: \$\{\{ inputs\.environment \}\}/);
+  assert.match(install, /ENVIRONMENT_DIGEST: \$\{\{ inputs\.environment-digest \}\}/);
+  assert.match(install, /BASELINE_SHA: \$\{\{ inputs\.base-sha \}\}/);
+  assert.match(install, /run: '"\$FACTORY_NODE" --no-warnings \.factory-src\/scripts\/run-environment\.ts agent-install'/);
+  assert.match(install, /if: inputs\.stage == 'build' \|\| inputs\.stage == 'fix'/);
+  for (const input of ['environment', 'environment-digest', 'base-sha']) assert.match(stage.slice(at('uses: ./.factory-src/actions/agent-setup')), new RegExp(`${input}: \\$\\{\\{ needs\\.prepare\\.outputs\\.${input} \\}\\}`), input);
+  assert.match(section(stage, 'prepare'), /environment-digest: \$\{\{ steps\.prep\.outputs\.environment-digest \}\}/);
+  // The factory's TypeScript needs a Node that can run it before the repository's runtime replaces the one on the PATH.
+  const agent = section(stage, 'agent');
+  assert.ok(agent.indexOf(`- name: ${FS.factoryRuntime}\n`) < agent.indexOf(`- name: ${FS.locateRuntime}\n`));
+  assert.ok(agent.indexOf(`- name: ${FS.locateRuntime}\n`) < agent.indexOf(`- name: ${FS.setupNode}\n`));
+  assert.match(agent, /echo "FACTORY_NODE=\$\(command -v node\)" >> "\$GITHUB_ENV"/);
   assert.match(read('.github/workflows/verify.yml'), /ref: '\$\{\{ needs\.prepare\.outputs\.gated-sha \}\}'/);
+});
+
+test('every job that runs repository code copies the setup scripts from the baseline commit and takes no automatic package-manager cache', () => {
+  const verify = read('.github/workflows/verify.yml');
+  const setup = read('.github/workflows/setup.yml');
+  const stage = read('.github/workflows/stage.yml');
+  // verify: the baseline is prepare's base-sha, and the gated head's checkout has its objects (it is the only checkout whose git the
+  // parent can read before the first command, and it holds no credential afterwards, so no later fetch is possible).
+  assert.match(section(verify, 'prepare'), /base-sha: \$\{\{ steps\.prep\.outputs\.base-sha \}\}/);
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub expression, quoted from the workflow
+  const gatedRef = "ref: '${{ needs.prepare.outputs.gated-sha }}'";
+  const gated = verify.slice(verify.indexOf(gatedRef) - 40, verify.indexOf(gatedRef) + 120);
+  assert.match(gated, /fetch-depth: 0/);
+  assert.match(gated, /persist-credentials: false/);
+  const install = (yml: string, job: string) => section(yml, job).slice(section(yml, job).indexOf(`- name: ${FS.install}\n`));
+  assert.match(install(verify, 'verify'), /BASELINE_SHA: '\$\{\{ needs\.prepare\.outputs\.base-sha \}\}'/);
+  // setup: the commit prepare resolved is both the baseline and the checkout.
+  assert.match(install(setup, 'environment'), /BASELINE_SHA: '\$\{\{ needs\.prepare\.outputs\.source-sha \}\}'/);
+  // Only the install step copies; the others need no baseline.
+  for (const [yml, job] of [[verify, 'verify'], [setup, 'environment']] as const) {
+    const steps = section(yml, job).split(/\n {6}- /).filter((st) => st.includes('run-environment.ts'));
+    for (const st of steps) assert.equal(st.includes('BASELINE_SHA'), st.includes(`name: ${FS.install}\n`), st.slice(0, 40));
+  }
+  // setup-node saves a package-manager cache after the job when package.json names npm as its manager, and a branch's code ran
+  // in between: every setup-node of a job that runs repository code turns that off. setup-python caches nothing unless asked.
+  for (const [what, yml] of [['verify', section(verify, 'verify')], ['setup', section(setup, 'environment')], ['stage', section(stage, 'agent')]] as const) {
+    const nodes = yml.split(/\n {6}- /).filter((st) => st.includes('actions/setup-node@'));
+    assert.ok(nodes.length >= 1, what);
+    for (const st of nodes) assert.match(st, /package-manager-cache: false/, `${what}: ${st.slice(0, 60)}`);
+  }
 });
 
 test('the environment script starts the sandbox with an argument array and reads no file the command could write', () => {
@@ -705,7 +784,7 @@ test('the factory runtime steps are named once, in config, and both workflows th
   assert.equal(FS.factoryRuntime, 'Set up the factory runtime');
   assert.equal(FS.locateRuntime, 'Locate the factory runtime');
   assert.equal(SETUP_STEPS.factoryRuntime, FS.factoryRuntime, 'setup.yml classifies by the same name as verify.yml');
-  for (const f of ['.github/workflows/verify.yml', '.github/workflows/setup.yml']) {
+  for (const f of ['.github/workflows/verify.yml', '.github/workflows/setup.yml', '.github/workflows/stage.yml']) {
     const yml = read(f);
     for (const name of [FS.factoryRuntime, FS.locateRuntime]) assert.equal(yml.split(`- name: ${name}\n`).length - 1, 1, `${f}: ${name}`);
     assert.ok(yml.indexOf(`- name: ${FS.factoryRuntime}\n`) < yml.indexOf(`- name: ${FS.locateRuntime}\n`), f);
@@ -735,7 +814,7 @@ test('setup verification has four jobs, and only prepare holds the signing key a
 test('the environment job runs repository code with no secret, no output and a read-only token', () => {
   const job = section(setupYml(), 'environment');
   assert.match(job, /permissions: \{ contents: read \}/);
-  assert.doesNotMatch(code(job), /secrets\.|github\.token|GH_TOKEN|GITHUB_TOKEN|\boutputs:|upload-artifact|cache/);
+  assert.doesNotMatch(code(job).replaceAll('package-manager-cache: false', ''), /secrets\.|github\.token|GH_TOKEN|GITHUB_TOKEN|\boutputs:|upload-artifact|cache/);
   assert.match(job, /persist-credentials: false/);
   // The commit prepare resolved, never the run's own ref or sha: a rerun and a moving branch must not change what is tested.
   assert.match(job, /ref: '\$\{\{ needs\.prepare\.outputs\.source-sha \}\}', persist-credentials: false/);

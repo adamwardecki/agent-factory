@@ -22,7 +22,7 @@ import { type Git, gitIn } from './contract.ts';
 import { ControlBlocked, checkControl, checkPins } from './control.ts';
 import { readControl } from './control-record.ts';
 import { checkDependencyPolicy, checkInstallPolicy, type DependencyVerdict } from './dependencies.ts';
-import { agentBlockers, canonicalJson, type Environment, environmentDigest, normalizeEnvironment } from './environment.ts';
+import { canonicalJson, type Environment, environmentDigest, normalizeEnvironment } from './environment.ts';
 import { branchHead, client, collaboratorRole, commentEditors, defaultBranch, type Gh, listComments, listReviewComments, listReviews, readRepoFile } from './github.ts';
 import type { FactoryState } from './markers.ts';
 import { parseAuthMode, parseRepoConfig, type RepoConfig } from './repo-config.ts';
@@ -94,9 +94,6 @@ export function outputs(p: Prepared, config: RepoConfig): Record<string, string>
   };
   if (p.workflow === 'verify') return checked({ ...common, install: c.install ?? '', test: c.test, lint: c.lint ?? '', typecheck: c.typecheck ?? '' });
   const runsCode = p.workflow === 'build' || p.workflow === 'fix';
-  // The agent stages install outside the shared runner; until they run the whole environment, they refuse what they would
-  // otherwise apply in part (a monorepo directory, setup scripts, a pinned package manager). A failed prepare, not a stop.
-  if (runsCode) for (const why of agentBlockers(env)) throw new Error(why);
   return checked({
     ...common,
     model: config.models[p.workflow],

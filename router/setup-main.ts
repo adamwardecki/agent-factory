@@ -104,7 +104,7 @@ function readFixture(dir: string): string | null {
 
 export async function runReport(env: Env, gh: Gh): Promise<{ report: SetupReport; passed: boolean }> {
   const outcome = env.FACTORY_SETUP_OUTCOME;
-  if (outcome !== 'ready' && outcome !== 'config-invalid') throw new Error(`the prepare outcome ${JSON.stringify(outcome)} has no report`);
+  if (outcome !== 'ready' && outcome !== 'config-invalid' && outcome !== 'install-not-frozen') throw new Error(`the prepare outcome ${JSON.stringify(outcome)} has no report`);
   const usage = USAGES.find((u) => u === env.FACTORY_SETUP_USAGE);
   if (!usage) throw new Error(`the usage ${JSON.stringify(env.FACTORY_SETUP_USAGE)} is not one prepare writes`);
   const sourceSha = env.FACTORY_SETUP_SOURCE_SHA ?? '';
@@ -120,7 +120,7 @@ export async function runReport(env: Env, gh: Gh): Promise<{ report: SetupReport
   const results = { environment: result(env, 'FACTORY_SETUP_ENVIRONMENT_RESULT'), probe: result(env, 'FACTORY_SETUP_PROBE_RESULT') };
 
   let environment: Environment | null = null;
-  if (outcome === 'ready') {
+  if (outcome !== 'config-invalid') {
     environment = parseEnvironment(need(env, 'FACTORY_SETUP_ENVIRONMENT'));
     if (environmentDigest(environment) !== env.FACTORY_SETUP_ENVIRONMENT_DIGEST) throw new Error('the environment does not match its digest');
   }
@@ -130,7 +130,7 @@ export async function runReport(env: Env, gh: Gh): Promise<{ report: SetupReport
     factorySha,
     configDigest,
     environmentDigest: environment ? environmentDigest(environment) : '',
-    models: outcome === 'ready' ? (models as string[]) : [],
+    models: outcome !== 'config-invalid' ? (models as string[]) : [],
     credentialUpdatedAt: credential === '' ? null : credential,
   };
   const runId = Number(need(env, 'GITHUB_RUN_ID'));

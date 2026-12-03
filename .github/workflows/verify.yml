@@ -22,6 +22,7 @@ jobs:
     permissions: { contents: read, issues: read, pull-requests: read, actions: read }
     outputs:
       attempt: ${{ steps.prep.outputs.attempt }}
+      base-sha: ${{ steps.prep.outputs.base-sha }}
       gated-sha: ${{ steps.prep.outputs.gated-sha }}
       node: ${{ steps.prep.outputs.node }}
       python: ${{ steps.prep.outputs.python }}
@@ -73,6 +74,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.x
+          package-manager-cache: false
       # The sandbox clears its command's environment, so repository code never sees this.
       - name: Locate the factory runtime
         run: echo "FACTORY_NODE=$(command -v node)" >> "$GITHUB_ENV"
@@ -84,8 +86,10 @@ jobs:
         timeout-minutes: 5
         uses: ./.factory-src/actions/environment
       - run: mv .factory-src "$RUNNER_TEMP/factory-src"
+      # Full history: the install step copies the setup scripts out of the baseline commit (prepare's base-sha, the default branch's
+      # head), and this checkout holds no credential afterwards, so the commit has to come with it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: '${{ needs.prepare.outputs.gated-sha }}', persist-credentials: false }
+        with: { ref: '${{ needs.prepare.outputs.gated-sha }}', fetch-depth: 0, persist-credentials: false }
       # Runtimes come from the normalized environment prepare derived from the default branch's factory.json. They stay
       # steps of the job, under these names: setup-node and setup-python have post steps, which a composite action can't have.
       - name: Set up Node
@@ -93,6 +97,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ needs.prepare.outputs.node }}
+          # No cache: one saved after the branch's code ran would be restored by the default branch's own workflows.
+          package-manager-cache: false
       - name: Set up Python
         if: needs.prepare.outputs.python != ''
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -101,8 +107,10 @@ jobs:
       # One job step per check, named as the router reads them. Each runs the factory's script for that one step, which
       # takes the command from the environment (never from this file), runs it in the sandbox and passes on its exit status.
       # A check that is not configured is skipped by the script.
+      # The first repository command of the job: it copies the setup scripts out of the baseline commit, provisions the pinned
+      # package manager, and then runs the scripts and the install in the configured directory.
       - name: Install
-        env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}' }
+        env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}', BASELINE_SHA: '${{ needs.prepare.outputs.base-sha }}' }
         run: '"$FACTORY_NODE" --no-warnings "$RUNNER_TEMP/factory-src/scripts/run-environment.ts" install'
       - name: Typecheck
         env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}' }

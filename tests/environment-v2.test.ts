@@ -12,7 +12,6 @@ import { fileURLToPath } from 'node:url';
 import { ConfigError } from '../router/config.ts';
 import { gitIn } from '../router/contract.ts';
 import {
-  agentBlockers,
   type Environment,
   environmentDigest,
   materializeSetup,
@@ -472,31 +471,25 @@ test('the working directory is checked immediately before each command, and a fa
   assert.deepEqual(checks, ['app', 'app', 'app']);
 });
 
-// ---- until the jobs run all of it: what fails closed ---------------------------------------------------------------------
+// ---- prepare releases a version-2 environment to every stage ------------------------------------------------------------------
 
 const SHA = (c: string) => c.repeat(40);
 const state: FactoryState = { stage: 'building', since: '2026-11-09T11:00:00Z', round: 1, attempts: 0, runs: [], pr: 51, gatedSha: SHA('a'), attempt: 'mhs1abc' };
 const prepared = { attempt: 'mhs1abc', defaultBranch: 'main', baseSha: SHA('b'), branchSha: SHA('a'), state };
 
-test('agent stages refuse an environment this release cannot yet install for them; checks and plans do not', () => {
-  const plain = parseRepoConfig(VALID_V2);
+test('prepare releases a monorepo directory, setup scripts and a pinned package manager to every stage, which now install all of it', () => {
   const inDir = v2({ workingDirectory: 'app' });
   const withScripts = v2({ setup: ['setup.sh'] });
   const pinned = v2({ runtimes: { node: '24.x' }, packageManager: { name: 'npm', version: '10.9.2' } });
-  assert.deepEqual(agentBlockers(normalizeEnvironment(plain)), []);
-  assert.deepEqual(agentBlockers(normalizeEnvironment(parseRepoConfig({ version: 1, roles: { queue: ['alice'] }, commands: { test: 'npm test' } }))), []);
-  for (const c of [inDir, withScripts, pinned]) assert.equal(agentBlockers(normalizeEnvironment(c)).length, 1);
-  for (const workflow of ['build', 'fix'] as const) {
+  for (const workflow of ['plan', 'build', 'verify', 'review', 'fix'] as const) {
+    const st = { ...state, stage: ({ plan: 'planning', build: 'building', verify: 'ci', review: 'in-review', fix: 'fixing' } as const)[workflow] };
     for (const [what, c] of [['directory', inDir], ['setup', withScripts], ['package manager', pinned]] as const) {
-      assert.throws(() => outputs({ ...prepared, workflow, state: { ...state, stage: workflow === 'build' ? 'building' : 'fixing' } }, c), /version 2|environment/, `${workflow} ${what}`);
+      const o = outputs({ ...prepared, workflow, state: st }, c);
+      // The whole environment travels as one value and its digest, which every job that runs a command re-checks.
+      assert.deepEqual(parseEnvironment(o.environment ?? ''), normalizeEnvironment(c), `${workflow} ${what}`);
+      assert.equal(o['environment-digest'], environmentDigest(normalizeEnvironment(c)), `${workflow} ${what}`);
     }
-    assert.doesNotThrow(() => outputs({ ...prepared, workflow, state: { ...state, stage: workflow === 'build' ? 'building' : 'fixing' } }, plain));
   }
-  // Verification and review run the environment through the shared runner, which refuses what it cannot do itself.
-  assert.doesNotThrow(() => outputs({ ...prepared, workflow: 'verify', state: { ...state, stage: 'ci' } }, inDir));
-  assert.doesNotThrow(() => outputs({ ...prepared, workflow: 'plan', state: { ...state, stage: 'planning' } }, withScripts));
-  const o = outputs({ ...prepared, workflow: 'verify', state: { ...state, stage: 'ci' } }, inDir);
-  assert.deepEqual(parseEnvironment(o.environment ?? ''), normalizeEnvironment(inDir));
 });
 
 // ---- scripts/run-environment.ts and scripts/sandboxed.sh ---------------------------------------------------------------------
@@ -541,42 +534,28 @@ test('run-environment runs in a configured directory, and refuses one that is, o
   assert.equal(existsSync(w2.log), false, 'the sandbox was never started');
 });
 
-test('run-environment runs setup only from the protected copy, as a script, under the install step', () => {
+test('run-environment runs setup only from the protected copy it makes itself, and refuses without a baseline to make it from', () => {
   const w = world('run-setup');
   const env = cmd({ install: 'echo installed >> order' }, { setup: ['scripts/prep.sh'] });
-  // No copy has been materialized: nothing runs, and the step is refused.
+  // A copy that someone left in the temp directory is not a copy: with no baseline commit to copy from, nothing runs, whatever is there.
+  mkdirSync(join(w.temp, SETUP_DIRECTORY, 'scripts'), { recursive: true });
+  writeFileSync(join(w.temp, SETUP_DIRECTORY, 'scripts', 'prep.sh'), 'echo planted >> order\n');
   const none = run(w, 'install', env);
   assert.equal(none.status, 2, none.stderr);
-  assert.match(none.stderr, /setup/);
+  assert.match(none.stderr, /BASELINE_SHA/);
   assert.equal(existsSync(w.log), false);
-  mkdirSync(join(w.temp, SETUP_DIRECTORY, 'scripts'), { recursive: true });
-  writeFileSync(join(w.temp, SETUP_DIRECTORY, 'scripts', 'prep.sh'), 'echo setup >> order\n');
-  const ok = run(w, 'install', env);
-  assert.equal(ok.status, 0, ok.stderr);
-  assert.equal(readFileSync(join(w.workspace, 'order'), 'utf8'), 'setup\ninstalled\n');
-  // The sandbox was asked for the script by its relative path, never given a command string for it.
-  assert.equal(readFileSync(w.log, 'utf8').split('\n')[0], '--setup\0scripts/prep.sh\0.\0');
-  // A repository whose workspace holds its own file with that name changes nothing: the copy is the one that ran.
-  mkdirSync(join(w.workspace, 'scripts'));
-  writeFileSync(join(w.workspace, 'scripts', 'prep.sh'), 'echo head >> order\n');
-  rmSync(join(w.workspace, 'order'));
-  run(w, 'install', env);
-  assert.equal(readFileSync(join(w.workspace, 'order'), 'utf8'), 'setup\ninstalled\n');
-  // A link in place of the protected directory is refused.
-  const w2 = world('run-setup-link');
-  mkdirSync(join(w2.dir, 'planted'));
-  symlinkSync(join(w2.dir, 'planted'), join(w2.temp, SETUP_DIRECTORY));
-  assert.equal(run(w2, 'install', env).status, 2);
-  // The other steps do not need the copy.
+  assert.equal(existsSync(join(w.workspace, 'order')), false);
+  // The other steps do not need the copy, and the environment of a repository with no setup scripts does not need a baseline.
   assert.equal(run(world('run-setup-test'), 'test', env).status, 0);
+  assert.equal(run(world('run-setup-none'), 'install', cmd({ install: 'true' })).status, 0);
 });
 
-test('run-environment refuses a pinned package manager it cannot yet provision', () => {
+test('run-environment refuses a step whose package manager is not the pinned one, before anything runs', () => {
   const w = world('run-pm');
-  const env = cmd({}, { runtimes: { node: '24.x', python: null }, packageManager: { name: 'npm', version: '10.9.2' } });
+  const env = cmd({}, { runtimes: { node: '24.x', python: null }, packageManager: { name: 'npm', version: '0.0.1' } });
   const r = run(w, 'test', env);
   assert.equal(r.status, 2);
-  assert.match(r.stderr, /packageManager|package manager/);
+  assert.match(r.stderr, /not the configured 0\.0\.1/);
   assert.equal(existsSync(w.log), false);
 });
 

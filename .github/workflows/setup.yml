@@ -111,6 +111,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.x
+          package-manager-cache: false
       # The sandbox clears its command's environment, so repository code never sees this.
       - name: Locate the factory runtime
         run: echo "FACTORY_NODE=$(command -v node)" >> "$GITHUB_ENV"
@@ -130,6 +131,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ needs.prepare.outputs.node }}
+          package-manager-cache: false
       - name: Set up Python
         if: needs.prepare.outputs.python != ''
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -137,8 +139,9 @@ jobs:
           python-version: ${{ needs.prepare.outputs.python }}
       # The same one-step-per-check runner ordinary verification uses; each takes its command from the environment
       # prepare derived, runs it in the sandbox and passes on its exit status. The report reads these steps' conclusions.
+      # The commit prepare resolved is the baseline and the checkout at once: the install step copies the setup scripts out of it.
       - name: Install
-        env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}' }
+        env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}', BASELINE_SHA: '${{ needs.prepare.outputs.source-sha }}' }
         run: '"$FACTORY_NODE" --no-warnings "$RUNNER_TEMP/factory-src/scripts/run-environment.ts" install'
       - name: Typecheck
         env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}' }

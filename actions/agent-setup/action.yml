@@ -2,7 +2,11 @@ name: factory agent setup
 description: Inputs, toolchain, skills and sandbox for the agent job. Runs on the default branch's checkout, before the switch to the PR branch.
 inputs:
   stage: { required: true }
-  install: { required: false, default: '' }
+  # The normalized environment prepare derived from the default branch's factory.json (JSON), its digest and the baseline commit the
+  # setup scripts are copied from. The install is the environment's, run by the factory's own script, never a string from here.
+  environment: { required: false, default: '' }
+  environment-digest: { required: false, default: '' }
+  base-sha: { required: false, default: '' }
   scrub: { required: false, default: '' }
 runs:
   using: composite
@@ -33,12 +37,17 @@ runs:
         cp -r "$RUNNER_TEMP/mp-skills/skills/engineering" .factory/mp
     # setup-node and setup-python run in the job before this action: they have post steps, and the runner reads a
     # composite action's file again for those, after the job has moved this directory out of the workspace.
-    - if: inputs.install != ''
+    # The planner and the reviewer run no repository command. A build and a fix install on the default branch's checkout, in the
+    # configured directory: the setup scripts copied from the baseline commit, the pinned package manager, then the install command.
+    # It is the same install the verifier runs, without the sandbox, as it always was: the default branch's own code, with nothing
+    # but the job's environment. FACTORY_NODE is the factory's Node, set by the job before the repository's runtime replaced it.
+    - if: inputs.stage == 'build' || inputs.stage == 'fix'
       shell: bash
       env:
-        INSTALL: ${{ inputs.install }}
-      # From factory.json on the default branch, on the default branch's lockfile: the PR branch's is never installed.
-      run: bash -c "$INSTALL"
+        ENVIRONMENT: ${{ inputs.environment }}
+        ENVIRONMENT_DIGEST: ${{ inputs.environment-digest }}
+        BASELINE_SHA: ${{ inputs.base-sha }}
+      run: '"$FACTORY_NODE" --no-warnings .factory-src/scripts/run-environment.ts agent-install'
     # The env scrub runs agent subprocesses under bubblewrap, with socat: the shared environment action installs both.
     - if: inputs.scrub == '1'
       uses: ./.factory-src/actions/environment

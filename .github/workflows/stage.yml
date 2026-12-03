@@ -40,6 +40,7 @@ jobs:
       allowed-tools: ${{ steps.prep.outputs.allowed-tools }}
       scrub: ${{ steps.prep.outputs.scrub }}
       environment: ${{ steps.prep.outputs.environment }}
+      environment-digest: ${{ steps.prep.outputs.environment-digest }}
     steps:
       - name: Check the caller interface
         env: { INTERFACE: '${{ inputs.interface }}' }
@@ -101,6 +102,16 @@ jobs:
         with: { ref: '${{ needs.prepare.outputs.base-sha }}', fetch-depth: 0, persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', path: .factory-src, persist-credentials: false }
+      # The factory's own scripts are TypeScript, which needs a newer Node than a repository may configure (or any, for a Python
+      # repository): this Node runs the environment script, and the repository's runtime is set up after it. The names are a
+      # contract (FAILURE_STEPS.factoryRuntime and locateRuntime).
+      - name: Set up the factory runtime
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - name: Locate the factory runtime
+        run: echo "FACTORY_NODE=$(command -v node)" >> "$GITHUB_ENV"
       # Here, not in agent-setup: both have post steps, and agent-setup's directory leaves the workspace below.
       # No caches: a cache saved here would be in the default branch's scope, which the repo's other workflows restore.
       - name: Set up Node
@@ -108,6 +119,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ needs.prepare.outputs.node }}
+          package-manager-cache: false
       - name: Set up Python
         if: needs.prepare.outputs.python != ''
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -117,7 +129,9 @@ jobs:
         uses: ./.factory-src/actions/agent-setup
         with:
           stage: ${{ inputs.stage }}
-          install: ${{ needs.prepare.outputs.install }}
+          environment: ${{ needs.prepare.outputs.environment }}
+          environment-digest: ${{ needs.prepare.outputs.environment-digest }}
+          base-sha: ${{ needs.prepare.outputs.base-sha }}
           scrub: ${{ needs.prepare.outputs.scrub }}
       # The factory's code leaves the workspace before the agent starts: the repo's lint must not trip over it, and
       # the agent has no business reading it.

@@ -97,7 +97,7 @@ function fromStep(j: Job | undefined, rules: Readonly<Record<string, FailureCode
 
 const RUNNER: Readonly<Record<string, FailureCode>> = { 'Set up job': 'runner-setup' };
 const PREPARE_RULES = { ...RUNNER, [S.callerInterface]: 'caller-interface', [S.refused]: 'prepare-refused', [S.pinMismatch]: 'pin-mismatch', [S.dependencyChange]: 'dependency-policy' } as const;
-const AGENT_RULES = { ...RUNNER, [S.setupNode]: 'runtime-setup', [S.setupPython]: 'runtime-setup', [S.agentSetup]: 'agent-setup', [S.headCheck]: 'head-moved', [S.agent]: 'agent-failed' } as const;
+const AGENT_RULES = { ...RUNNER, [S.factoryRuntime]: 'runtime-setup', [S.locateRuntime]: 'runtime-setup', [S.setupNode]: 'runtime-setup', [S.setupPython]: 'runtime-setup', [S.agentSetup]: 'agent-setup', [S.headCheck]: 'head-moved', [S.agent]: 'agent-failed' } as const;
 const VERIFY_RULES = {
   ...RUNNER,
   [S.setupNode]: 'runtime-setup',

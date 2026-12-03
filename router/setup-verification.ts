@@ -18,6 +18,7 @@ import { isBot, type Roles } from './authority.ts';
 import { CONFIG_PATH, ConfigError, CREDENTIAL_STEP, LIMIT_STEP, FAILURE_STEPS as S } from './config.ts';
 import { ControlBlocked, checkControl, checkPins } from './control.ts';
 import { type ControlState, readControl } from './control-record.ts';
+import { checkInstallPolicy } from './dependencies.ts';
 import { canonicalJson, type Environment, environmentDigest, environmentWarnings, normalizeEnvironment } from './environment.ts';
 import { clean, FAILURE_CATEGORIES, FAILURE_STATUSES, FAILURE_VERSION, RECOVERY_ACTIONS, type RecoveryAction, type StageFailure } from './failure.ts';
 import { branchHead, defaultBranch, type Gh, type Job, readRepoFile } from './github.ts';
@@ -109,7 +110,9 @@ export type SetupRun = {
   paused: string | undefined;
 };
 
-export type SetupOutcome = 'ready' | 'config-invalid' | 'refused' | 'paused' | 'pin-mismatch';
+// install-not-frozen: the configuration is valid, but a version-2 environment's install is not the frozen one it promises (the
+// dependency policy would reject every build, fix and verify run), so nothing is run. It is a reported failure with a real binding.
+export type SetupOutcome = 'ready' | 'config-invalid' | 'install-not-frozen' | 'refused' | 'paused' | 'pin-mismatch';
 // not-requested: the dispatch did not opt in, or there was no usable configuration to name models. unauthorized: it opted in,
 // but the actor is not a configured queue user acting for themselves. authorized: the probe job may run.
 export type Usage = 'not-requested' | 'authorized' | 'unauthorized';
@@ -188,6 +191,9 @@ export async function prepareSetup(gh: Gh, key: string, run: SetupRun, readContr
   const derived = deriveSetup(await readRepoFile(gh, CONFIG_PATH, sourceSha), parseAuthMode(run.authMode), { repo: gh.repo, sourceSha, factorySha: run.factorySha, credentialUpdatedAt: await credentialUpdatedAt(gh) });
   if (derived.outcome === 'config-invalid') return { outcome: 'config-invalid', reason: derived.reason, defaultBranch: branch, binding: derived.binding, environment: null, usage: 'not-requested' };
   const { binding, environment, config } = derived;
+  // Before anything is installed or any model probed: a version-2 install that is not frozen fails verification outright.
+  const frozen = checkInstallPolicy(environment);
+  if (!frozen.ok) return { outcome: 'install-not-frozen', reason: frozen.reason, defaultBranch: branch, binding, environment, usage: 'not-requested' };
   const usage: Usage = !run.allowUsage ? 'not-requested' : authorizeProbe(run.actor, run.triggeringActor, config.roles, true) ? 'authorized' : 'unauthorized';
   return { outcome: 'ready', reason: '', defaultBranch: branch, binding, environment, usage };
 }
@@ -262,6 +268,7 @@ const spec = (category: Spec['category'], recovery: RecoveryAction, summary: str
 // retried by the factory: a person runs setup verification again.
 const CODES = {
   'config-invalid': spec('environment', 'fix-environment', "The default branch's .github/factory.json is missing or invalid, so nothing was run."),
+  'install-not-frozen': spec('environment', 'fix-environment', "Configuration version 2 needs a frozen install, and the default branch's install command is not one, so nothing was run."),
   'runner-setup': spec('infrastructure', 'inspect-run', 'The runner failed to set a job up; run setup verification again.'),
   'runtime-setup': spec('environment', 'fix-environment', 'Setting up the language runtime failed.'),
   'sandbox-install': spec('environment', 'fix-environment', 'Installing the sandbox failed before any check ran.'),
@@ -297,8 +304,8 @@ export type ReportInput = {
   nonce: string;
   runId: number;
   runAttempt: number;
-  // prepare's immutable outputs. outcome is ready or config-invalid: a refused run has no report.
-  prepare: { outcome: 'ready' | 'config-invalid'; binding: SetupBinding; environment: Environment | null; usage: Usage };
+  // prepare's immutable outputs. outcome is ready, config-invalid or install-not-frozen: a refused run has no report.
+  prepare: { outcome: 'ready' | 'config-invalid' | 'install-not-frozen'; binding: SetupBinding; environment: Environment | null; usage: Usage };
   // needs.<job>.result: the workflow's own account of the jobs.
   results: { environment: JobResult; probe: JobResult };
   // The run's jobs and steps from the jobs API.
@@ -377,6 +384,12 @@ export function buildSetupReport(input: ReportInput): SetupReport {
   if (input.prepare.outcome === 'config-invalid') {
     environment = 'failed';
     failures.push(failure('config-invalid', id, SETUP_STEPS.prepare));
+  } else if (input.prepare.outcome === 'install-not-frozen') {
+    // The environment job never ran (prepare did not release it), so its skipped result says nothing.
+    environment = 'failed';
+    failures.push(failure('install-not-frozen', id, SETUP_STEPS.prepare));
+    // What makes the install not frozen, so that the person who reads the report can fix it without reading a log.
+    if (input.prepare.environment) warnings.push(...environmentWarnings(input.prepare.environment));
   } else {
     const failed = environmentFailure(input.results.environment, input.jobs, id);
     if (failed) {

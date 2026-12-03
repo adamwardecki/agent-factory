@@ -81,6 +81,19 @@ fi
 SANDBOX_HOME="$RUNNER_TEMP/sandbox-home"
 mkdir -p -m 700 "$SANDBOX_HOME"
 
+# The container runtime's sockets are readable by the runner's user, and a command that can talk to one can start a container that
+# mounts anything of the runner, its other processes' environments included. They stay in the sandbox as empty files.
+masks=()
+masked=" "
+for sock in /var/run/docker.sock /run/docker.sock /run/containerd/containerd.sock /run/podman/podman.sock; do
+  [[ -S "$sock" ]] || continue
+  # /var/run is a link to /run on the hosted images: mask each socket once, by its real directory.
+  real="$(cd -P -- "${sock%/*}" 2>/dev/null && pwd -P)/${sock##*/}"
+  case "$masked" in *" $real "*) continue ;; esac
+  masked="$masked$real "
+  masks+=(--ro-bind /dev/null "$real")
+done
+
 # bwrap itself runs with an empty environment (env -i). Inside the new PID namespace, pid 1 is bwrap, and its
 # /proc/1/environ is the environment it was started with: --clearenv only cleans the command it runs. Without env -i
 # the command could read the whole step environment, token included, from /proc/1/environ.
@@ -92,6 +105,7 @@ exec env -i PATH="$PATH" bwrap \
   --ro-bind / / \
   --dev /dev \
   --proc /proc \
+  ${masks[@]+"${masks[@]}"} \
   --tmpfs /tmp \
   --bind "$SANDBOX_HOME" "$HOME" \
   --tmpfs "$RUNNER_TEMP" \

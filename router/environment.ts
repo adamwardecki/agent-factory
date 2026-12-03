@@ -258,22 +258,6 @@ export async function runEnvironment(env: Environment, phase: Phase, runner: San
   return results;
 }
 
-// What this release cannot yet do for the agent stages (build and fix), which install on the default branch before the switch
-// to the gated head, outside the shared runner: they run the install command at the repository root, run no setup scripts and
-// provision no package manager. Rather than start the agent on a half-applied environment, prepare refuses. Verification and
-// setup verification run the whole environment through the shared runner, which refuses by itself what it cannot do. Empty for
-// a version-1 environment, whose behavior is unchanged. Task 4.3 wires the rest and removes this.
-export function agentBlockers(env: Environment): string[] {
-  if (env.legacy) return [];
-  const what = [
-    ...(env.workingDirectory === '.' ? [] : ['a working directory other than the repository root']),
-    ...(env.setup.length > 0 ? ['setup scripts'] : []),
-    ...(env.packageManager === null ? [] : ['a pinned package manager']),
-  ];
-  if (what.length === 0) return [];
-  return [`the agent stages of this factory release cannot yet prepare configuration version 2 with ${what.join(' and ')} (environment): remove them or wait for a release that supports them`];
-}
-
 // The name of the protected copy of the setup scripts, a directory of the runner's temp directory. The sandbox script mounts
 // it read-only at this same path, and nothing else of the temp directory is visible inside the sandbox.
 export const SETUP_DIRECTORY = 'factory-setup';
@@ -331,7 +315,8 @@ function exactBlob(git: Git, oid: string, path: string): Buffer {
 //
 // The copy is not protected by being read-only alone: outDir must be outside anything the branch's code can write, and the sandbox
 // mounts it read-only (scripts/sandboxed.sh --setup), so that a script the head modifies never replaces this one. The scripts
-// run in the secret-free sandbox with the same view of the repository as any command, which includes the gated code: they are
+// run in the secret-free sandbox (verify and setup jobs; the agent stages run them unsandboxed, as default-branch code) with the same
+// view of the repository as any command, which includes the gated code: they are
 // environment preparation, not privileged hooks.
 export function materializeSetup(git: Git, baseSha: string, paths: readonly string[], outDir: string): string[] {
   if (!COMMIT.test(baseSha)) throw new ConfigError(`the baseline must be a full commit id, not ${JSON.stringify(baseSha)}`);

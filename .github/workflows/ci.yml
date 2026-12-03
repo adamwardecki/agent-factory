@@ -44,6 +44,31 @@ jobs:
           node-version: 24.x
       - run: python3 -I -c 'import os, pty, select, termios; print("pty ok")'
       - run: node --no-warnings --test tests/installer-pty.test.ts
+  sandbox:
+    # The environment contracts through the real sandbox (bubblewrap on Linux): the fixtures in tests/fixtures/environments are
+    # installed and checked in the sandbox, and the hostile ones try to read the parent's secrets and to change the protected setup
+    # copy. Elsewhere those tests are skipped with their reason, and a skip is not sandbox validation: FACTORY_SANDBOX_REQUIRED turns
+    # the same condition into a failure here, so a runner that cannot run bubblewrap is a red build and never a green one. The
+    # sandbox is provisioned by the action the verify, setup and agent jobs use.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FACTORY_SANDBOX_REQUIRED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install the sandbox
+        timeout-minutes: 5
+        uses: ./actions/environment
+      - name: Run a command in a namespace
+        run: bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --unshare-pid --unshare-ipc --unshare-uts --die-with-parent --clearenv true
+      - run: node --no-warnings --test tests/environment-integration.test.ts
   test:
     strategy:
       fail-fast: false
