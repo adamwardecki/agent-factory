@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { doctor, preflight, report } from '../cli/doctor.ts';
+import { doctor, hasErrors, preflight, report } from '../cli/doctor.ts';
 import { CALLER_PATHS } from '../cli/repo.ts';
 import { factoryWith, installed, messages, PIN } from './cli-fixtures.ts';
 import type { FakeRepo } from './fake-github.ts';
+import { setupWorld } from './setup-world.ts';
 
 test('doctor on a fully installed repo reports no errors or warnings', async () => {
   const findings = await doctor(installed().host);
@@ -99,11 +100,23 @@ test('the report lists errors first, then warnings, then the rest', () => {
   assert.deepEqual(text.split('\n').map((l) => l.split(' ').pop()), ['one', 'two', 'three']);
 });
 
-test('doctor says how to go live only when it found no error', async () => {
+test('doctor says how to go live only when it found no error and setup is verified', async () => {
+  // Everything is in place, but setup has never been verified: it says to verify, and does not say how to go live.
   const clean = await doctor(installed().host);
-  assert.match(messages(clean, 'info'), /go live with `gh variable set FACTORY_DRY_RUN --body 0/);
+  assert.match(messages(clean, 'info'), /readiness: verification-required/);
+  assert.match(messages(clean, 'info'), /verify-setup --repo o\/app/);
+  assert.doesNotMatch(report(clean), /--body 0/);
+  assert.equal(hasErrors(clean), false, 'unverified setup is information, not an error');
+  // A verification of this exact repository state, within the day: now it is ready, and the way to go live is a command for the person.
+  const w = setupWorld();
+  w.seed({ startedAt: new Date(w.clock.t - 30 * 60_000).toISOString() });
+  const ready = await doctor(w.host, { now: w.env.now });
+  assert.match(messages(ready, 'info'), /readiness: ready-dry-run/);
+  assert.match(messages(ready, 'info'), /gh variable set FACTORY_DRY_RUN --body 0 --repo o\/app/);
   const broken = await doctor(installed((r) => { r.secrets.delete('CLAUDE_CODE_OAUTH_TOKEN'); }).host);
   assert.match(messages(broken, 'error'), /CLAUDE_CODE_OAUTH_TOKEN/);
   assert.match(messages(broken, 'info'), /dry run \(FACTORY_DRY_RUN is "1"\)/);
+  assert.match(messages(broken, 'info'), /not assessed while the errors above remain/);
   assert.doesNotMatch(report(broken), /go live|--body 0/);
 });
+

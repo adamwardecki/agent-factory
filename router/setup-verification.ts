@@ -22,7 +22,7 @@ import { canonicalJson, type Environment, environmentDigest, environmentWarnings
 import { clean, FAILURE_CATEGORIES, FAILURE_STATUSES, FAILURE_VERSION, RECOVERY_ACTIONS, type RecoveryAction, type StageFailure } from './failure.ts';
 import { branchHead, defaultBranch, type Gh, type Job, readRepoFile } from './github.ts';
 import { dig, str } from './json.ts';
-import { parseAuthMode, parseRepoConfig } from './repo-config.ts';
+import { type AuthMode, parseAuthMode, parseRepoConfig, type RepoConfig } from './repo-config.ts';
 import { isRecord, oneOf } from './util.ts';
 
 export const SETUP_REPORT_VERSION = 1;
@@ -186,18 +186,25 @@ export async function prepareSetup(gh: Gh, key: string, run: SetupRun, readContr
     throw err;
   }
 
-  const base = { repo: gh.repo, sourceSha, factorySha: run.factorySha, credentialUpdatedAt: await credentialUpdatedAt(gh) };
-  const invalid = (configDigest: string, reason: string): SetupPrepared => ({
-    outcome: 'config-invalid',
-    reason,
-    defaultBranch: branch,
-    binding: { ...base, configDigest, environmentDigest: '', models: [] },
-    environment: null,
-    usage: 'not-requested',
-  });
+  const derived = deriveSetup(await readRepoFile(gh, CONFIG_PATH, sourceSha), parseAuthMode(run.authMode), { repo: gh.repo, sourceSha, factorySha: run.factorySha, credentialUpdatedAt: await credentialUpdatedAt(gh) });
+  if (derived.outcome === 'config-invalid') return { outcome: 'config-invalid', reason: derived.reason, defaultBranch: branch, binding: derived.binding, environment: null, usage: 'not-requested' };
+  const { binding, environment, config } = derived;
+  const usage: Usage = !run.allowUsage ? 'not-requested' : authorizeProbe(run.actor, run.triggeringActor, config.roles, true) ? 'authorized' : 'unauthorized';
+  return { outcome: 'ready', reason: '', defaultBranch: branch, binding, environment, usage };
+}
 
-  const text = await readRepoFile(gh, CONFIG_PATH, sourceSha);
-  if (text === null) return invalid('', `${CONFIG_PATH} is missing on ${branch}`);
+// What the default branch's factory.json means for setup, from the file's text at one commit: the binding the evidence
+// carries, the environment, the parsed configuration. The one derivation: prepare uses it to fix the binding, and the CLI
+// uses it to compute the binding it requires of a report, so the two can only differ by what they were given. A missing
+// file has an empty config digest, an unparseable one the digest of its text, an invalid one the digest of its canonical
+// JSON; an empty environment digest can never equal a real one.
+export type DerivedSetup =
+  | { outcome: 'config-invalid'; reason: string; binding: SetupBinding }
+  | { outcome: 'ready'; binding: SetupBinding; environment: Environment; config: RepoConfig };
+
+export function deriveSetup(text: string | null, authMode: AuthMode, base: Pick<SetupBinding, 'repo' | 'sourceSha' | 'factorySha' | 'credentialUpdatedAt'>): DerivedSetup {
+  const invalid = (configDigest: string, reason: string): DerivedSetup => ({ outcome: 'config-invalid', reason, binding: { ...base, configDigest, environmentDigest: '', models: [] } });
+  if (text === null) return invalid('', `${CONFIG_PATH} is missing on the default branch`);
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -205,17 +212,16 @@ export async function prepareSetup(gh: Gh, key: string, run: SetupRun, readContr
     return invalid(sha256(text), `${CONFIG_PATH} is not valid JSON`);
   }
   const configDigest = sha256(canonicalJson(raw));
-  let config: ReturnType<typeof parseRepoConfig>;
+  let config: RepoConfig;
   try {
-    config = parseRepoConfig(raw, parseAuthMode(run.authMode));
+    config = parseRepoConfig(raw, authMode);
   } catch (err) {
     if (err instanceof ConfigError) return invalid(configDigest, err.message);
     throw err;
   }
   const environment = normalizeEnvironment(config);
   const models = [...new Set(Object.values(config.models))].sort();
-  const usage: Usage = !run.allowUsage ? 'not-requested' : authorizeProbe(run.actor, run.triggeringActor, config.roles, true) ? 'authorized' : 'unauthorized';
-  return { outcome: 'ready', reason: '', defaultBranch: branch, binding: { ...base, configDigest, environmentDigest: environmentDigest(environment), models }, environment, usage };
+  return { outcome: 'ready', binding: { ...base, configDigest, environmentDigest: environmentDigest(environment), models }, environment, config };
 }
 
 // The job outputs of the prepare job. Every value is one line (a newline would write another output).

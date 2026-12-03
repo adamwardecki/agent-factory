@@ -143,6 +143,18 @@ test('not paused, the router queues and starts work as it always did, each write
   assert.equal(process.exitCode, undefined);
 });
 
+test('an established live install keeps dispatching whatever its onboarding evidence says: the router never asks for it', async () => {
+  const w = repo(null, ['agent:queued'], 'resumed');
+  const asked: string[] = [];
+  const inner = w.gh;
+  // Setup evidence is stale, failed, missing or unreadable: any request that could read it (the setup workflow's runs, an artifact) answers with an error, and is noted. The router does read the setup caller's pin, as a file.
+  const gh: Gh = { repo: inner.repo, call: async (m, p, b) => { if (/factory-setup\.yml\/(runs|dispatches)|\/artifacts/.test(p)) { asked.push(`${m} ${p}`); throw new Error('onboarding evidence is not available'); } return inner.call(m, p, b); } };
+  await run({ ...w, gh }, { name: 'issues', payload: { action: 'labeled', issue: { number: ISSUE }, label: { name: 'agent:queued' }, sender: { login: 'alice' } } });
+  assert.equal(w.writes.at(-1), DISPATCH, 'the plan run starts');
+  assert.equal(process.exitCode, undefined);
+  assert.deepEqual(asked, [], 'the router read no setup evidence');
+});
+
 test('a moved caller pin stops the router writing at all, and fails the run', async () => {
   const w = repo(state('queued', { attempt: undefined }), ['agent:queued'], 'resumed');
   w.setFile('factory-stage.yml', `jobs:\n  stage:\n    uses: o/agent-factory/.github/workflows/stage.yml@${'9'.repeat(40)}\n`);

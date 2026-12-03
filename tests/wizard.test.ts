@@ -5,6 +5,7 @@ import { runWizard, type WizardOptions } from '../cli/wizard.ts';
 import type { WizardUI } from '../cli/wizard-ui.ts';
 import { factoryWith, installed, PIN } from './cli-fixtures.ts';
 import { fake, fakeRepo } from './fake-github.ts';
+import { setupWorld } from './setup-world.ts';
 
 const options = (): WizardOptions => ({ repo: 'o/app', login: 'alice', factoryRepo: 'o/agent-factory', factoryRef: PIN, defaults: { node: '24.x', python: '', install: 'npm ci', test: 'npm test', lint: '', typecheck: '' }, credentials: async () => false });
 function ui(confirm = true, edits: Record<string, string> = {}) {
@@ -200,13 +201,27 @@ test('an installation PR left to merge is an explicit incomplete result with no 
   assert.match(shown, /run the installer again/);
 });
 
-test('a complete installation says how to go live only after the final check passes', async () => {
+test('a complete installation says how to go live only after the final check passes and setup is verified', async () => {
+  // Installed and checked, but never verified: the wizard says to verify, and does not say how to go live.
   const f = installed();
   const u = ui();
   assert.equal(await runWizard(options(), u.api, () => f.host), 0);
   assert.match(text(u.lines), /FACTORY ASSEMBLED/);
-  assert.match(text(u.lines), /gh variable set FACTORY_DRY_RUN --body 0 --repo o\/app/);
+  assert.match(text(u.lines), /readiness: verification-required/);
+  assert.match(text(u.lines), /verify-setup --repo o\/app/);
+  assert.doesNotMatch(text(u.lines), /--body 0|When the dry run looks right/);
+  assert.equal(f.writes.length, 0, 'it wrote nothing, and set no variable');
+  // The same repository with a verification of this exact state within the day is offered activation, as a command to run.
+  const w = setupWorld();
+  w.seed({ startedAt: new Date(w.clock.t - 30 * 60_000).toISOString() });
+  const v = ui();
+  assert.equal(await runWizard({ ...options(), control: w.env }, v.api, () => w.host), 0);
+  assert.match(text(v.lines), /readiness: ready-dry-run/);
+  assert.match(text(v.lines), /gh variable set FACTORY_DRY_RUN --body 0 --repo o\/app/);
+  assert.equal(w.f.repo.variables.get('FACTORY_DRY_RUN'), '1', 'the wizard never turned live mode on');
+  assert.deepEqual(w.f.writes, []);
 });
+
 
 test('doctor errors at the end exit 1 and print no activation instructions', async () => {
   const f = installed((r) => { r.secrets.delete('CLAUDE_CODE_OAUTH_TOKEN'); });

@@ -24,6 +24,8 @@ export type FakeRepo = {
   branches: Map<string, Map<string, string>>; // branch -> path -> content
   labels: Set<string>;
   secrets: Map<string, string>;
+  // secret name -> the updated_at GitHub lists for it; a secret not here is listed without one.
+  secretUpdated?: Map<string, string>;
   variables: Map<string, string>;
   // comments: bodies from the bot, for the REST listing. thread: comments with an author, for the control-record tests
   // (REST login style: a bot is "github-actions[bot]"); author is the issue's own author, the bot by default.
@@ -197,7 +199,9 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
       }
       return Number(q.get('page') ?? '1') > 1 ? [] : [...repo.labels].map((l) => ({ name: l }));
     }
-    if (route === `${R}/actions/secrets`) return { secrets: [...repo.secrets.keys()].map((n) => ({ name: n })) };
+    if (route === `${R}/actions/secrets`) return { secrets: [...repo.secrets.keys()].map((n) => ({ name: n, ...(repo.secretUpdated?.has(n) ? { updated_at: repo.secretUpdated.get(n) } : {}) })) };
+    // No setup verification has ever run, unless a test says otherwise (tests/setup-world.ts).
+    if (route === `${R}/actions/workflows/factory-setup.yml/runs`) return { workflow_runs: [] };
     if (route === `${R}/actions/variables` && method === 'POST') {
       if (repo.variables.has(String(b.name))) return fail(409, what);
       repo.variables.set(String(b.name), String(b.value));

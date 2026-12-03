@@ -13,6 +13,7 @@ import {
   CLAUDE_SECRET,
   commitExists,
   getVariable,
+  INSTALL_BRANCH,
   issuesInFlight,
   labelNames,
   labelProblems,
@@ -23,12 +24,13 @@ import {
   secretNames,
   wrongCaseMessage,
 } from './repo.ts';
+import { assessReadiness, readinessLines } from './verify-setup.ts';
 
 export type Level = 'error' | 'warning' | 'info';
 export type Finding = { level: Level; check: string; message: string };
 
 // The branch init opens its pull request from. doctor names that PR instead of reporting missing files.
-export const INSTALL_BRANCH = 'factory/install';
+export { INSTALL_BRANCH };
 
 const status = (err: unknown) => (err instanceof GitHubError ? err.status : null);
 // A 403 or 404 on a settings or rules endpoint means this token or plan can't read it, not that it's wrong.
@@ -215,13 +217,13 @@ async function defaultBranchRules(h: Host, base: string): Promise<Finding[]> {
   return out;
 }
 
-// `ready`: the checks found no error. Only then does it say how to go live: with an error, nothing says the factory is ready.
-async function running(h: Host, ready: boolean): Promise<Finding[]> {
+// The mode and what is in flight. How to go live is not here: only a verified setup offers it (readiness, below).
+async function running(h: Host): Promise<Finding[]> {
   const dry = await getVariable(h.gh, 'FACTORY_DRY_RUN');
   const paused = await getVariable(h.gh, 'FACTORY_PAUSED');
   const flight = await issuesInFlight(h.gh);
   return [
-    { level: 'info', check: 'mode', message: isDryRun(dry ?? undefined) ? `dry run (FACTORY_DRY_RUN ${dry === null ? 'unset' : `is ${JSON.stringify(dry)}`})${ready ? `; go live with \`gh variable set FACTORY_DRY_RUN --body 0 --repo ${h.gh.repo}\`` : ''}` : 'live (FACTORY_DRY_RUN=0)' },
+    { level: 'info', check: 'mode', message: isDryRun(dry ?? undefined) ? `dry run (FACTORY_DRY_RUN ${dry === null ? 'unset' : `is ${JSON.stringify(dry)}`})` : 'live (FACTORY_DRY_RUN=0)' },
     ...(isPaused(paused ?? undefined) ? [{ level: 'info' as const, check: 'mode', message: `paused (FACTORY_PAUSED is ${JSON.stringify(paused)})` }] : []),
     { level: 'info', check: 'issues', message: flight.length === 0 ? 'no issues in flight' : `in flight: ${flight.map((n) => `#${n}`).join(', ')}` },
   ];
@@ -235,7 +237,29 @@ export async function preflight(h: Host): Promise<Finding[]> {
   return [...first, ...(await actions(h)), ...(await pullRequestSetting(h, true)), ...(await branchRules(h))];
 }
 
-export async function doctor(h: Host): Promise<Finding[]> {
+// Setup readiness, as information. It never makes doctor fail: an established installation keeps working when its onboarding
+// evidence expires, and a fresh one is simply not verified yet. It is assessed only when the checks above found no error, and
+// only then does anything say how to go live: with an error, nothing says the factory is ready. The pause it reads is the
+// FACTORY_PAUSED variable; `status` also verifies the signed record.
+async function readiness(h: Host, ready: boolean, now: () => Date): Promise<Finding[]> {
+  if (!ready) return [{ level: 'info', check: 'readiness', message: 'not assessed while the errors above remain' }];
+  try {
+    const lines = readinessLines(await assessReadiness(h, { now }));
+    return lines.map((l) => ({ level: 'info' as const, check: 'readiness', message: l.trimStart() }));
+  } catch (err) {
+    if (!(err instanceof GitHubError)) throw err;
+    return [{ level: 'info', check: 'readiness', message: `could not be assessed: ${err.message}` }];
+  }
+}
+
+export type DoctorOptions = {
+  now?: () => Date;
+  // Whether to add the setup readiness. The installation's own final check (install-run's finish) leaves it out: what it
+  // concludes is the installation's, and the command that ran it says the readiness once.
+  readiness?: boolean;
+};
+
+export async function doctor(h: Host, o: DoctorOptions = {}): Promise<Finding[]> {
   const base = await defaultBranch(h.gh);
   const first = await access(h);
   if (hasErrors(first)) return first;
@@ -247,7 +271,7 @@ export async function doctor(h: Host): Promise<Finding[]> {
     ...(await contract(h, base)),
     ...(await defaultBranchRules(h, base)),
   ];
-  return [...checks, ...(await running(h, !hasErrors(checks)))];
+  return [...checks, ...(await running(h)), ...(o.readiness === false ? [] : await readiness(h, !hasErrors(checks), o.now ?? (() => new Date())))];
 }
 
 const ORDER: Record<Level, number> = { error: 0, warning: 1, info: 2 };

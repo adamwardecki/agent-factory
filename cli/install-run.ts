@@ -3,7 +3,8 @@
 // with `applyInstall`; when the repository changed after the plan was made it plans again, up to MAX_REPLANS times, and
 // asks for approval of the changed plan before applying it. Then it says what the outcome is: complete, incomplete (an
 // install PR still to merge, or something that waits on one) or failed (the apply stopped, or the final check found
-// errors), and which next steps may be shown. How any of it is shown is the caller's.
+// errors), and which next steps may be shown. How any of it is shown is the caller's. The check is the installation's: setup
+// readiness is not part of it (the caller says it, once).
 
 import { type ApplyDeps, type ApplyResult, applyInstall, DEFAULT_LOCK_WAIT_MS } from './apply-install.ts';
 import { doctor, type Finding, hasErrors } from './doctor.ts';
@@ -110,7 +111,7 @@ export type Finish = {
 // The outcome of an apply that finished. A PR that is still open, or an operation that waits on one, is incomplete: the
 // installation is not in place, and nothing has been verified. Only when everything is on the default branch is the
 // installation checked, and an error in that check is a failure that says nothing about going live.
-export async function finish(h: Host, run: InstallRun, check: (h: Host) => Promise<Finding[]> = doctor): Promise<Finish> {
+export async function finish(h: Host, run: InstallRun, check: (h: Host) => Promise<Finding[]> = (x) => doctor(x, { readiness: false })): Promise<Finish> {
   const result = run.result;
   if (run.status !== 'done' || result === null) throw new Error(`cannot conclude an install that did not finish (${run.status})`);
   const steps = result.nextSteps.filter((n) => n.key !== 'go-live');

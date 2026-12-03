@@ -9,6 +9,7 @@ import { describePlan, type InstallPlan, isInputBlocker, planInstall } from './i
 import { applyDeps, finish, runInstall } from './install-run.ts';
 import { resolveRelease } from './release.ts';
 import { CLAUDE_SECRET, secretNames } from './repo.ts';
+import { readinessView } from './verify-setup.ts';
 import { type ProjectDefaults, reconcileDefaults } from './wizard-project.ts';
 import type { WizardUI } from './wizard-ui.ts';
 
@@ -170,10 +171,13 @@ export async function runWizard(o: WizardOptions, ui: WizardUI, hostFor: (repo: 
     }
     if (outcome.findings) for (const line of report(outcome.findings).split('\n')) ui.line(line);
     if (outcome.status === 'complete') {
+      // The installation is in place and checked; whether setup has been verified is a separate question, and only a verified
+      // dry run is offered activation (readiness says how). The wizard never turns live mode on.
+      const view = await readinessView(h, o.control ?? { now: () => new Date() }, false);
+      for (const line of view.lines) ui.line(line);
       if (outcome.steps.some((n) => n.key === 'go-live')) {
         ui.line('Label an issue agent:queued using a configured queue login; inspect factory-router in Actions.');
-        ui.line(`When the dry run looks right: gh variable set FACTORY_DRY_RUN --body 0 --repo ${repo}`);
-        ui.line('Then remove and re-add agent:queued, or wait for the scheduled sweep.');
+        if (view.state === 'ready-dry-run') ui.line('Then remove and re-add agent:queued, or wait for the scheduled sweep.');
       } else ui.line('Processing is already live. Existing pause settings are unchanged.');
       return 0;
     }

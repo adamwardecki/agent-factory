@@ -170,13 +170,17 @@ test('doctor errors suppress activation', async () => {
   assert.match(output, /CLAUDE_CODE_OAUTH_TOKEN secret is missing/);
   assert.doesNotMatch(output, /go live:|--body 0/);
   assert.match(output, /^failed: /m);
-  // The same repository with the credential set is complete, and says how to go live.
+  // The same repository with the credential set is complete. It has not been verified, so it says how to verify, not how to go live.
   const ok = installed();
   ok.factory.commits.set(HEAD, ok.factory.commits.get(PIN) ?? new Map());
   const done: string[] = [];
   assert.equal(await main(['init', '--yes', ...FULL, ...FLAGS], () => ok.host, (l) => done.push(l)), 0);
   assert.match(done.join('\n'), /^complete: /m);
-  assert.match(done.join('\n'), /go live:/);
+  assert.match(done.join('\n'), /readiness: verification-required/);
+  assert.equal((done.join('\n').match(/readiness: /g) ?? []).length, 1, 'the readiness is said once, after the installation is reported complete');
+  assert.ok(done.findIndex((l) => /^complete: /.test(l)) < done.findIndex((l) => /readiness: /.test(l)));
+  assert.match(done.join('\n'), /verify-setup --repo o\/app/);
+  assert.doesNotMatch(done.join('\n'), /go live:|--body 0/, 'unverified setup is not offered activation');
 });
 
 test('init --yes replans automatically a bounded number of times, then stops', async () => {

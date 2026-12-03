@@ -32,6 +32,9 @@ export type ControlEnv = {
   finishMs: number;
   // A report older than this (by the run's own completion time) is not used to decide to resume.
   maxReportAgeMs: number;
+  // How long a setup verification run may take to finish: it installs, tests and probes models, so it is longer than a
+  // control request. finishMs when unset.
+  setupFinishMs?: number;
 };
 
 export const realControlEnv = (): ControlEnv => ({
@@ -42,9 +45,10 @@ export const realControlEnv = (): ControlEnv => ({
   findMs: 2 * 60_000,
   finishMs: 15 * 60_000,
   maxReportAgeMs: 5 * 60_000,
+  setupFinishMs: 45 * 60_000,
 });
 
-export type ControlFailure = 'dispatch' | 'not-found' | 'ambiguous' | 'timeout' | 'not-success' | 'invalid' | 'stale';
+export type ControlFailure = 'dispatch' | 'not-found' | 'ambiguous' | 'timeout' | 'not-success' | 'invalid' | 'stale' | 'refused';
 
 // The run could not be turned into a verified report. The CLI says why and where to look; it never guesses.
 export class ControlRunError extends Error {
@@ -60,7 +64,7 @@ export class ControlRunError extends Error {
 
 export type ControlResult = { report: ControlReport; run: { id: number; url: string; completedAt: string } };
 
-const workflowUrl = (h: Host) => `https://github.com/${h.gh.repo}/actions/workflows/${CONTROL_CALLER}`;
+const workflowUrl = (h: Host, workflow: string = CONTROL_CALLER) => `https://github.com/${h.gh.repo}/actions/workflows/${workflow}`;
 // A little slack for the difference between GitHub's clock and this machine's; the nonce is the real binding.
 const CLOCK_SKEW_MS = 5 * 60_000;
 
@@ -72,84 +76,150 @@ const fresh = (completedAt: string, env: ControlEnv): boolean => {
   return !Number.isNaN(age) && age >= -FUTURE_SLACK_MS && age <= env.maxReportAgeMs;
 };
 
-// Whether a run is the one this invocation dispatched, from the run's own metadata. Returns what is wrong, or null.
-function wrongRun(run: unknown, h: Host, base: string, login: string, title: string, since: Date): string | null {
-  if (str(dig(run, 'display_title')) !== title) return 'its title is not this request\'s';
-  if (dig(run, 'path') !== CONTROL_WORKFLOW_PATH) return `it is not a run of ${CONTROL_WORKFLOW_PATH}`;
+// What a run of a dispatched factory workflow has to be, from the run's own metadata (never from what an artifact says).
+export type RunExpectation = {
+  // The workflow file's path: the control caller's or the setup caller's.
+  path: string;
+  // The default branch the run must be on, and the repository it must belong to.
+  base: string;
+  // The exact title (a nonce this invocation chose), or a pattern for a run found in the history.
+  title: string | RegExp;
+  // The login that must have dispatched it and started this attempt; null accepts any one person (actor = triggering actor,
+  // not a bot), which is what a run found in the history can be held to.
+  login: string | null;
+  // The run attempt it must be: 1 for a run just dispatched, null for any attempt of a run in the history.
+  attempt: number | null;
+  // It cannot have been created before this request; null for a run in the history.
+  since: Date | null;
+};
+
+// Whether a run is what is expected, from the run's own metadata. Returns what is wrong, or null.
+export function wrongRun(run: unknown, h: Host, want: RunExpectation): string | null {
+  const title = str(dig(run, 'display_title'));
+  if (typeof want.title === 'string' ? title !== want.title : !want.title.test(title)) return 'its title is not this request\'s';
+  if (dig(run, 'path') !== want.path) return `it is not a run of ${want.path}`;
   if (dig(run, 'event') !== 'workflow_dispatch') return 'it was not started by a workflow_dispatch';
-  if (str(dig(run, 'head_branch')) !== base) return `it ran on ${JSON.stringify(str(dig(run, 'head_branch')))}, not the default branch ${base}`;
+  if (str(dig(run, 'head_branch')) !== want.base) return `it ran on ${JSON.stringify(str(dig(run, 'head_branch')))}, not the default branch ${want.base}`;
   if (str(dig(run, 'head_repository', 'full_name')) !== h.gh.repo) return `it ran in ${JSON.stringify(str(dig(run, 'head_repository', 'full_name')))}, not ${h.gh.repo}`;
-  if (num(dig(run, 'run_attempt')) !== 1) return `its run attempt is ${JSON.stringify(dig(run, 'run_attempt'))}, not 1 (a rerun)`;
-  for (const who of ['actor', 'triggering_actor']) {
-    if (str(dig(run, who, 'login')).toLowerCase() !== login.toLowerCase()) return `its ${who.replace('_', ' ')} is ${JSON.stringify(str(dig(run, who, 'login')))}, not ${login}`;
+  const attempt = num(dig(run, 'run_attempt'));
+  if (want.attempt !== null && attempt !== want.attempt) return `its run attempt is ${JSON.stringify(dig(run, 'run_attempt'))}, not ${want.attempt} (a rerun)`;
+  if (attempt === null || attempt < 1) return 'it has no run attempt';
+  const actor = str(dig(run, 'actor', 'login')).toLowerCase();
+  const triggering = str(dig(run, 'triggering_actor', 'login')).toLowerCase();
+  if (want.login !== null) {
+    for (const who of ['actor', 'triggering_actor']) {
+      if (str(dig(run, who, 'login')).toLowerCase() !== want.login.toLowerCase()) return `its ${who.replace('_', ' ')} is ${JSON.stringify(str(dig(run, who, 'login')))}, not ${want.login}`;
+    }
+  } else if (actor === '' || actor !== triggering || actor.endsWith('[bot]')) {
+    // Whoever it was, it was one person's own request: a rerun by someone else replays their request, and a bot has none.
+    return `its actor ${JSON.stringify(actor)} and triggering actor ${JSON.stringify(triggering)} are not one person`;
   }
-  const created = Date.parse(str(dig(run, 'created_at')));
-  if (Number.isNaN(created) || created < since.getTime() - CLOCK_SKEW_MS) return 'it was created before this request';
+  if (want.since !== null) {
+    const created = Date.parse(str(dig(run, 'created_at')));
+    if (Number.isNaN(created) || created < want.since.getTime() - CLOCK_SKEW_MS) return 'it was created before this request';
+  }
   return null;
+}
+
+export type DispatchSpec = { workflow: string; path: string; title: string; inputs: Record<string, string> };
+export type Dispatched = { run: unknown; id: number; url: string; base: string; login: string; want: RunExpectation };
+
+// Dispatches `spec.workflow` on the default branch and finds the one run with this request's title. Two runs with the
+// title would mean someone copied the nonce: neither is trusted. The CLI's own login is who must have dispatched it.
+export async function dispatchRun(h: Host, spec: DispatchSpec, env: ControlEnv): Promise<Dispatched> {
+  const login = str(dig(await h.gh.call('GET', '/user'), 'login'));
+  if (login === '') throw new Error('GitHub did not say who the CLI\'s credential belongs to');
+  const base = await defaultBranch(h.gh);
+  const since = env.now();
+  try {
+    await h.gh.call('POST', `/repos/${h.gh.repo}/actions/workflows/${spec.workflow}/dispatches`, { ref: base, inputs: spec.inputs });
+  } catch (err) {
+    if (err instanceof GitHubError && (err.status === 404 || err.status === 422)) throw new ControlRunError('dispatch', `${spec.path} cannot be dispatched on ${base} (${err.status}); a legacy install needs \`upgrade\` to install it`, workflowUrl(h, spec.workflow));
+    throw err;
+  }
+  const want: RunExpectation = { path: spec.path, base, title: spec.title, login, attempt: 1, since };
+  let run: unknown = null;
+  for (let waited = 0; ; waited += env.pollMs) {
+    const listed = rows(dig(await h.gh.call('GET', `/repos/${h.gh.repo}/actions/workflows/${spec.workflow}/runs?event=workflow_dispatch&per_page=30`), 'workflow_runs'));
+    const hits = listed.filter((r) => str(dig(r, 'display_title')) === spec.title);
+    if (hits.length > 1) throw new ControlRunError('ambiguous', `more than one run is titled ${JSON.stringify(spec.title)}; none is trusted`, workflowUrl(h, spec.workflow));
+    if (hits[0] !== undefined) {
+      run = hits[0];
+      break;
+    }
+    if (waited >= env.findMs) throw new ControlRunError('not-found', `the dispatched run did not appear within ${Math.round(env.findMs / 1000)}s`, workflowUrl(h, spec.workflow));
+    await env.sleep(env.pollMs);
+  }
+  const id = num(dig(run, 'id'));
+  if (id === null) throw new ControlRunError('invalid', 'the run has no id', workflowUrl(h, spec.workflow));
+  const url = `https://github.com/${h.gh.repo}/actions/runs/${id}`;
+  const why = wrongRun(run, h, want);
+  if (why) throw new ControlRunError('invalid', `the run is not the one dispatched: ${why}`, url);
+  return { run, id, url, base, login, want };
+}
+
+// Waits for the dispatched run to finish, and checks on every look that it is still the same run and still the one expected.
+// Returns the completed run whatever its conclusion: what a conclusion means is for the caller.
+export async function awaitRun(h: Host, d: Dispatched, env: ControlEnv, finishMs: number = env.finishMs): Promise<unknown> {
+  let run = d.run;
+  for (let waited = 0; ; waited += env.pollMs) {
+    const why = wrongRun(run, h, d.want);
+    if (why) throw new ControlRunError('invalid', `the run is not the one dispatched: ${why}`, d.url);
+    if (dig(run, 'status') === 'completed') return run;
+    if (waited >= finishMs) throw new ControlRunError('timeout', `the run had not finished after ${Math.round(finishMs / 60_000)} minutes; it may still take effect`, d.url);
+    await env.sleep(env.pollMs);
+    run = await h.gh.call('GET', `/repos/${h.gh.repo}/actions/runs/${d.id}`);
+    if (num(dig(run, 'id')) !== d.id) throw new ControlRunError('invalid', 'GitHub answered with another run', d.url);
+  }
+}
+
+export type ArtifactWant = { name: string; file: string; maxBytes: number; zipMaxBytes: number; exclusive: boolean; optional?: boolean };
+
+// The artifact a run uploaded, by name, read as text: unexpired, a member of this run, no larger than the limit. `exclusive`:
+// it must be the run's only artifact (the control run uploads one); otherwise the run may upload others (setup's fixture),
+// and the named one must be there exactly once. Whether it is believed is for the caller to decide against the run.
+// With `optional`, a run that uploaded no artifact of that name answers null (a run that was refused has none); one that
+// uploaded it twice, or something wrong with it, is still an error.
+export async function readRunArtifact(h: Host, id: number, url: string, want: ArtifactWant & { optional: true }): Promise<string | null>;
+export async function readRunArtifact(h: Host, id: number, url: string, want: ArtifactWant): Promise<string>;
+export async function readRunArtifact(h: Host, id: number, url: string, want: ArtifactWant): Promise<string | null> {
+  const artifacts = rows(dig(await h.gh.call('GET', `/repos/${h.gh.repo}/actions/runs/${id}/artifacts`), 'artifacts'));
+  const named = artifacts.filter((a) => dig(a, 'name') === want.name);
+  if (named.length === 0 && want.optional) return null;
+  const artifact = named[0];
+  const artifactId = num(dig(artifact, 'id'));
+  if (named.length !== 1 || artifactId === null || (want.exclusive && artifacts.length !== 1)) throw new ControlRunError('invalid', `the run did not upload exactly one ${want.name} artifact`, url);
+  if (dig(artifact, 'expired') !== false || num(dig(artifact, 'workflow_run', 'id')) !== id) throw new ControlRunError('invalid', 'the artifact is expired or belongs to another run', url);
+  const size = num(dig(artifact, 'size_in_bytes'));
+  if (size === null || size > want.zipMaxBytes) throw new ControlRunError('invalid', 'the artifact is missing its size or is too large', url);
+  try {
+    return readZipFile(await h.downloadArtifact(artifactId), want.file, want.maxBytes).toString('utf8');
+  } catch (err) {
+    throw new ControlRunError('invalid', errorText(err).split('\n')[0] ?? 'unreadable report', url);
+  }
 }
 
 // Dispatches the control workflow in `mode`, waits for the run with this request's nonce, and returns the report only
 // when the run and the report agree on everything. `nonce` names this one dispatch.
 export async function fetchControlReport(h: Host, nonce: string, mode: Mode, env: ControlEnv = realControlEnv()): Promise<ControlResult> {
-  const login = str(dig(await h.gh.call('GET', '/user'), 'login'));
-  if (login === '') throw new Error('GitHub did not say who the CLI\'s credential belongs to');
-  const base = await defaultBranch(h.gh);
-  const title = `factory-control ${mode} ${nonce}`;
-  const since = env.now();
-  try {
-    await h.gh.call('POST', `/repos/${h.gh.repo}/actions/workflows/${CONTROL_CALLER}/dispatches`, { ref: base, inputs: { mode, nonce } });
-  } catch (err) {
-    if (err instanceof GitHubError && (err.status === 404 || err.status === 422)) throw new ControlRunError('dispatch', `${CONTROL_WORKFLOW_PATH} cannot be dispatched on ${base} (${err.status}); a legacy install needs \`upgrade\` to install it`, workflowUrl(h));
-    throw err;
-  }
-
-  // 1. The run with this title. Two would mean someone copied the nonce: neither is trusted.
-  let run: unknown = null;
-  for (let waited = 0; ; waited += env.pollMs) {
-    const listed = rows(dig(await h.gh.call('GET', `/repos/${h.gh.repo}/actions/workflows/${CONTROL_CALLER}/runs?event=workflow_dispatch&per_page=30`), 'workflow_runs'));
-    const hits = listed.filter((r) => str(dig(r, 'display_title')) === title);
-    if (hits.length > 1) throw new ControlRunError('ambiguous', `more than one run is titled ${JSON.stringify(title)}; none is trusted`, workflowUrl(h));
-    if (hits[0] !== undefined) {
-      run = hits[0];
-      break;
-    }
-    if (waited >= env.findMs) throw new ControlRunError('not-found', `the dispatched run did not appear within ${Math.round(env.findMs / 1000)}s`, workflowUrl(h));
-    await env.sleep(env.pollMs);
-  }
-  // 2. It finishes, and stays the same run while it does.
-  const id = num(dig(run, 'id'));
-  if (id === null) throw new ControlRunError('invalid', 'the run has no id', workflowUrl(h));
-  const url = `https://github.com/${h.gh.repo}/actions/runs/${id}`;
-  for (let waited = 0; ; waited += env.pollMs) {
-    const why = wrongRun(run, h, base, login, title, since);
-    if (why) throw new ControlRunError('invalid', `the run is not the one dispatched: ${why}`, url);
-    if (dig(run, 'status') === 'completed') break;
-    if (waited >= env.finishMs) throw new ControlRunError('timeout', `the run had not finished after ${Math.round(env.finishMs / 60_000)} minutes; it may still take effect`, url);
-    await env.sleep(env.pollMs);
-    run = await h.gh.call('GET', `/repos/${h.gh.repo}/actions/runs/${id}`);
-    if (num(dig(run, 'id')) !== id) throw new ControlRunError('invalid', 'GitHub answered with another run', url);
-  }
+  const d = await dispatchRun(h, { workflow: CONTROL_CALLER, path: CONTROL_WORKFLOW_PATH, title: `factory-control ${mode} ${nonce}`, inputs: { mode, nonce } }, env);
+  const { id, url } = d;
+  const run = await awaitRun(h, d, env);
   const conclusion = str(dig(run, 'conclusion'));
   if (conclusion !== 'success') throw new ControlRunError('not-success', `the run concluded ${JSON.stringify(conclusion)}, which is not a confirmation`, url);
   const completedAt = str(dig(run, 'updated_at'));
   if (Number.isNaN(Date.parse(completedAt)) || !fresh(completedAt, env)) throw new ControlRunError('stale', 'the run finished more than five minutes ago, or at a time that has not come', url);
 
-  // 3. The one artifact it uploaded, bound to this run.
-  const artifacts = rows(dig(await h.gh.call('GET', `/repos/${h.gh.repo}/actions/runs/${id}/artifacts`), 'artifacts'));
-  const artifact = artifacts[0];
-  const artifactId = num(dig(artifact, 'id'));
-  if (artifacts.length !== 1 || artifactId === null || dig(artifact, 'name') !== REPORT_ARTIFACT) throw new ControlRunError('invalid', `the run did not upload exactly one ${REPORT_ARTIFACT} artifact`, url);
-  if (dig(artifact, 'expired') !== false || num(dig(artifact, 'workflow_run', 'id')) !== id) throw new ControlRunError('invalid', 'the artifact is expired or belongs to another run', url);
-  const size = num(dig(artifact, 'size_in_bytes'));
-  if (size === null || size > MAX_ARTIFACT_BYTES) throw new ControlRunError('invalid', 'the artifact is missing its size or is too large', url);
+  // The one artifact it uploaded, bound to this run.
   let report: ControlReport;
+  const text = await readRunArtifact(h, id, url, { name: REPORT_ARTIFACT, file: REPORT_FILE, maxBytes: MAX_ARTIFACT_BYTES, zipMaxBytes: MAX_ARTIFACT_BYTES, exclusive: true });
   try {
-    report = parseControlReport(readZipFile(await h.downloadArtifact(artifactId), REPORT_FILE, MAX_ARTIFACT_BYTES).toString('utf8'));
+    report = parseControlReport(text);
   } catch (err) {
     throw new ControlRunError('invalid', errorText(err).split('\n')[0] ?? 'unreadable report', url);
   }
 
-  // 4. The report and the run must agree, and the workflow that wrote it must be the one the installed caller pins.
+  // The report and the run must agree, and the workflow that wrote it must be the one the installed caller pins.
   const head = str(dig(run, 'head_sha'));
   const mismatches = [
     report.nonce !== nonce && 'its nonce is not this request\'s',
@@ -296,7 +366,7 @@ export function resumeBlockers(r: ControlReport, pins: { path: string; sha: stri
   return blockers;
 }
 
-async function installedPins(h: Host, base: string): Promise<{ path: string; sha: string | null }[]> {
+export async function installedPins(h: Host, base: string): Promise<{ path: string; sha: string | null }[]> {
   const out: { path: string; sha: string | null }[] = [];
   for (const path of CALLER_PATHS) {
     const text = await readRepoFile(h.gh, path, base);
@@ -392,7 +462,10 @@ function renderIssue(i: ControlIssue): string {
   return view ? `${header}\n${renderStatus(view, 'text').replace(/^/gm, '    ')}` : header;
 }
 
-export async function statusFactory(h: Host, o: { issue?: number; json?: boolean } = {}, env: ControlEnv = realControlEnv()): Promise<Outcome> {
+export type ReadinessView = { state: string | null; lines: string[] };
+
+// `readiness`, when given, says the setup readiness for the pause the verified record shows (cli/verify-setup.ts).
+export async function statusFactory(h: Host, o: { issue?: number; json?: boolean; readiness?: (paused: boolean) => Promise<ReadinessView> } = {}, env: ControlEnv = realControlEnv()): Promise<Outcome> {
   let result: ControlResult;
   try {
     result = await fetchControlReport(h, env.nonce(), 'status', env);
@@ -404,21 +477,23 @@ export async function statusFactory(h: Host, o: { issue?: number; json?: boolean
   const { report, run } = result;
   const issues = o.issue === undefined ? report.issues : report.issues.filter((i) => i.number === o.issue);
   const live = await drift(h, report);
+  const paused = report.control.paused || isPaused(live.variable ?? undefined);
+  const readiness = o.readiness ? await o.readiness(paused) : null;
   if (o.json) {
     // `status` is the projection of each verified state, by issue number; an issue whose state is not trusted has none.
     const status = Object.fromEntries(issues.flatMap((i) => {
       const view = statusOf(i);
       return view ? [[String(i.number), view]] : [];
     }));
-    return { code: 0, lines: [JSON.stringify({ report: { ...report, issues, activeRunIds: o.issue === undefined ? report.activeRunIds : issues.flatMap((i) => (i.runId === null ? [] : [i.runId])) }, status, run, variable: { [PAUSE_VARIABLE]: live.variable }, notes: live.notes }, null, 2)] };
+    return { code: 0, lines: [JSON.stringify({ report: { ...report, issues, activeRunIds: o.issue === undefined ? report.activeRunIds : issues.flatMap((i) => (i.runId === null ? [] : [i.runId])) }, status, run, variable: { [PAUSE_VARIABLE]: live.variable }, notes: live.notes, ...(readiness ? { readiness } : {}) }, null, 2)] };
   }
   const c = report.control;
-  const paused = c.paused || isPaused(live.variable ?? undefined);
   const lines = [
     `control: ${c.issue === null ? 'not initialised' : `record rev ${c.rev ?? 'none'} on #${c.issue}, ${c.paused ? 'paused' : 'not paused'}`} (verified by the control workflow: ${run.url})`,
     `now: ${paused ? 'PAUSED' : 'running'} (${variableText(live.variable)})`,
     ...live.notes,
     `installed release: ${report.factorySha.slice(0, 7)}; default branch at ${report.sourceSha.slice(0, 7)}`,
+    ...(readiness?.lines ?? []),
   ];
   if (o.issue !== undefined && issues.length === 0) lines.push(`#${o.issue} is not in flight`);
   else if (issues.length === 0) lines.push('no issues in flight');

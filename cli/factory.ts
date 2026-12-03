@@ -1,12 +1,14 @@
 // The agent factory's installer. Run from a clone of agent-factory at the commit to pin:
 //   node --no-warnings cli/factory.ts <command> --repo <owner/name> [flags]
-// Commands: init [--plan [--json] | --yes], doctor, upgrade <sha>, rotate-key [--now], pause [--cancel-active], resume, status [--issue N] [--json].
+// Commands: init [--plan [--json] | --yes], doctor, upgrade <sha>, rotate-key [--now], pause [--cancel-active], resume, status [--issue N] [--json],
+// verify-setup [--allow-model-usage] [--no-wait].
 // Needs Node 22.18+ and a logged-in gh with the repo and workflow scopes. Run from a release archive (install.sh), init pins
 // the commit the archive was built from and the factory repo is the one that published it; run from a clone of
 // agent-factory, they are the clone's HEAD and origin. --ref and --factory say otherwise. The pin never comes from the
 // repository being installed into.
 
 import { execFileSync } from 'node:child_process';
+import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { type ControlEnv, realControlEnv, statusFactory } from './control.ts';
@@ -19,8 +21,9 @@ import { applyDeps, finish, runInstall } from './install-run.ts';
 import { pause, resume, rotateKey } from './keys.ts';
 import { factorySource, resolveRelease } from './release.ts';
 import { upgrade } from './upgrade.ts';
+import { type Io, readinessView, verifySetupCommand } from './verify-setup.ts';
 
-const USAGE = `usage: node --no-warnings cli/factory.ts <init|doctor|upgrade <sha>|rotate-key [--now]|pause [--cancel-active]|resume|status [--issue <n>] [--json]> --repo <owner/name>
+const USAGE = `usage: node --no-warnings cli/factory.ts <init|doctor|upgrade <sha>|rotate-key [--now]|pause [--cancel-active]|resume|status [--issue <n>] [--json]|verify-setup [--allow-model-usage] [--no-wait]> --repo <owner/name>
   init flags, for a first .github/factory.json when the repo has none:
     --queue <login,...> --test <command> [--install <command>] [--lint <command>] [--typecheck <command>]
     [--node <version>] [--python <version>]
@@ -30,6 +33,10 @@ const USAGE = `usage: node --no-warnings cli/factory.ts <init|doctor|upgrade <sh
     Without --plan or --yes, init shows the plan and applies nothing. For a guided install, use install.sh.
   pause: --cancel-active also cancels the factory's queued and running stage runs (verified as its own)
   status: --issue <n> shows one issue, --json prints the verified report
+  verify-setup: runs the setup workflow on the default branch (its environment, and a minimal request to each configured model) and says
+    the readiness. The model probe uses Claude subscription usage and only a configured queue user can run it: --allow-model-usage
+    includes it without a prompt (a script that omits it verifies the environment only); at a terminal it is asked. --no-wait prints
+    the run's link and returns. It writes nothing to the repository and never turns live mode on.
   init --ref <sha|tag|branch>: the factory release to pin (default: the release this CLI came in, or this clone's HEAD); resolved once to a full SHA
   all: --factory <owner/repo> (default: the repository this release was published for, or this clone's origin remote)`;
 
@@ -115,7 +122,8 @@ async function initCommand(h: Host, values: InitFlags & { ref?: string; factory?
     }
     if (run.done.length === 0) out('done: nothing; everything was already in place');
     const outcome = await finish(h, run);
-    for (const step of outcome.steps) out(`next: ${step.text}`);
+    // How to go live is the readiness's to say, and only after setup is verified: a finished installation is not a verified one.
+    for (const step of outcome.steps) if (step.key !== 'go-live') out(`next: ${step.text}`);
     if (outcome.findings) out(report(outcome.findings));
     if (outcome.status === 'incomplete') {
       for (const why of outcome.why) out(`incomplete: ${why}`);
@@ -128,6 +136,7 @@ async function initCommand(h: Host, values: InitFlags & { ref?: string; factory?
       return 1;
     }
     out('complete: the installation is in place and checked');
+    for (const line of (await readinessView(h, control, false)).lines) out(line);
     return 0;
   } catch (err) {
     // A usage error is not a failure of the installation; with --json, the error is still one JSON document.
@@ -157,6 +166,8 @@ const parse = (args: string[]) =>
     python: { type: 'string' },
     sweep: { type: 'string', default: '*/30 * * * *' },
     now: { type: 'boolean', default: false },
+    'allow-model-usage': { type: 'boolean', default: false },
+    'no-wait': { type: 'boolean', default: false },
     'cancel-active': { type: 'boolean', default: false },
     issue: { type: 'string' },
     json: { type: 'boolean', default: false },
@@ -166,7 +177,21 @@ const parse = (args: string[]) =>
     },
   });
 
-export async function main(argv: string[], hostFor: (repo: string, factory: string) => Host = realHost, out: (line: string) => void = console.log, control: ControlEnv = realControlEnv()): Promise<number> {
+// A person at a terminal can be asked; a script, a pipe or a test cannot, and gets the safe answer.
+export const realIo = (): Io => ({
+  interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
+  confirm: async (question) => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      return /^y(es)?$/i.test((await rl.question(`${question} [y/N] `)).trim());
+    } finally {
+      rl.close();
+    }
+  },
+});
+const noIo: Io = { interactive: false, confirm: async () => false };
+
+export async function main(argv: string[], hostFor: (repo: string, factory: string) => Host = realHost, out: (line: string) => void = console.log, control: ControlEnv = realControlEnv(), io: Io = noIo): Promise<number> {
   // `--plan --json` promises one JSON document whatever happens, so a flag that does not parse is one too.
   const jsonPlan = argv.includes('--plan') && argv.includes('--json');
   const jsonError = (error: string) => out(JSON.stringify({ version: 1, status: 'error', error }));
@@ -229,10 +254,12 @@ export async function main(argv: string[], hostFor: (repo: string, factory: stri
     case 'status': {
       const issue = values.issue === undefined ? undefined : Number(values.issue);
       if (issue !== undefined && (!Number.isInteger(issue) || issue <= 0)) throw new Error(`--issue needs an issue number, not ${JSON.stringify(values.issue)}`);
-      const o = await statusFactory(h, { issue, json: values.json }, control);
+      const o = await statusFactory(h, { issue, json: values.json, readiness: (paused) => readinessView(h, control, paused) }, control);
       for (const line of o.lines) out(line);
       return o.code;
     }
+    case 'verify-setup':
+      return verifySetupCommand(h, { allowModelUsage: values['allow-model-usage'], wait: !values['no-wait'] }, out, control, io);
     default:
       out(USAGE);
       return 2;
@@ -240,7 +267,7 @@ export async function main(argv: string[], hostFor: (repo: string, factory: stri
 }
 
 if (isEntryPoint(import.meta.url)) {
-  main(process.argv.slice(2)).then(
+  main(process.argv.slice(2), realHost, console.log, realControlEnv(), realIo()).then(
     (code) => process.exit(code),
     (err: unknown) => {
       console.error(err instanceof Error ? err.message : String(err));

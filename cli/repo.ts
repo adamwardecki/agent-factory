@@ -13,6 +13,8 @@ export const FACTORY_LABELS: readonly string[] = [...STAGES.filter((s) => s !== 
 export const CALLER_PATHS = CALLERS.map((f) => `.github/workflows/${f}`);
 export const SIGNING_SECRET = 'FACTORY_SIGNING_KEY';
 export const CLAUDE_SECRET = 'CLAUDE_CODE_OAUTH_TOKEN';
+// The branch init opens its pull request from.
+export const INSTALL_BRANCH = 'factory/install';
 
 const notFound = (err: unknown) => err instanceof GitHubError && err.status === 404;
 
@@ -45,6 +47,17 @@ export async function createLabel(gh: Gh, name: string): Promise<void> {
 
 export async function secretNames(gh: Gh): Promise<string[]> {
   return rows(dig(await gh.call('GET', `/repos/${gh.repo}/actions/secrets?per_page=100`), 'secrets')).map((s) => str(dig(s, 'name')));
+}
+
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+
+// Whether an Actions secret exists and when GitHub says it last changed, from the CLI's own credential (a workflow's token
+// cannot read this). The time is null when GitHub does not give one in the form this reads: never a guess.
+export async function secretInfo(gh: Gh, name: string): Promise<{ present: boolean; updatedAt: string | null }> {
+  const hit = rows(dig(await gh.call('GET', `/repos/${gh.repo}/actions/secrets?per_page=100`), 'secrets')).find((s) => str(dig(s, 'name')) === name);
+  if (hit === undefined) return { present: false, updatedAt: null };
+  const at = str(dig(hit, 'updated_at'));
+  return { present: true, updatedAt: ISO_UTC.test(at) ? at : null };
 }
 
 // An Actions variable's value; null when it isn't set.
