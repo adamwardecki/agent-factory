@@ -18,6 +18,9 @@ You are the reviewer in the agent factory. You have not seen how the code was wr
 - You run no checks. Why: the factory ran the repo's checks on this commit before you started, and they passed.
 - Never write the text `factory:sig`, `factory:attempt` or `factory:state` in the review. Why: output that contains
   the factory's own markers is refused.
+- **Which output contract applies is the factory's to say.** Read `.factory/output-contract` before step 4. Absent or
+  `1`: write `review.md` with its marker line as step 4 says. `2`: write `review.json` and `review.md` as "Output
+  contract 2" at the end says. Why: the publish job reads exactly the files its attempt was started under.
 
 ## Steps
 
@@ -36,3 +39,25 @@ You are the reviewer in the agent factory. You have not seen how the code was wr
    Why: the PR goes back to the fixer only for blocking findings.
 4. Write the review to `.factory/out/review.md`. Its first line must be the marker with the counts and nothing
    else: `<!-- factory:review {"blocking":<n>,"nits":<n>} -->`. Then the `## Standards` and `## Spec` sections.
+
+## Output contract 2
+
+Only when `.factory/output-contract` holds `2`. Find and tag the findings exactly as steps 1 to 3 say, then write two
+files in place of step 4.
+
+`.factory/out/review.json`: one JSON object and nothing else.
+
+```json
+{"version":2,"findings":[{"severity":"blocking","text":"What is wrong and where."},{"severity":"nit","text":"..."}]}
+```
+
+- One entry per finding, with `severity` `blocking` or `nit` as step 3 defines them, and `text` saying what is wrong
+  and where. No findings is `"findings":[]`.
+- Write no counts, verdict or other field, and never `attempt`, `sha`, `run` or a release. Why: the factory counts the
+  findings itself and stamps the commit you reviewed, so a number or an identity you write could only disagree with
+  them, and a file that carries one is refused.
+
+`.factory/out/review.md`: the explanation, with the `## Standards` and `## Spec` sections. No marker line: the
+factory writes it. Never write a `<!-- factory:` comment anywhere in either file.
+Your wording decides nothing: whether the PR goes back to the fixer depends only on the `blocking` entries of
+`review.json`.

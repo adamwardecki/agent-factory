@@ -12,7 +12,9 @@
 // Env: GITHUB_TOKEN, GITHUB_REPOSITORY, FACTORY_SIGNING_KEY, FACTORY_PAUSED and FACTORY_CONTROL_ISSUE (what the caller
 // captured), FACTORY_SHA (the commit of the reusable workflow that is running), OUT_DIR (the agent's .factory/out),
 // REPO_DIR (a full clone of the target repo), and the prepare job's outputs: STAGE, ISSUE, ATTEMPT, BASE_SHA,
-// BRANCH_SHA, GATED_SHA, PR, FIX_REASON, DEFAULT_BRANCH.
+// BRANCH_SHA, GATED_SHA, PR, FIX_REASON, DEFAULT_BRANCH. OUTPUT_VERSION (1 or 2; absent means 1) names the output contract the attempt
+// was started under: it is an input the workflow gives, never something read from the agent's files. GITHUB_RUN_ID and
+// GITHUB_RUN_ATTEMPT are the job's own.
 
 import { appendFileSync, lstatSync, readFileSync, type Stats } from 'node:fs';
 import { join } from 'node:path';
@@ -26,6 +28,7 @@ import { addLabel, client, createComment, createPull, findOpenPull, listComments
 import { attemptOf, FIX_REASONS, type FixReason, parseReview, stampReview, withAttempt } from './markers.ts';
 import { guardedGh, guardPublication, type MutationGuard } from './mutations.ts';
 import { type SigKind, sign, verify } from './sign.ts';
+import { readCompletionResult, readPlanResult, readReviewResult, readStageJson, renderPlan, renderReview, type Stamp } from './stage-output.ts';
 import { errorText, oneOf } from './util.ts';
 
 // What the prepare job fixed before the agent ran. They arrive as job outputs, which the agent job can't change.
@@ -42,6 +45,13 @@ export type PublishInput = {
   // The commit of the reusable workflow that is running, from the job's own context (never from the agent's output): every
   // installed caller must pin it, or the guard refuses until they are reconciled.
   factorySha: string;
+  // The output contract the attempt was started under, from the workflow (never from a file the agent wrote): 1 is the Markdown
+  // contract, 2 the JSON sidecars of router/stage-output.ts. A version 2 attempt that did not write its sidecars is an output that
+  // broke its contract; it is never read as Markdown, and a version 1 attempt is never read as JSON.
+  outputVersion: 1 | 2;
+  // This run, from the job's own context: stamped into the records the publisher renders for contract 2.
+  runId: string;
+  runAttempt: number;
 };
 
 // The agent's output directory.
@@ -94,13 +104,59 @@ function dependencyGate(i: PublishInput, environment: Environment | undefined): 
   return { baseline: i.baseSha, environment };
 }
 
+// The sidecar every build or fix under contract 2 writes beside its bundle: its completion. A bundle without one is not a result.
+function requireCompletion(i: PublishInput, files: Files): void {
+  if (i.outputVersion === 2) readCompletionResult(readStageJson(files, 'completion.json'));
+}
+
+// What the publisher alone knows about a record: the release that is running, this run, the commit the stage worked from, the attempt.
+const stamp = (i: PublishInput, sha: string): Stamp => ({ release: i.factorySha, run: i.runId, runAttempt: i.runAttempt, sha, attempt: i.attempt });
+
+// A touch with no trailing slash must not be a directory at the commit the stage started from, and one with it must not be a file: the
+// router's risky-path check reads a bare name that looks like a file as one, so a directory declared that way would slip past it. A
+// path that does not exist yet (new work) is whatever its spelling says.
+function checkTouchKinds(git: Git, base: string, touches: readonly string[]): void {
+  // Without the commit the check cannot run, and "cannot tell" must never read as "no such path": that is a fault of the job's
+  // clone, not of the agent's output, so it is a plain error (a failed publish), not a contract failure.
+  try {
+    git(['cat-file', '-e', `${base}^{commit}`]);
+  } catch {
+    throw new Error(`the commit ${base} the stage started from is not in the publish job's clone, so the plan's touches cannot be checked and nothing is published`);
+  }
+  const kind = (path: string): string | null => {
+    try {
+      return git(['cat-file', '-t', `${base}:${path}`]);
+    } catch {
+      return null;
+    }
+  };
+  for (const t of touches) {
+    if (t.endsWith('/')) {
+      if (kind(t.slice(0, -1)) === 'blob') throw new ContractError(`plan.json touches ${JSON.stringify(t)}, with a trailing slash, but it is a file`);
+    } else if (kind(t) === 'tree') {
+      throw new ContractError(`plan.json touches ${JSON.stringify(t)}, which is a directory: write it with a trailing slash`);
+    }
+  }
+}
+
 // Everything the stage will write, or a ContractError. No network, no remote change.
 // `environment` is the one prepare normalized from the default branch (a job output): build and fix need it, for the dependency policy.
 export function collect(i: PublishInput, key: string, files: Files, git: Git, environment?: Environment): Write[] {
+  if (i.outputVersion !== 1 && i.outputVersion !== 2) throw new Error(`the output contract ${JSON.stringify(i.outputVersion)} is not one this publisher reads, so nothing is published`);
   const branch = branchFor(i.issue);
   const signed = (kind: SigKind, text: string) => sign(key, i.issue, kind, withAttempt(text, i.attempt));
   switch (i.stage) {
     case 'plan': {
+      if (i.outputVersion === 2) {
+        const result = readPlanResult(readStageJson(files, 'plan.json'));
+        const prose = files.read('plan.md');
+        if (result.outcome === 'ready-for-agent') checkTouchKinds(git, i.baseSha, result.touches);
+        const { kind, text } = renderPlan(result, prose, stamp(i, i.baseSha));
+        return [
+          { kind: 'comment', on: i.issue, sig: kind, body: signed(kind, text) },
+          { kind: 'label', label: result.outcome },
+        ];
+      }
       const plan = checkPlan(files.read('outcome'), files.read('comment.md'));
       const kind = plan.outcome === 'ready-for-agent' ? 'brief' : 'note';
       return [
@@ -109,6 +165,7 @@ export function collect(i: PublishInput, key: string, files: Files, git: Git, en
       ];
     }
     case 'build': {
+      requireCompletion(i, files);
       const { title, body } = splitPr(files.read('pr.md'));
       const tip = bundleTip(files, git, i.baseSha, { dependencies: dependencyGate(i, environment) });
       return [
@@ -119,6 +176,11 @@ export function collect(i: PublishInput, key: string, files: Files, git: Git, en
     }
     case 'review': {
       if (i.pr === null || i.gatedSha === null) throw new ContractError('the review stage has no PR or reviewed commit recorded');
+      if (i.outputVersion === 2) {
+        // Counts and verdict come from the findings, the commit and attempt from prepare: the reviewer's prose decides none of them.
+        const result = readReviewResult(readStageJson(files, 'review.json'));
+        return [{ kind: 'review', pr: i.pr, body: sign(key, i.issue, 'review', renderReview(result, files.read('review.md'), stamp(i, i.gatedSha))), sha: i.gatedSha }];
+      }
       // The reviewer wrote the counts; the commit it read and the attempt come from prepare, never from its text.
       const body = stampReview(checkReview(files.read('review.md')), i.gatedSha, i.attempt);
       if (body === null) throw new ContractError('the review must start with the factory review marker and whole counts');
@@ -126,6 +188,7 @@ export function collect(i: PublishInput, key: string, files: Files, git: Git, en
     }
     case 'fix': {
       if (i.pr === null || i.gatedSha === null) throw new ContractError('the fix stage has no PR or branch head recorded');
+      requireCompletion(i, files);
       const note = inert(checkText(files.read('fix.md'), 'fix.md'));
       // A fix builds on the head the router checked, unless it is a rebase onto the default branch.
       const rebase = i.fixReason === 'rebase';
@@ -230,6 +293,14 @@ export function inputFromEnv(env: NodeJS.ProcessEnv): PublishInput {
   if (pr !== null && (!Number.isInteger(pr) || pr <= 0)) throw new Error('PR must be a pull request number');
   const fixReason = env.FIX_REASON ?? '';
   if (!env.DEFAULT_BRANCH) throw new Error('DEFAULT_BRANCH is not set');
+  // Absent means the attempt predates the contract: 1. Only the workflow can set it, and only to a version this publisher knows.
+  const rawVersion = env.OUTPUT_VERSION ?? '';
+  const outputVersion = rawVersion === '' || rawVersion === '1' ? 1 : rawVersion === '2' ? 2 : null;
+  if (outputVersion === null) throw new Error(`OUTPUT_VERSION must be 1 or 2, got ${JSON.stringify(rawVersion.slice(0, 20))}`);
+  const runId = env.GITHUB_RUN_ID ?? '';
+  if (!/^[1-9]\d{0,19}$/.test(runId)) throw new Error('GITHUB_RUN_ID must be a run id');
+  const runAttempt = env.GITHUB_RUN_ATTEMPT ?? '';
+  if (!/^[1-9]\d{0,5}$/.test(runAttempt)) throw new Error('GITHUB_RUN_ATTEMPT must be a whole number above zero');
   return {
     stage,
     issue,
@@ -241,6 +312,9 @@ export function inputFromEnv(env: NodeJS.ProcessEnv): PublishInput {
     fixReason: oneOf(FIX_REASONS, fixReason) ? fixReason : null,
     defaultBranch: env.DEFAULT_BRANCH,
     factorySha: sha('FACTORY_SHA', true) ?? '',
+    outputVersion,
+    runId,
+    runAttempt: Number(runAttempt),
   };
 }
 

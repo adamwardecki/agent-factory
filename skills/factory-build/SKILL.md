@@ -32,6 +32,9 @@ You are the builder in the agent factory.
   them.
 - Never write the text `factory:sig`, `factory:attempt` or `factory:state` in your output files. Why: output that
   contains the factory's own markers is refused.
+- **Which output contract applies is the factory's to say.** Read `.factory/output-contract` before you hand over.
+  Absent or `1`: hand over as step 4 says. `2`: also write `completion.json`, as "Output contract 2" at the end says.
+  Why: the publish job reads exactly the files its attempt was started under.
 - If the brief cannot be built as written, stop without writing any output file and say why in your final message.
   Why: that counts as a failed attempt, which is better than a PR that does something else.
 - If a check fails only because of files under `.factory/`, which you did not create and cannot commit, say so in
@@ -59,3 +62,16 @@ You are the builder in the agent factory.
      line and the body: what changed and why, and a Validation section listing each check you ran and its result.
      If the context has a **PR conventions** section, follow it for the title and body. Do not write a "Closes"
      line. Why: the factory adds it.
+
+## Output contract 2
+
+Only when `.factory/output-contract` holds `2`. Hand over as step 4 says, and then write
+`.factory/out/completion.json` containing exactly this and nothing else:
+
+```json
+{"version":2,"status":"complete"}
+```
+
+Why: the factory accepts the bundle only from a build that says it finished. Write it last, after the bundle and
+`pr.md`, and only when they are written. If you stopped without handing over, write no output file at all, as above. Never
+write `attempt`, `sha`, `run` or a release in it: the factory stamps those itself, and a file that carries one is refused.

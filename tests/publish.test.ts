@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -15,7 +15,7 @@ import type { ControlState } from '../router/control-record.ts';
 import type { Environment } from '../router/environment.ts';
 import { type Gh, GitHubError } from '../router/github.ts';
 import { dig, str } from '../router/json.ts';
-import { type FactoryState, renderState } from '../router/markers.ts';
+import { type FactoryState, parseBriefTouches, parseReview, renderState } from '../router/markers.ts';
 import { collect, type Deps, type Files, fsFiles, inputFromEnv, type PublishInput, publish, stoppedOutput, type Write } from '../router/publish.ts';
 import { sign, verify } from '../router/sign.ts';
 import { controlCaller, NOT_PAUSED, PAUSED, routerCaller, stageCaller } from './guard-fixtures.ts';
@@ -25,6 +25,7 @@ const BOT = 'github-actions[bot]';
 const A = 'mhs1abc';
 const SHA = (c: string) => c.repeat(40);
 const FACTORY = SHA('f');
+const RUN = '9001';
 const ALICE: Roles = { queue: [{ login: 'alice' }], approve: [{ login: 'alice' }] };
 // What prepare derived for a repository with no configuration of its own. The bundles built on fakeGit below carry no commits, so the
 // dependency policy has nothing to read there: the per-commit gate is exercised against real commits in the test that builds a
@@ -43,6 +44,9 @@ const input = (stage: PublishInput['stage'], extra: Partial<PublishInput> = {}):
   fixReason: null,
   defaultBranch: 'main',
   factorySha: FACTORY,
+  outputVersion: 1,
+  runId: RUN,
+  runAttempt: 1,
   ...extra,
 });
 
@@ -440,8 +444,15 @@ test('output files are read from disk only if they are small regular files', () 
 });
 
 test('the job inputs must be well-formed', () => {
-  const env = { STAGE: 'fix', ISSUE: '7', ATTEMPT: A, BASE_SHA: SHA('b'), BRANCH_SHA: '', GATED_SHA: SHA('a'), PR: '51', FIX_REASON: 'rebase', DEFAULT_BRANCH: 'main', FACTORY_SHA: FACTORY };
-  assert.deepEqual(inputFromEnv(env), { stage: 'fix', issue: 7, attempt: A, baseSha: SHA('b'), branchSha: null, gatedSha: SHA('a'), pr: 51, fixReason: 'rebase', defaultBranch: 'main', factorySha: FACTORY });
+  const env = { STAGE: 'fix', ISSUE: '7', ATTEMPT: A, BASE_SHA: SHA('b'), BRANCH_SHA: '', GATED_SHA: SHA('a'), PR: '51', FIX_REASON: 'rebase', DEFAULT_BRANCH: 'main', FACTORY_SHA: FACTORY, GITHUB_RUN_ID: RUN, GITHUB_RUN_ATTEMPT: '1' };
+  assert.deepEqual(inputFromEnv(env), { stage: 'fix', issue: 7, attempt: A, baseSha: SHA('b'), branchSha: null, gatedSha: SHA('a'), pr: 51, fixReason: 'rebase', defaultBranch: 'main', factorySha: FACTORY, outputVersion: 1, runId: RUN, runAttempt: 1 });
+  // The output contract is an input the workflow gives, and it stays 1 until the workflow says otherwise. Nothing else can set it.
+  assert.equal(inputFromEnv({ ...env, OUTPUT_VERSION: '' }).outputVersion, 1);
+  assert.equal(inputFromEnv({ ...env, OUTPUT_VERSION: '1' }).outputVersion, 1);
+  assert.equal(inputFromEnv({ ...env, OUTPUT_VERSION: '2' }).outputVersion, 2);
+  for (const bad of ['0', '3', '2.0', 'v2', ' 2', 'two', '02']) assert.throws(() => inputFromEnv({ ...env, OUTPUT_VERSION: bad }), /OUTPUT_VERSION/, bad);
+  for (const bad of ['', '0', '-1', 'abc', '1.5', '1'.repeat(21)]) assert.throws(() => inputFromEnv({ ...env, GITHUB_RUN_ID: bad }), /GITHUB_RUN_ID/, bad);
+  for (const bad of ['', '0', 'x', '1.5']) assert.throws(() => inputFromEnv({ ...env, GITHUB_RUN_ATTEMPT: bad }), /GITHUB_RUN_ATTEMPT/, bad);
   assert.throws(() => inputFromEnv({ ...env, FACTORY_SHA: '' }), /FACTORY_SHA/);
   assert.throws(() => inputFromEnv({ ...env, FACTORY_SHA: 'main' }), /FACTORY_SHA/);
   assert.throws(() => inputFromEnv({ ...env, STAGE: 'verify' }), /STAGE/);
@@ -458,4 +469,191 @@ test('a publish that stopped says so in an output instead of failing, and sends 
   // The report that wakes the router is skipped for it: the run is read from its failed STOPPED_STEP when it ends, and an
   // early report could otherwise be counted as a failed attempt before that.
   assert.match(action, /- if: \$\{\{ always\(\) && steps\.publish\.outputs\.stopped != 'true' && steps\.publish\.outputs\.contract-failed != 'true' \}\}/);
+});
+
+// ---- output contract 2: JSON sidecars ------------------------------------------------------------------------------------------
+
+const v2 = (stage: PublishInput['stage'], extra: Partial<PublishInput> = {}): PublishInput => input(stage, { outputVersion: 2, ...extra });
+const json = (v: unknown) => JSON.stringify(v);
+const PLAN_JSON = { version: 2, outcome: 'ready-for-agent', touches: ['docs/a.md', 'src/'] };
+const REVIEW_JSON = { version: 2, findings: [{ severity: 'blocking', text: 'The retry is missing.' }, { severity: 'nit', text: 'Rename x.' }] };
+const COMPLETE = json({ version: 2, status: 'complete' });
+const PR_MD = 'Add a thing\n\nBody.';
+const posted = (w: Write[], kind: Write['kind']) => w.find((x) => x.kind === kind);
+const bodyOf = (w: Write | undefined) => (w && 'body' in w ? w.body : '');
+
+test('required JSON never falls back: a v2 attempt with only the Markdown contract is a contract failure, whatever the files hold', () => {
+  const git = fakeGit(SHA('c'));
+  const legacy = { outcome: 'ready-for-agent', 'comment.md': BRIEF };
+  assert.throws(() => collect(v2('plan'), KEY, files(legacy), git.git), ContractError);
+  assert.throws(() => collect(v2('plan'), KEY, files(legacy), git.git), /plan\.json/);
+  assert.throws(() => collect(v2('plan'), KEY, files({ 'plan.json': json(PLAN_JSON) }), git.git), /plan\.md/, 'the prose is required too');
+  assert.throws(() => collect(v2('review', { pr: 51, gatedSha: SHA('a') }), KEY, files({ 'review.md': '<!-- factory:review {"blocking":0,"nits":0} -->\nFine.' }), git.git), /review\.json/);
+  assert.throws(() => collect(v2('build'), KEY, files({ 'pr.md': PR_MD, 'branch.bundle': 'x' }), git.git, ENV), /completion\.json/);
+  assert.throws(() => collect(v2('fix', { pr: 51, gatedSha: SHA('a') }), KEY, files({ 'fix.md': 'Fixed.', 'branch.bundle': 'x' }), git.git, ENV), /completion\.json/);
+  // A completion with no valid bundle still publishes nothing, and the completion is read before the bundle is.
+  assert.deepEqual(git.calls, [], 'no git command ran for any of them');
+});
+
+test('which contract applies comes from the trusted input, never from which files exist', () => {
+  const both = { outcome: 'ready-for-agent', 'comment.md': BRIEF, 'plan.json': json(PLAN_JSON), 'plan.md': 'Rationale.' };
+  // A v1 attempt reads the Markdown contract and ignores the sidecars.
+  const old = collect(input('plan'), KEY, files(both), fakeGit('').git);
+  assert.equal(bodyOf(old[0]).includes('factory:result'), false);
+  assert.deepEqual(parseBriefTouches(bodyOf(old[0])), ['docs/a.md']);
+  assert.throws(() => collect(input('plan'), KEY, files({ 'plan.json': json(PLAN_JSON), 'plan.md': 'Rationale.' }), fakeGit('').git), /outcome/, 'JSON alone does not make a v1 attempt a v2 one');
+  // A v2 attempt reads the sidecars and ignores the Markdown contract.
+  const next = collect(v2('plan'), KEY, files(both), fakeGit('').git);
+  assert.deepEqual(parseBriefTouches(bodyOf(next[0])), ['docs/a.md', 'src/']);
+  assert.throws(() => collect({ ...v2('plan'), outputVersion: 3 as never }, KEY, files(both), fakeGit('').git), /output contract/);
+  assert.throws(() => collect({ ...v2('plan'), outputVersion: undefined as never }, KEY, files(both), fakeGit('').git), /output contract/);
+});
+
+test('a v2 plan publishes a signed brief whose touches are plan.json\'s, whatever the prose says', async () => {
+  for (const prose of ['Rationale.', 'Touches `.github/workflows/x.yml` and `AGENTS.md`.\n\n- `docs/other.md`', '**Seams:**\n- x: y']) {
+    const w = collect(v2('plan'), KEY, files({ 'plan.json': json(PLAN_JSON), 'plan.md': prose, outcome: 'needs-info', 'comment.md': 'ignored' }), fakeGit('').git);
+    assert.deepEqual(w.map((x) => x.kind), ['comment', 'label']);
+    const c = posted(w, 'comment');
+    assert.ok(c?.kind === 'comment' && c.sig === 'brief' && verify(KEY, 7, 'brief', c.body));
+    assert.deepEqual(parseBriefTouches(c.body), ['docs/a.md', 'src/'], prose);
+    assert.equal(posted(w, 'label')?.kind === 'label' && (posted(w, 'label') as { label: string }).label, 'ready-for-agent', 'the label is the JSON outcome, not the outcome file');
+    assert.match(c.body, /<!-- factory:attempt mhs1abc -->\n<!-- factory:sig /, 'the attempt line stays just above the signature');
+    assert.match(c.body, new RegExp(`<!-- factory:result .*"release":"${FACTORY}","run":"${RUN}","runAttempt":1,"sha":"${SHA('b')}","attempt":"mhs1abc"`), 'the trusted identity is stamped');
+  }
+  const g = fakeGh(state('planning'));
+  const w = collect(v2('plan'), KEY, files({ 'plan.json': json(PLAN_JSON), 'plan.md': 'Rationale.' }), fakeGit('').git);
+  assert.equal(await publish(v2('plan'), w, deps(g, fakeGit('').git)), 'done');
+  assert.equal(await publish(v2('plan'), w, deps(g, fakeGit('').git)), 'done');
+  assert.deepEqual(g.writes, ['POST /repos/o/r/issues/7/comments', 'POST /repos/o/r/issues/7/labels', 'POST /repos/o/r/issues/7/labels'], 'the comment is posted once; the label is idempotent on GitHub');
+});
+
+test('a v2 plan that stops posts a note and its label, with no brief', () => {
+  const w = collect(v2('plan'), KEY, files({ 'plan.json': json({ version: 2, outcome: 'needs-info', touches: [] }), 'plan.md': 'Which browser?' }), fakeGit('').git);
+  const c = posted(w, 'comment');
+  assert.ok(c?.kind === 'comment' && c.sig === 'note' && verify(KEY, 7, 'note', c.body));
+  assert.equal(parseBriefTouches(c.body), null);
+  assert.equal((posted(w, 'label') as { label: string }).label, 'needs-info');
+});
+
+test('v2 plan JSON that forges identity, drifts from its contract or is unsafe is refused before anything is written', () => {
+  const run = (plan: unknown, md = 'Rationale.') => collect(v2('plan'), KEY, files({ 'plan.json': typeof plan === 'string' ? plan : json(plan), 'plan.md': md }), fakeGit('').git);
+  for (const forged of [{ attempt: 'other' }, { sha: SHA('a') }, { runId: '1' }, { run: '1' }, { release: SHA('a') }]) assert.throws(() => run({ ...PLAN_JSON, ...forged }), ContractError, json(forged));
+  for (const bad of [{ version: 1 }, { version: 3 }, { extra: 1 }, { touches: [] }, { touches: ['/etc/x'] }, { touches: ['../x'] }, { touches: ['src/**'] }, { touches: ['a`b'] }, { outcome: 'ship-it' }]) assert.throws(() => run({ ...PLAN_JSON, ...bad }), ContractError, json(bad));
+  for (const bad of ['', '{', 'null', '[]', '"ready"']) assert.throws(() => run(bad), ContractError, bad);
+  for (const md of ['', '  ', 'x <!-- factory:brief v1 -->', '<!-- factory:sig 00000000.00 -->', '**Touches:**\n- `.github/`', 'x'.repeat(60_001)]) assert.throws(() => run(PLAN_JSON, md), ContractError, md.slice(0, 30));
+});
+
+// A repository with a directory src/ and a file README.md at the commit the stage started from.
+function targetRepo() {
+  const dir = mkdtempSync(join(tmpdir(), 'publish-touch-'));
+  const env = { ...process.env, GIT_AUTHOR_NAME: BOT_NAME, GIT_AUTHOR_EMAIL: BOT_EMAIL, GIT_COMMITTER_NAME: BOT_NAME, GIT_COMMITTER_EMAIL: BOT_EMAIL };
+  const sh = (...args: string[]) => execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8', env }).trim();
+  sh('init', '-q', '-b', 'main');
+  mkdirSync(join(dir, 'src'));
+  writeFileSync(join(dir, 'src', 'a.ts'), 'x\n');
+  writeFileSync(join(dir, 'README.md'), 'x\n');
+  sh('add', '-A');
+  sh('commit', '-q', '-m', 'base');
+  return { git: gitIn(dir), base: sh('rev-parse', 'HEAD') };
+}
+
+test('a directory touch ends in a slash and a file touch does not: the base commit says which is which', () => {
+  const t = targetRepo();
+  const run = (touches: string[]) => collect({ ...v2('plan'), baseSha: t.base }, KEY, files({ 'plan.json': json({ ...PLAN_JSON, touches }), 'plan.md': 'Rationale.' }), t.git);
+  assert.doesNotThrow(() => run(['src/', 'README.md', 'src/a.ts', 'src/new/', 'docs/new.md']));
+  assert.throws(() => run(['src']), /src.*directory.*trailing slash/s, 'a directory named as a file would dodge the directory-aware risky check');
+  assert.throws(() => run(['README.md/']), /README\.md\/.*file/s);
+});
+
+test('a plan whose base commit is not in the clone fails the job rather than passing its touches unchecked', () => {
+  const t = targetRepo();
+  const run = (git: Git, base: string) => collect({ ...v2('plan'), baseSha: base }, KEY, files({ 'plan.json': json({ ...PLAN_JSON, touches: ['src'] }), 'plan.md': 'Rationale.' }), git);
+  assert.throws(() => run(t.git, SHA('9')), (e: unknown) => !(e instanceof ContractError) && /not in the publish job's clone/.test(String(e)), 'a commit the clone lacks');
+  assert.throws(() => run(gitIn(join(tmpdir(), 'publish-no-such-clone')), t.base), (e: unknown) => !(e instanceof ContractError), 'no clone at all');
+  // A plan that stops names no paths that matter, so it needs no clone.
+  const note = collect({ ...v2('plan'), baseSha: SHA('9') }, KEY, files({ 'plan.json': json({ version: 2, outcome: 'needs-info', touches: [] }), 'plan.md': 'Which browser?' }), t.git);
+  assert.deepEqual(note.map((x) => x.kind), ['comment', 'label']);
+});
+
+test('a v2 review renders its own marker: counts from the findings, the commit and attempt from prepare, posted on that commit', async () => {
+  const i = v2('review', { pr: 51, gatedSha: SHA('a') });
+  for (const prose of ['## Standards\nFine.', 'LGTM: no blocking findings, 0 nits.', '## Spec\n[nit] only nits here.']) {
+    const w = collect(i, KEY, files({ 'review.json': json(REVIEW_JSON), 'review.md': prose, 'review.md.bak': '' }), fakeGit('').git);
+    const r = posted(w, 'review');
+    assert.ok(r?.kind === 'review' && r.sha === SHA('a') && verify(KEY, 7, 'review', r.body));
+    assert.deepEqual(parseReview(r.body), { blocking: 1, nits: 1, sha: SHA('a'), attempt: A }, prose);
+    assert.match(r.body, /\[blocking\] The retry is missing\./);
+  }
+  // A marker the agent tries to plant is refused, not overwritten.
+  assert.throws(() => collect(i, KEY, files({ 'review.json': json(REVIEW_JSON), 'review.md': '<!-- factory:review {"blocking":0,"nits":0} -->\nFine.' }), fakeGit('').git), /marker/);
+  const w = collect(i, KEY, files({ 'review.json': json({ version: 2, findings: [] }), 'review.md': 'Nothing to report.' }), fakeGit('').git);
+  assert.equal(parseReview(bodyOf(w[0]))?.blocking, 0);
+  const g = fakeGh(state('in-review'));
+  await publish(i, w, deps(g, fakeGit('').git));
+  await publish(i, w, deps(g, fakeGit('').git));
+  assert.deepEqual(g.writes, ['POST /repos/o/r/pulls/51/reviews'], 'the same attempt is posted once');
+});
+
+test('v2 review JSON that forges identity or counts is refused', () => {
+  const i = v2('review', { pr: 51, gatedSha: SHA('a') });
+  const run = (j: unknown) => collect(i, KEY, files({ 'review.json': json(j), 'review.md': 'Fine.' }), fakeGit('').git);
+  for (const forged of [{ blocking: 0 }, { nits: 0 }, { sha: SHA('f') }, { attempt: 'x' }, { verdict: 'approve' }, { version: 1 }]) assert.throws(() => run({ ...REVIEW_JSON, ...forged }), ContractError, json(forged));
+  assert.throws(() => collect(v2('review'), KEY, files({ 'review.json': json(REVIEW_JSON), 'review.md': 'Fine.' }), fakeGit('').git), /no PR/);
+});
+
+test('build and fix under contract 2 need a valid completion beside the bundle, and publish what they always did', () => {
+  const build = collect(v2('build'), KEY, files({ 'completion.json': COMPLETE, 'pr.md': PR_MD, 'branch.bundle': 'x' }), fakeGit(SHA('c')).git, ENV);
+  assert.deepEqual(build.map((x) => x.kind), ['push', 'pull']);
+  const fix = collect(v2('fix', { pr: 51, gatedSha: SHA('a') }), KEY, files({ 'completion.json': COMPLETE, 'fix.md': 'Fixed.', 'branch.bundle': 'x' }), fakeGit(SHA('c')).git, ENV);
+  assert.deepEqual(fix.map((x) => x.kind), ['push', 'comment']);
+  for (const bad of [{ version: 2, status: 'partial' }, { version: 2 }, { version: 1, status: 'complete' }, { version: 2, status: 'complete', attempt: 'x' }, { version: 2, status: 'complete', sha: SHA('a') }]) {
+    assert.throws(() => collect(v2('build'), KEY, files({ 'completion.json': json(bad), 'pr.md': PR_MD, 'branch.bundle': 'x' }), fakeGit(SHA('c')).git, ENV), ContractError, json(bad));
+  }
+  // The bundle is still checked: a completion does not stand in for one.
+  const git: Git = (args) => {
+    if (args[0] === 'bundle') throw new Error('bad bundle');
+    return '';
+  };
+  assert.throws(() => collect(v2('build'), KEY, files({ 'completion.json': COMPLETE, 'pr.md': PR_MD, 'branch.bundle': 'x' }), git, ENV), /does not verify/);
+  // And the contract-1 build does not look for one.
+  assert.deepEqual(collect(input('build'), KEY, files({ 'pr.md': PR_MD, 'branch.bundle': 'x' }), fakeGit(SHA('c')).git, ENV).map((x) => x.kind), ['push', 'pull']);
+});
+
+test('sidecars are read from disk as small regular files, in bytes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-out-v2-'));
+  const write = (name: string, text: string) => writeFileSync(join(dir, name), text);
+  const run = () => collect(v2('plan'), KEY, fsFiles(dir), fakeGit('').git);
+  write('plan.md', 'Rationale.');
+  write('plan.json', json(PLAN_JSON));
+  assert.deepEqual(run().map((x) => x.kind), ['comment', 'label']);
+  // A symlink, however harmless its target.
+  write('real.json', json(PLAN_JSON));
+  rmSync(join(dir, 'plan.json'));
+  symlinkSync(join(dir, 'real.json'), join(dir, 'plan.json'));
+  assert.throws(() => run(), (e: unknown) => e instanceof ContractError && /plan\.json is not a regular file/.test(e.message));
+  rmSync(join(dir, 'plan.json'));
+  mkdirSync(join(dir, 'plan.json'));
+  assert.throws(() => run(), /not a regular file/);
+  rmSync(join(dir, 'plan.json'), { recursive: true });
+  // Oversized: by bytes alone (60,001), and by bytes while under the limit in characters (multibyte).
+  write('plan.json', `{"version":2,"outcome":"needs-info","touches":[],"pad":"${'x'.repeat(60_000)}"}`);
+  assert.throws(() => run(), /plan\.json is \d+ bytes; the limit is 60000/);
+  write('plan.json', json({ ...PLAN_JSON, touches: ['é'.repeat(30_001)] }));
+  assert.throws(() => run(), ContractError);
+  write('plan.json', `﻿${json(PLAN_JSON)}`);
+  assert.throws(() => run(), /not valid JSON/);
+  // The same for the review and completion files.
+  const review = v2('review', { pr: 51, gatedSha: SHA('a') });
+  write('review.md', 'Fine.');
+  symlinkSync(join(dir, 'real.json'), join(dir, 'review.json'));
+  assert.throws(() => collect(review, KEY, fsFiles(dir), fakeGit('').git), /review\.json is not a regular file/);
+  symlinkSync(join(dir, 'real.json'), join(dir, 'completion.json'));
+  assert.throws(() => collect(v2('build'), KEY, fsFiles(dir), fakeGit('').git, ENV), /completion\.json is not a regular file/);
+});
+
+test('a v1 attempt publishes byte-for-byte what it did before contract 2', () => {
+  const w = collect(input('plan'), KEY, files({ outcome: 'ready-for-agent', 'comment.md': BRIEF }), fakeGit('').git);
+  assert.equal(bodyOf(w[0]), sign(KEY, 7, 'brief', `${BRIEF}\n<!-- factory:attempt ${A} -->`));
+  const r = collect(input('review', { pr: 51, gatedSha: SHA('a') }), KEY, files({ 'review.md': '<!-- factory:review {"blocking":0,"nits":2} -->\n## Standards' }), fakeGit('').git);
+  assert.equal(bodyOf(r[0]), sign(KEY, 7, 'review', `<!-- factory:review {"blocking":0,"nits":2,"sha":"${SHA('a')}","attempt":"${A}"} -->\n## Standards`));
 });

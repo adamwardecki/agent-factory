@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent factory stage outputs, contract version 2 (plan.json, review.json, completion.json)",
+  "description": "The machine output an agent stage writes next to its prose: plan.json (plan), review.json (review) and completion.json (build and fix). Each file is one of the three results below; the stage decides which. This schema is the shape; router/stage-output.ts is the whole contract and also requires what JSON Schema cannot express: a file of at most 60,000 bytes, at least one touch for a ready-for-agent plan, no factory marker (<!-- factory:...) in a finding's text, and no identity of its own (attempt, sha, run or release) anywhere: the publisher stamps those from its trusted inputs. Unknown fields and versions are errors, never ignored.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/plan"
+    },
+    {
+      "$ref": "#/$defs/review"
+    },
+    {
+      "$ref": "#/$defs/completion"
+    }
+  ],
+  "$defs": {
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "outcome",
+        "touches"
+      ],
+      "properties": {
+        "version": {
+          "const": 2,
+          "description": "The output contract version."
+        },
+        "outcome": {
+          "enum": [
+            "ready-for-agent",
+            "needs-info",
+            "ready-for-human"
+          ],
+          "description": "The triage outcome."
+        },
+        "touches": {
+          "type": "array",
+          "maxItems": 200,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/touch"
+          },
+          "description": "The repository paths the work will change: a file, or a directory with a trailing /. At least one for ready-for-agent. The actual diff is still checked."
+        }
+      }
+    },
+    "touch": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "pattern": "^(?!\\s)(?![A-Za-z]:)(?!\\/)(?!.*(?:^|\\/)\\.{1,2}(?:\\/|$))(?!.*\\/\\/)[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029\\\\*?`]+(?<!\\s)$",
+      "description": "A repository-root-relative path, written exactly as it is: no absolute path, no . or .. segment, no empty segment, no control character, backslash, backtick, * or ? (a glob), and no space at either end."
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "findings"
+      ],
+      "properties": {
+        "version": {
+          "const": 2,
+          "description": "The output contract version."
+        },
+        "findings": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/finding"
+          },
+          "description": "Every finding. The factory derives the blocking and nit counts and the verdict from this list."
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "severity",
+        "text"
+      ],
+      "properties": {
+        "severity": {
+          "enum": [
+            "blocking",
+            "nit"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "pattern": "^(?=[\\s\\S]*\\S)[^\\x00-\\x08\\x0b-\\x1f\\x7f]+$",
+          "description": "What is wrong and where. Something visible, and no control characters other than tab and line feed."
+        }
+      }
+    },
+    "completion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "status"
+      ],
+      "properties": {
+        "version": {
+          "const": 2,
+          "description": "The output contract version."
+        },
+        "status": {
+          "const": "complete",
+          "description": "The stage finished; the validated git bundle is the work."
+        }
+      }
+    }
+  }
+}

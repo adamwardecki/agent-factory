@@ -31,6 +31,9 @@ You are the fixer in the agent factory. You are on branch `factory/issue-$ARGUME
   credentials to fetch with: every commit you need is already in the checkout.
 - Never write the text `factory:sig`, `factory:attempt` or `factory:state` in your output files. Why: output that
   contains the factory's own markers is refused.
+- **Which output contract applies is the factory's to say.** Read `.factory/output-contract` before you hand over.
+  Absent or `1`: hand over as steps 4 and 5 say. `2`: also write `completion.json`, as "Output contract 2" at the end
+  says. Why: the publish job reads exactly the files its attempt was started under.
 - If a check fails only because of files under `.factory/`, which you did not create and cannot commit, say so in
   `fix.md` and move on. Why: those are the factory's working files, and they are not part of the branch.
 
@@ -50,3 +53,16 @@ You are the fixer in the agent factory. You are on branch `factory/issue-$ARGUME
    and run `git bundle create .factory/out/branch.bundle HEAD --not <that commit>` with the SHA written out. Why:
    command substitution is refused.
 5. Write `.factory/out/fix.md`: each blocking finding or maintainer request, and what changed.
+
+## Output contract 2
+
+Only when `.factory/output-contract` holds `2`. Hand over as steps 4 and 5 say, and then write
+`.factory/out/completion.json` containing exactly this and nothing else:
+
+```json
+{"version":2,"status":"complete"}
+```
+
+Why: the factory accepts the bundle only from a fix that says it finished. Write it last, after the bundle and `fix.md`.
+Never write `attempt`, `sha`, `run` or a release in it: the factory stamps those itself, and a file that carries one is
+refused.

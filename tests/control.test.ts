@@ -25,6 +25,9 @@ const input = (extra: Partial<PublishInput> = {}): PublishInput => ({
   fixReason: null,
   defaultBranch: 'main',
   factorySha: SHA,
+  outputVersion: 1,
+  runId: '9001',
+  runAttempt: 1,
   ...extra,
 });
 
