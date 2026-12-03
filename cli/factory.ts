@@ -1,22 +1,23 @@
 // The agent factory's installer. Run from a clone of agent-factory at the commit to pin:
 //   node --no-warnings cli/factory.ts <command> --repo <owner/name> [flags]
 // Commands: init [--plan [--json] | --yes], doctor, upgrade <sha>, rotate-key [--now], pause [--cancel-active], resume, status [--issue N] [--json].
-// Needs Node 22.18+ and a logged-in gh with the repo and workflow scopes. The factory repo is the clone's origin
-// remote unless --factory says otherwise, and init pins the clone's HEAD.
+// Needs Node 22.18+ and a logged-in gh with the repo and workflow scopes. Run from a release archive (install.sh), init pins
+// the commit the archive was built from and the factory repo is the one that published it; run from a clone of
+// agent-factory, they are the clone's HEAD and origin. --ref and --factory say otherwise. The pin never comes from the
+// repository being installed into.
 
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { CALLERS } from '../scripts/render-callers.ts';
 import { type ControlEnv, realControlEnv, statusFactory } from './control.ts';
 import { doctor, hasErrors, report } from './doctor.ts';
 import { isEntryPoint } from './entry.ts';
-import { checkRepo, type Host, realHost, repoFromRemote } from './host.ts';
+import { checkRepo, type Host, realHost } from './host.ts';
 import { type InitOptions, planInit } from './init.ts';
 import { describePlan, type InstallPlan, inputBlockers, planDocument } from './install-plan.ts';
 import { applyDeps, finish, runInstall } from './install-run.ts';
 import { pause, resume, rotateKey } from './keys.ts';
-import { commitExists } from './repo.ts';
+import { factorySource, resolveRelease } from './release.ts';
 import { upgrade } from './upgrade.ts';
 
 const USAGE = `usage: node --no-warnings cli/factory.ts <init|doctor|upgrade <sha>|rotate-key [--now]|pause [--cancel-active]|resume|status [--issue <n>] [--json]> --repo <owner/name>
@@ -29,14 +30,14 @@ const USAGE = `usage: node --no-warnings cli/factory.ts <init|doctor|upgrade <sh
     Without --plan or --yes, init shows the plan and applies nothing. For a guided install, use install.sh.
   pause: --cancel-active also cancels the factory's queued and running stage runs (verified as its own)
   status: --issue <n> shows one issue, --json prints the verified report
-  all: --factory <owner/repo> (default: this clone's origin remote)`;
+  init --ref <sha|tag|branch>: the factory release to pin (default: the release this CLI came in, or this clone's HEAD); resolved once to a full SHA
+  all: --factory <owner/repo> (default: the repository this release was published for, or this clone's origin remote)`;
 
 class UsageError extends Error {}
 
 // fileURLToPath, not .pathname: a clone in a directory with a space would otherwise be `%20`.
 const here = fileURLToPath(new URL('..', import.meta.url));
-const gitRaw = (...args: string[]) => execFileSync('git', ['-C', here, ...args], { encoding: 'utf8' });
-const git = (...args: string[]) => gitRaw(...args).trim();
+const runGit = (args: string[]) => execFileSync('git', args, { encoding: 'utf8' }).trim();
 
 
 type InitFlags = { sweep: string; queue?: string; node?: string; python?: string; install?: string; test?: string; lint?: string; typecheck?: string; plan: boolean; yes: boolean; json: boolean };
@@ -49,20 +50,20 @@ const blockedCode = (plan: InstallPlan) => (inputBlockers(plan).length > 0 && in
 // needs and does not have is exit 2, whatever a default could have been. A pull request still to merge is reported as
 // incomplete (exit 0: it is where an install legitimately waits); an error in the final check is exit 1, with no
 // instruction to go live.
-async function initCommand(h: Host, factory: string, values: InitFlags, out: (line: string) => void, control: ControlEnv): Promise<number> {
+async function initCommand(h: Host, values: InitFlags & { ref?: string; factory?: string }, out: (line: string) => void, control: ControlEnv): Promise<number> {
   const json = values.plan && values.json;
   try {
     if (values.json && !values.plan) throw new UsageError('--json is for --plan: init --plan --json');
     if (values.plan && values.yes) throw new UsageError('--plan only shows the plan; use --yes without it to apply');
-    const ref = git('rev-parse', 'HEAD');
-    // The pin has to be on GitHub, or every run of the callers fails to find it.
-    if (!(await commitExists(h.factory, ref))) throw new Error(`this clone's HEAD ${ref} isn't on ${factory}; push it, or check out a release`);
-    // From the commit being pinned, not the working tree: an uncommitted edit must not go into the PR.
-    const templates = Object.fromEntries(CALLERS.map((name) => [name, gitRaw('show', `${ref}:templates/${name}`)]));
+    // The release is resolved once, here: the plan, any replan and the pin all use this commit, whatever a tag means later.
+    const source = factorySource(here, values, runGit);
+    const release = await resolveRelease(h, source.ref).catch((err: unknown) => {
+      if (source.from === 'clone' && err instanceof Error) throw new Error(`${err.message}; this clone's HEAD has to be on ${source.repo}: push it, or pass --ref with a published release`);
+      throw err;
+    });
     const o: InitOptions = {
-      factoryRef: ref,
+      factoryRef: release.sha,
       sweep: values.sweep,
-      templates,
       queue: (values.queue ?? '').split(',').map((s) => s.trim()).filter(Boolean),
       node: values.node ?? null,
       python: values.python ?? null,
@@ -72,7 +73,7 @@ async function initCommand(h: Host, factory: string, values: InitFlags, out: (li
       typecheck: values.typecheck ?? null,
       control,
     };
-    const { plan, release } = await planInit(h, o);
+    const { plan } = await planInit(h, o, release);
     if (values.plan) {
       if (json) out(JSON.stringify(planDocument(plan)));
       else for (const line of describePlan(plan)) out(line);
@@ -146,6 +147,7 @@ export async function main(argv: string[], hostFor: (repo: string, factory: stri
     options: {
       repo: { type: 'string' },
       factory: { type: 'string' },
+      ref: { type: 'string' },
       queue: { type: 'string' },
       test: { type: 'string' },
       install: { type: 'string' },
@@ -169,11 +171,10 @@ export async function main(argv: string[], hostFor: (repo: string, factory: stri
     return values.help ? 0 : 2;
   }
   // `init --plan --json` prints one JSON document whatever happens, so its setup is inside the same net as the rest of it.
-  let factory: string;
   let h: Host;
   try {
     const repo = checkRepo(values.repo);
-    factory = values.factory ? checkRepo(values.factory) : repoFromRemote(git('remote', 'get-url', 'origin'));
+    const factory = values.factory ? checkRepo(values.factory) : factorySource(here, values, runGit).repo;
     h = hostFor(repo, factory);
   } catch (err) {
     if (command !== 'init' || !values.plan || !values.json) throw err;
@@ -188,7 +189,7 @@ export async function main(argv: string[], hostFor: (repo: string, factory: stri
       return hasErrors(findings) ? 1 : 0;
     }
     case 'init':
-      return initCommand(h, factory, values, out, control);
+      return initCommand(h, values, out, control);
     case 'upgrade': {
       if (!arg) throw new Error('upgrade needs the commit SHA to move to');
       out((await upgrade(h, arg)).message);

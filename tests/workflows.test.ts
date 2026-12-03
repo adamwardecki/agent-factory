@@ -522,7 +522,9 @@ test('CI runs the installer terminal tests in a job that fails when the harness 
   // The ordinary test job runs the same file, and also must not skip it silently.
   assert.match(section(ci, 'test'), /FACTORY_PTY_REQUIRED: '1'/);
   // Nothing in the harness or its fakes reaches for a credential or the network.
-  for (const f of ['tests/fixtures/installer-pty.py', 'tests/fixtures/pty-bin/gh', 'tests/fixtures/pty-bin/git']) assert.doesNotMatch(read(f), /GH_TOKEN|GITHUB_TOKEN|curl |https?:\/\/api\./, f);
+  for (const f of ['tests/fixtures/installer-pty.py', 'tests/fixtures/pty-bin/gh']) assert.doesNotMatch(read(f), /GH_TOKEN|GITHUB_TOKEN|curl |https?:\/\/api\./, f);
+  // The fake curl answers three github URLs from files and never runs a real curl or reads a credential.
+  assert.doesNotMatch(read('tests/fixtures/pty-bin/curl'), /GH_TOKEN|GITHUB_TOKEN|authorization|\bexec\b|command curl|\/usr\/bin\/curl|\bwget\b/i);
 });
 
 test('every step the router classifies a failed run by exists, under that name, in the job it reads', () => {

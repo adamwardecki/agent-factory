@@ -7,14 +7,13 @@ import { inspectRepository } from '../cli/inspect.ts';
 import { type InstallPlan, planInstall } from '../cli/install-plan.ts';
 import { FACTORY_LABELS } from '../cli/repo.ts';
 import { GitHubError } from '../router/github.ts';
-import { factoryWith, installed, PIN, resolvedRelease, templates } from './cli-fixtures.ts';
+import { factoryWith, installed, PIN, resolvedRelease } from './cli-fixtures.ts';
 import { type ControlWorld, controlWorld } from './control-world.ts';
 import { type Fake, fake, fakeRepo } from './fake-github.ts';
 
 const opts = (extra: Partial<InitOptions> = {}): InitOptions => ({
   factoryRef: PIN,
   sweep: '*/30 * * * *',
-  templates,
   queue: ['alice'],
   node: '24.x',
   python: null,

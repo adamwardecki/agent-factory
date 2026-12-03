@@ -66,8 +66,9 @@ export function fakeRepo(extra: Partial<FakeRepo> = {}): FakeRepo {
   };
 }
 
-// A factory repo: commits, and files at each commit.
-export type FakeFactory = { commits: Map<string, Map<string, string>> };
+// A factory repo: commits, and files at each commit. tags: tag (or branch) name -> the commit it points at now; a test moves
+// one by setting it again.
+export type FakeFactory = { commits: Map<string, Map<string, string>>; tags?: Map<string, string> };
 
 export type Fake = { host: Host; repo: FakeRepo; factory: FakeFactory; writes: string[]; secretValues: Map<string, string> };
 
@@ -326,7 +327,12 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
     }
     // The factory repo.
     m = new RegExp(`^/repos/${factoryName}/commits/(.+)$`).exec(route);
-    if (m?.[1]) return factory.commits.has(m[1]) ? { sha: m[1] } : fail(422, what);
+    if (m?.[1]) {
+      // A commit, or a tag or branch that names one: the API answers with the full commit sha either way.
+      const ref = decodeURIComponent(m[1]);
+      const at = factory.commits.has(ref) ? ref : factory.tags?.get(ref);
+      return at !== undefined && factory.commits.has(at) ? { sha: at } : fail(422, what);
+    }
     m = new RegExp(`^/repos/${factoryName}/contents/(.+)$`).exec(route);
     if (m?.[1]) {
       const content = factory.commits.get(q.get('ref') ?? '')?.get(m[1]);

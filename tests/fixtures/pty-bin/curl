@@ -1,0 +1,35 @@
+#!/bin/bash
+# A stand-in for curl, for the installer's tests: no network. It serves the release the test published into
+# $PTY_RELEASE_DIR/<tag>/ (agent-factory.tar.gz, agent-factory.tar.gz.sha256, and `commit`, the full SHA the tag points at)
+# and answers only the three URLs the bootstrap uses, over https. Every call is logged to $PTY_CURL_LOG, arguments included,
+# so a test can hold the installer to https-only, bounded downloads.
+printf '%s\n' "$*" >> "${PTY_CURL_LOG:-/dev/null}"
+out=''; write=''; url=''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -w) write="$2"; shift 2 ;;
+    -H|--proto|--proto-redir|--connect-timeout|--max-time|--max-filesize) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+dir="${PTY_RELEASE_DIR:?}"
+case "$url" in
+  https://github.com/*/releases/latest)
+    [ -n "${PTY_LATEST_TAG:-}" ] || exit 22
+    repo="${url#https://github.com/}"; repo="${repo%/releases/latest}"
+    [ -n "$write" ] && printf '%s' "https://github.com/$repo/releases/tag/$PTY_LATEST_TAG"
+    exit 0 ;;
+  https://github.com/*/releases/download/*/*)
+    rest="${url#*/releases/download/}"; tag="${rest%%/*}"; asset="${rest#*/}"
+    file="$dir/$tag/$asset"
+    [ -f "$file" ] || exit 22
+    cp "$file" "$out" ;;
+  https://api.github.com/repos/*/commits/*)
+    [ -z "${PTY_API_DOWN:-}" ] || exit 22
+    file="$dir/${url##*/}/commit"
+    [ -f "$file" ] || exit 22
+    cat "$file" ;;
+  *) echo "fake curl: not supported: $url" >&2; exit 6 ;;
+esac

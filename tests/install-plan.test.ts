@@ -5,13 +5,12 @@ import { type InitOptions, init } from '../cli/init.ts';
 import { inspectRepository, type RepositoryInspection } from '../cli/inspect.ts';
 import { CONTROL_PATH, describePlan, type FilesOperation, type InstallPlan, inputBlockers, type Operation, planDocument, planInstall } from '../cli/install-plan.ts';
 import { FACTORY_LABELS } from '../cli/repo.ts';
-import { factoryWith, installed, NEXT, PIN, resolvedRelease, templates } from './cli-fixtures.ts';
+import { factoryWith, installed, NEXT, PIN, resolvedRelease } from './cli-fixtures.ts';
 import { type Fake, fake, fakeRepo } from './fake-github.ts';
 
 const opts = (extra: Partial<InitOptions> = {}): InitOptions => ({
   factoryRef: PIN,
   sweep: '*/30 * * * *',
-  templates,
   queue: ['alice'],
   node: '24.x',
   python: null,

@@ -7,13 +7,14 @@ import type { InitOptions } from './init.ts';
 import { inspectRepository } from './inspect.ts';
 import { describePlan, type InstallPlan, isInputBlocker, planInstall } from './install-plan.ts';
 import { applyDeps, finish, runInstall } from './install-run.ts';
-import { releaseAtPin } from './release.ts';
-import { CLAUDE_SECRET, commitExists, secretNames } from './repo.ts';
+import { resolveRelease } from './release.ts';
+import { CLAUDE_SECRET, secretNames } from './repo.ts';
 import { type ProjectDefaults, reconcileDefaults } from './wizard-project.ts';
 import type { WizardUI } from './wizard-ui.ts';
 
 export type WizardOptions = {
-  repo: string; login: string; factoryRepo: string; factoryRef: string; templates: Record<string, string>;
+  repo: string; login: string; factoryRepo: string;
+  factoryRef: string; // a full SHA, tag or branch of the factory repo; resolved once, and every replan uses that release
   defaults: ProjectDefaults | ((repo: string) => ProjectDefaults | Promise<ProjectDefaults>);
   credentials: (repo: string) => Promise<boolean>;
   // Lets init create the control record when the callers are already merged (the real CLI passes it; tests do not).
@@ -43,16 +44,15 @@ export async function runWizard(o: WizardOptions, ui: WizardUI, hostFor: (repo: 
   }
   const h = hostFor(repo, o.factoryRepo);
   // What is true of the repository on GitHub now, read once: the defaults are checked against it and the plan is made from it.
-  const snapshot = await ui.work('Checking repository access and Actions policy', async () => {
+  // The factory release is resolved here, once: a tag means one commit for the whole run, replans included.
+  const { snapshot, release } = await ui.work('Checking repository access, Actions policy and the factory release', async () => {
     const s = await inspectRepository(h);
     if (hasErrors(s.access)) throw new Error(report(s.access));
-    if (!(await commitExists(h.factory, o.factoryRef))) throw new Error(`Factory commit ${o.factoryRef.slice(0, 7)} is not on GitHub, and installed workflows are pinned to it. Push it, or rerun with --ref origin/main (any published commit).`);
-    return s;
+    return { snapshot: s, release: await resolveRelease(h, o.factoryRef) };
   });
-  const release = await releaseAtPin(h, o.factoryRef, o.templates);
   const configFile = snapshot.files[CONFIG_PATH];
   const existing = configFile?.base ?? configFile?.pr ?? null;
-  const opts: InitOptions = { factoryRef: o.factoryRef, templates: o.templates, sweep: '*/30 * * * *', queue: [], node: null, python: null, install: null, test: null, lint: null, typecheck: null, ...(o.control ? { control: o.control } : {}), ...(o.lock ? { lock: o.lock } : {}) };
+  const opts: InitOptions = { factoryRef: release.sha, sweep: '*/30 * * * *', queue: [], node: null, python: null, install: null, test: null, lint: null, typecheck: null, ...(o.control ? { control: o.control } : {}), ...(o.lock ? { lock: o.lock } : {}) };
   ui.stage(2, 'CONFIGURE YOUR CHECKS');
   let plan: InstallPlan;
   if (existing !== null) {

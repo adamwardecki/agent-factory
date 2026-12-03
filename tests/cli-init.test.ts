@@ -10,7 +10,6 @@ import { fake, fakeRepo } from './fake-github.ts';
 const opts = (extra: Partial<InitOptions> = {}): InitOptions => ({
   factoryRef: PIN,
   sweep: '*/30 * * * *',
-  templates,
   queue: ['alice'],
   node: '24.x',
   python: null,

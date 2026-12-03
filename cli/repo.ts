@@ -130,6 +130,30 @@ export async function commitExists(factory: Gh, sha: string): Promise<boolean> {
   }
 }
 
+const FULL_SHA = /^[0-9a-f]{40}$/;
+// A ref worth sending to GitHub: a tag, branch or SHA. No leading dash, no `..`, no empty segment, none of git's
+// revision syntax (`~`, `^`, `:`, `@{`), nothing that is not plain text.
+const REF = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?:\/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)*$/;
+export const isUsableRef = (ref: string): boolean => REF.test(ref) && !ref.includes('..') && ref.length <= 200;
+
+// The one full commit SHA a SHA, tag or branch of the factory repo means right now. GitHub does the resolving (peeling
+// an annotated tag to its commit), and the answer is trusted only when it is a full SHA, and, for a full SHA that was
+// asked for, the same one.
+export async function resolveCommit(factory: Gh, ref: string): Promise<string> {
+  if (!isUsableRef(ref)) throw new Error(`${JSON.stringify(ref)} is not a usable release ref; use a release tag, a branch or a full commit SHA`);
+  let answer: unknown;
+  try {
+    answer = await factory.call('GET', `/repos/${factory.repo}/commits/${ref.split('/').map(encodeURIComponent).join('/')}`);
+  } catch (err) {
+    if (err instanceof GitHubError && (err.status === 404 || err.status === 422)) throw new Error(`${ref} is not a commit, tag or branch of ${factory.repo}`);
+    throw err;
+  }
+  const sha = dig(answer, 'sha');
+  if (typeof sha !== 'string' || !FULL_SHA.test(sha)) throw new Error(`GitHub did not answer with a full commit SHA for ${ref} in ${factory.repo}`);
+  if (FULL_SHA.test(ref) && sha !== ref) throw new Error(`${ref} resolved to a different commit (${sha}) in ${factory.repo}`);
+  return sha;
+}
+
 export type FileChange = { path: string; content: string };
 
 // The open PR from a branch of this repo; null when there is none.

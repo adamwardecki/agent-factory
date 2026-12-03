@@ -10,7 +10,7 @@ import { upgrade } from '../cli/upgrade.ts';
 import { ROUTER_LOGIN } from '../router/config.ts';
 import { renderState } from '../router/markers.ts';
 import { sign } from '../router/sign.ts';
-import { NEXT, PIN, templates } from './cli-fixtures.ts';
+import { NEXT, PIN } from './cli-fixtures.ts';
 import { ATTEMPT, type ControlWorld, controlWorld, HEAD, type Plan, stageRun, state, stateComment } from './control-world.ts';
 import { zipOf } from './zip-fixture.ts';
 
@@ -514,7 +514,7 @@ test('control init closes its issue when the variable cannot be set after the ru
 
 test('init creates the control record once the callers are merged, and says what to do before', async () => {
   const merged = controlWorld({ change: noControlVar });
-  const opts = { factoryRef: PIN, sweep: '*/30 * * * *', templates, queue: ['alice'], node: null, python: null, install: null, test: 'npm test', lint: null, typecheck: null };
+  const opts = { factoryRef: PIN, sweep: '*/30 * * * *', queue: ['alice'], node: null, python: null, install: null, test: 'npm test', lint: null, typecheck: null };
   const r = await init(merged.host, { ...opts, control: merged.env });
   assert.match(r.done.join('\n'), /created control issue #4/);
   assert.equal(merged.f.repo.variables.get('FACTORY_CONTROL_ISSUE'), '4');

@@ -3,10 +3,10 @@ import { test } from 'node:test';
 import { LOCK_REF } from '../cli/apply-install.ts';
 import { runWizard, type WizardOptions } from '../cli/wizard.ts';
 import type { WizardUI } from '../cli/wizard-ui.ts';
-import { factoryWith, installed, PIN, templates } from './cli-fixtures.ts';
+import { factoryWith, installed, PIN } from './cli-fixtures.ts';
 import { fake, fakeRepo } from './fake-github.ts';
 
-const options = (): WizardOptions => ({ repo: 'o/app', login: 'alice', factoryRepo: 'o/agent-factory', factoryRef: PIN, templates, defaults: { node: '24.x', python: '', install: 'npm ci', test: 'npm test', lint: '', typecheck: '' }, credentials: async () => false });
+const options = (): WizardOptions => ({ repo: 'o/app', login: 'alice', factoryRepo: 'o/agent-factory', factoryRef: PIN, defaults: { node: '24.x', python: '', install: 'npm ci', test: 'npm test', lint: '', typecheck: '' }, credentials: async () => false });
 function ui(confirm = true, edits: Record<string, string> = {}) {
   const lines: string[] = [];
   const prompts: string[] = [];

@@ -18,7 +18,7 @@ runs and merge the finished PR.
 You need:
 
 - Admin access to the target GitHub repository, with GitHub Actions enabled.
-- Git, Node 22.18 or newer, and GitHub CLI (`gh`) authenticated with the `repo` and `workflow` scopes.
+- curl, Git, Node 22.18 or newer, and GitHub CLI (`gh`) authenticated with the `repo` and `workflow` scopes.
 - Claude Code and a subscription that supports `claude setup-token`.
 
 From **inside your existing project**, run:
@@ -29,7 +29,9 @@ curl -fsSL https://raw.githubusercontent.com/adamwardecki/agent-factory/main/ins
 
 The interactive wizard detects your GitHub repository, username and npm scripts, then lets you edit the defaults.
 It creates missing labels and settings, opens an installation PR, and guides you through adding the Claude token.
-It uses a temporary checkout that is removed when setup exits; nothing is cloned into your project.
+It downloads a published release archive, checks its checksum and extracts it into `$FACTORY_HOME` (default
+`~/.local/share/agent-factory`); nothing is cloned into your project. The previous installation stays usable if a
+download or extraction fails.
 
 Review and merge the installation PR, then label an issue `agent:queued` using your configured queue login.
 Check the `factory-router` run in the Actions tab: new installations start in dry-run mode, which logs proposed
@@ -46,24 +48,34 @@ To select a repository explicitly, install a specific revision, or check an inst
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/adamwardecki/agent-factory/main/install.sh | bash -s -- --repo OWNER/REPO
-curl -fsSL https://raw.githubusercontent.com/adamwardecki/agent-factory/main/install.sh | bash -s -- --ref TAG_OR_SHA
+curl -fsSL https://raw.githubusercontent.com/adamwardecki/agent-factory/main/install.sh | bash -s -- --ref RELEASE_TAG
 curl -fsSL https://raw.githubusercontent.com/adamwardecki/agent-factory/main/install.sh | bash -s -- --doctor --repo OWNER/REPO
 ```
 
-The default revision is `main`; workflows are pinned to its resolved commit. Use `NO_COLOR=1 bash` in place of `bash`
-to disable colors. The wizard requires a macOS or Linux terminal; `--doctor` also works without one.
+The default is the latest published release; `--ref` takes a release tag, and `--factory OWNER/NAME` installs from a
+fork. Workflows are pinned to the full commit SHA the release archive was built from, which the installer shows; a tag
+is resolved once and never appears in your workflows. Use `NO_COLOR=1 bash` in place of `bash` to disable colors. The
+wizard requires a macOS or Linux terminal; `--doctor` also works without one.
+
+Trust: `install.sh` (from this repository's `main` branch) and HTTPS to GitHub are the root of trust. The archive's
+checksum is published beside it, so it detects corruption and a mismatched upload; it does not prove who built the
+release. See `docs/validation/release-archive.md`.
 
 ### Scripted setup and maintenance
 
-For explicit flags or maintenance commands, use a separate clone of agent-factory. Node runs the CLI directly,
-without `npm install` or a build step. Its current commit must exist on GitHub.
+For explicit flags or maintenance commands, use the installed release (the installer prints where it is; `current`
+under `$FACTORY_HOME` points at it). Node runs the CLI directly, without `npm install` or a build step, and
+`factory.mjs` checks the Node version first. `init` pins the commit the release was built from; `--ref` pins another
+release (a tag or full SHA), resolved once.
 
 ```bash
-git clone https://github.com/adamwardecki/agent-factory
-cd agent-factory
-node --no-warnings cli/factory.ts init --plan --repo OWNER/REPO --queue YOUR_LOGIN --node 24.x --install 'npm ci' --test 'npm test'
-node --no-warnings cli/factory.ts init --yes --repo OWNER/REPO --queue YOUR_LOGIN --node 24.x --install 'npm ci' --test 'npm test'
+FACTORY=~/.local/share/agent-factory/current/factory.mjs
+node --no-warnings "$FACTORY" init --plan --repo OWNER/REPO --queue YOUR_LOGIN --node 24.x --install 'npm ci' --test 'npm test'
+node --no-warnings "$FACTORY" init --yes --repo OWNER/REPO --queue YOUR_LOGIN --node 24.x --install 'npm ci' --test 'npm test'
 ```
+
+Working on the factory itself? Run `node --no-warnings cli/factory.ts ...` from a clone instead; its HEAD must exist on
+GitHub, and `npm run package-release` builds the release archive from a commit (it publishes nothing).
 
 Adjust the runtime and commands for your project. A new configuration requires `--queue` and `--test`; optional flags
 include `--install`, `--lint`, `--typecheck`, `--node` and `--python`. Existing `.github/factory.json` files are preserved.

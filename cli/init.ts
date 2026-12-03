@@ -11,14 +11,13 @@ import type { ControlEnv } from './control.ts';
 import type { Host } from './host.ts';
 import { inspectRepository, type RepositoryInspection } from './inspect.ts';
 import { type InstallPlan, planInstall } from './install-plan.ts';
-import { type ResolvedRelease, releaseAtPin } from './release.ts';
+import { type ResolvedRelease, resolveRelease } from './release.ts';
 
 export { firstConfig, withFactoryIgnored } from './install-plan.ts';
 
 export type InitOptions = {
-  factoryRef: string; // the commit of the factory repo the callers pin
+  factoryRef: string; // a full SHA, tag or branch of the factory repo: resolved once to the commit the callers pin
   sweep: string; // the sweep's cron
-  templates: Record<string, string>; // caller file name -> template text, from the factory clone
   // For a first factory.json, when the repo has none.
   queue: string[];
   node: string | null;
@@ -38,9 +37,10 @@ export type InitResult = { done: string[]; next: string[]; pr: number | null };
 
 // Inspect and plan, and nothing else: no write. Every way in (the wizard, `init --plan`, `init --yes`) plans through here,
 // so what is shown, what is confirmed and what is applied are the same plan.
-// The release is resolved once: pass it back in to plan again (a replan) against the same release, not whatever the ref means now.
+// The release is resolved once: pass it back in to plan again (a replan) against the same release, not whatever the ref means now
+// (a tag may have moved).
 export async function planInit(h: Host, o: InitOptions, resolved?: ResolvedRelease): Promise<{ plan: InstallPlan; snapshot: RepositoryInspection; release: ResolvedRelease }> {
-  const release = resolved ?? (await releaseAtPin(h, o.factoryRef, o.templates));
+  const release = resolved ?? (await resolveRelease(h, o.factoryRef));
   const snapshot = await inspectRepository(h);
   return { plan: planInstall(snapshot, o, release), snapshot, release };
 }

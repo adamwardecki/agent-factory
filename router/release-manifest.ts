@@ -34,11 +34,14 @@ export type ReleaseManifest = {
   callers: string[];
 };
 
-const FIELDS = ['manifestVersion', 'version', 'minimumNode', 'configVersions', 'callerInterface', 'stateReadVersions', 'stateWriteVersion', 'outputVersions', 'capabilities', 'callers'] as const;
+export const MANIFEST_FIELDS = ['manifestVersion', 'version', 'minimumNode', 'configVersions', 'callerInterface', 'stateReadVersions', 'stateWriteVersion', 'outputVersions', 'capabilities', 'callers'] as const;
+const FIELDS = MANIFEST_FIELDS;
 const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/;
 const NODE = /^\d+\.\d+\.\d+$/;
 const CAPABILITY = /^[a-z][a-z0-9-]{0,63}$/;
 const CALLER_FILE = /^factory-[a-z]+(?:-[a-z]+)*\.yml$/;
+// The same patterns, for schemas/release.schema.json: a test holds the schema to these sources, so the two cannot drift.
+export const MANIFEST_PATTERNS = { version: VERSION, node: NODE, capability: CAPABILITY, callerFile: CALLER_FILE };
 
 const fail = (field: string, why: string): never => {
   throw new ReleaseManifestError(`release manifest: ${field} ${why}`);

@@ -1,19 +1,19 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { CALLERS } from '../scripts/render-callers.ts';
 import { realControlEnv } from './control.ts';
 import { isEntryPoint } from './entry.ts';
 import { repoFromRemote } from './host.ts';
+import { factorySource } from './release.ts';
 import { runWizard } from './wizard.ts';
 import { defaultsForRepository } from './wizard-project.ts';
 import { Cancelled, clean, terminalUI } from './wizard-ui.ts';
 
 // Returns the exit code: see runWizard. A cancelled setup throws `Cancelled`.
 export async function wizardMain(argv: string[]): Promise<number> {
-  const { values } = parseArgs({ args: argv, options: { repo: { type: 'string' }, project: { type: 'string' }, ref: { type: 'string' }, help: { type: 'boolean' } } });
+  const { values } = parseArgs({ args: argv, options: { repo: { type: 'string' }, project: { type: 'string' }, ref: { type: 'string' }, factory: { type: 'string' }, help: { type: 'boolean' } } });
   if (values.help) {
-    console.log('Usage: node cli/wizard-main.ts [--project <directory>] [--repo <owner/name>] [--ref <published commit>]');
+    console.log('Usage: node cli/wizard-main.ts [--project <directory>] [--repo <owner/name>] [--factory <owner/name>] [--ref <sha|tag|branch>]');
     return 0;
   }
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('The wizard needs an interactive terminal. Use install.sh, or run cli/factory.ts init --plan, then init --yes, with explicit flags.');
@@ -35,15 +35,13 @@ export async function wizardMain(argv: string[]): Promise<number> {
   let localRepo = '';
   try { localRepo = repoFromRemote(read('git', ['-C', project, 'remote', 'get-url', 'origin'])); } catch { /* Ask instead. */ }
   const repo = values.repo ?? localRepo;
-  const factoryDir = fileURLToPath(new URL('..', import.meta.url));
-  const git = (...args: string[]) => read('git', ['-C', factoryDir, ...args]);
-  const factoryRef = git('rev-parse', '--verify', `${values.ref ?? 'HEAD'}^{commit}`);
-  const templates = Object.fromEntries(CALLERS.map((name) => [name, `${git('show', `${factoryRef}:templates/${name}`)}\n`]));
+  // Which factory release to pin: --ref, else the one this CLI came in (or, in a clone, its HEAD). Never the project's git.
+  const source = factorySource(fileURLToPath(new URL('..', import.meta.url)), values, (args) => read('git', args));
   return runWizard({
     repo,
     login: read('gh', ['api', '--hostname', 'github.com', 'user', '--jq', '.login']),
-    factoryRepo: repoFromRemote(git('remote', 'get-url', 'origin')),
-    factoryRef, templates,
+    factoryRepo: source.repo,
+    factoryRef: source.ref,
     control: realControlEnv(),
     defaults: (target) => defaultsForRepository(project, localRepo, target, (question) => ui.confirm(question)),
     async credentials(target) {
