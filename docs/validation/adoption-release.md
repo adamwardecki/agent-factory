@@ -5,13 +5,20 @@ Task 5.4 of the contracts plan (`docs/superpowers/plans/2026-12-01-factory-adopt
 adopter journey on a designated disposable repository, recorded as release evidence: installation, setup verification, one
 normal reviewed PR, one recoverable setup failure, and stop and resume.
 
-## Gate status: PENDING. This is a plan; no trial has been run.
+## Gate status: PENDING. A pre-release rehearsal ran in part; no trial has passed against a release.
 
-**Nothing below was run.** There is no published release, no model usage was authorized, no workflow was dispatched and no
-repository was changed to write this page. Every trial is PENDING, and a PENDING trial is not a pass. The local journey test
-(`tests/adoption.test.ts`) drives install, failed and repaired readiness, activation, a reviewed PR through the router's
-decision core, pause, stop and retry through in-memory fakes. It proves the logic and the wording, and nothing about GitHub's
-behaviour; it is not a substitute for any trial here.
+On 2026-12-03 the owner designated a new private repository, `adamwardecki/factory-rehearsal` (a two-function Node project
+with `npm ci` and `npm test`, created for this and holding no real work), and asked for the rehearsal there. It was run against
+**an unreleased commit**, `b256b1662daa12d329a8a119b5c310e83340ba80` (the PR #3 branch), pinned with `init --ref` from a clone
+of this repository, because there is no published release: the one-line installer refuses anything but a release tag, so it
+was not run. These rows are therefore not release evidence, and the gate stays PENDING until a published release is
+rehearsed. The repository has no Claude credential (`CLAUDE_CODE_OAUTH_TOKEN` can only be created by the owner with
+`claude setup-token`), so every step that needs a model (the probe of R2, R3, R5, and R4's return to `ready-dry-run`) is
+BLOCKED, not passed.
+
+The local journey test (`tests/adoption.test.ts`) drives install, failed and repaired readiness, activation, a reviewed PR
+through the router's decision core, pause, stop and retry through in-memory fakes. It proves the logic and the wording, and
+nothing about GitHub's behaviour; it is not a substitute for any trial here.
 
 ## Before the rehearsal (all required)
 
@@ -42,15 +49,18 @@ One row per trial (add a row for each rerun). Times are UTC.
 
 | Trial | Repository | Release SHA | Source SHA | Run URLs | Started | Finished | Expected vs observed | Manual interventions | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| R1 Install | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| R2 Environment and model verification | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| R3 A normal reviewed PR | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| R4 Setup failure recovery | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| R5 Stop and resume | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| R1 Install | `adamwardecki/factory-rehearsal` (private) | `b256b16` (unreleased, PR #3 branch) | `e580d59` (before), `7fe516d` (install merge) | control init [47114464393](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47114464393), control [47114586925](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47114586925); install PR #1 | 13:17:22 | 13:20:43 | One installation PR (#1: four callers, `factory.json`, `.gitignore`), 13 labels, `FACTORY_DRY_RUN=1`, `FACTORY_SIGNING_KEY` generated. The second `init --yes` before the merge wrote nothing: secrets and variables (with `updated_at`), labels, PRs, refs and issues were identical before and after, the signing key's `updated_at` unchanged (13:18:00Z), and no `factory/install-lock` ref was left. All five `uses:` lines in the merged callers pin the full `b256b166…` SHA; no other action is referenced. After the merge, `init --yes` created control issue #2 (record rev 1, verified by the control run) and set `FACTORY_CONTROL_ISSUE=2`. Deviation: `doctor --status` has one error, the missing `CLAUDE_CODE_OAUTH_TOKEN`, so the readiness is "not assessed while the errors above remain" rather than `verification-required`. The installer was not run (no release) | Merged PR #1 by hand (the trial's step) | PARTIAL (installer not run; credential missing) |
+| R2 Environment and model verification | `adamwardecki/factory-rehearsal` | `b256b16` (unreleased) | `7fe516d` | setup [47114746402](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47114746402) | 13:20:49 | 13:21:41 | `verify-setup` without `--allow-model-usage` (stdin not a terminal): the CLI printed that the probe is not requested before the dispatch; the run passed with "environment passed, models skipped, artifact passed". The readiness is `credentials-missing`, not `verification-partial`, because a missing credential precedes the report in `cli/readiness.ts` (by design). The variables and their `updated_at` were unchanged after the run (a personal repository has no audit log API, so this is the evidence that the CLI wrote no variable). The model half, `ready-dry-run`, and the readiness after a push were not observable: `credentials-missing` hides them | None | PARTIAL; model half BLOCKED (no credential) |
+| R3 A normal reviewed PR | `adamwardecki/factory-rehearsal` | `b256b16` (unreleased) | n/a | none | n/a | n/a | Not run: every stage needs `CLAUDE_CODE_OAUTH_TOKEN` | n/a | BLOCKED (no credential) |
+| R4 Setup failure recovery | `adamwardecki/factory-rehearsal` | `b256b16` (unreleased) | `319d883` (broken test), `746feeb` (revert) | failed [47114987627](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47114987627), fixed [47115197913](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47115197913) | 13:21:50 | 13:24:29 | With the baseline test broken on `main`, the run concluded failure and `verify-setup` printed `failed: Test [tests-failed]: The configured tests fail on the default branch itself.`; no issue, PR, branch or router run was created (only issue #2, PR #1, the `main` and `factory/install` branches). After the revert the run passed (environment passed, models skipped). The headline readiness was `credentials-missing` both times (it precedes `verification-failed`), so `ready-dry-run` for the new binding was not reachable | Pushed the breaking commit and its revert (the trial's steps) | PARTIAL: failure half observed; recovery to `ready-dry-run` BLOCKED (no credential) |
+| R5 Stop and resume | `adamwardecki/factory-rehearsal` | `b256b16` (unreleased) | n/a | none | n/a | n/a | Not run: it needs an issue building, which needs `CLAUDE_CODE_OAUTH_TOKEN` | n/a | BLOCKED (no credential) |
 
 Measured from the trial's own timestamps and reports (the factory has no telemetry service): installation completion
 (yes or no), minutes from first install command to `ready-dry-run`, minutes from `agent:queued` to `ready`, the number of
-manual interventions, and the failure categories seen. PENDING until R1 to R5 are run.
+manual interventions, and the failure categories seen. From the 2026-12-03 pre-release run: installation completed (yes,
+from an unreleased commit, without the installer), about 3 minutes from the first `init --yes` to a merged install with its
+control issue, `ready-dry-run` not reached (no credential), `agent:queued` to `ready` not measured (R3 BLOCKED), two manual
+interventions (the merge, and the R4 commits the trial calls for), and one failure category seen (`tests-failed`).
 
 ## Maintainer decisions needed before a release
 
@@ -67,8 +77,8 @@ manual interventions, and the failure categories seen. PENDING until R1 to R5 ar
 ## PENDING gate index
 
 Generated by reading every other file in this directory; `tests/adoption.test.ts` recomputes it from those files and fails when
-this index drifts, so a gate that is later run must be updated in its own file and here. The rehearsal trials above (five, all
-PENDING) are counted separately and are not in these totals.
+this index drifts, so a gate that is later run must be updated in its own file and here. The rehearsal trials above (five, none
+passed against a release) are counted separately and are not in these totals.
 
 | File | PENDING | OPEN | Note |
 | --- | --- | --- | --- |
@@ -78,10 +88,10 @@ PENDING) are counted separately and are not in these totals.
 | `environment-v2.md` | 23 | 1 | gate 24 is OPEN: a maintainer decision (agent-stage install unsandboxed), not a live trial |
 | `install-apply.md` | 12 | 0 |  |
 | `release-archive.md` | 8 | 0 |  |
-| `setup-verification.md` | 22 | 0 |  |
+| `setup-verification.md` | 21 | 0 | gate 16 PASSED (2026-12-03 rehearsal) |
 | `structured-outputs.md` | 14 | 0 |  |
 | `upgrade-compatibility.md` | 10 | 0 |  |
-| **Total** | **128** | **1** | |
+| **Total** | **127** | **1** | |
 
 | File | Gate | What it checks | Status |
 | --- | --- | --- | --- |
@@ -183,7 +193,6 @@ PENDING) are counted separately and are not in these totals.
 | `setup-verification.md` | 13 | The credentialUpdatedAt field: the workflow's token cannot read GET /repos/{repo}/actions/secrets/CLAUDE_CODE_OAUTH_T... | PENDING |
 | `setup-verification.md` | 14 | The report job's Download the fixture step with continue-on-error: a deleted or missing fixture artifact yields artif... | PENDING |
 | `setup-verification.md` | 15 | Node and Python baseline trials on disposable repositories (the slice's exit condition: fresh Node and Python sandbox... | PENDING |
-| `setup-verification.md` | 16 | The run fields the CLI's provenance check reads, as the real API gives them for a dispatch of factory-setup.yml: path... | PENDING |
 | `setup-verification.md` | 17 | The runs listing filters branch=<default>&status=completed&event=workflow_dispatch and orders as the CLI assumes (it... | PENDING |
 | `setup-verification.md` | 18 | GET /repos/{repo}/actions/secrets lists updated_at for CLAUDE_CODE_OAUTH_TOKEN to the CLI's credential, in the ...Z f... | PENDING |
 | `setup-verification.md` | 19 | Retention: expired turns true on the report artifact at the repository's retention, a run whose artifacts were delete... | PENDING |

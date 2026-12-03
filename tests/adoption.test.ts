@@ -382,15 +382,22 @@ test('the runbook covers every failure code with its recovery action text, and e
   }
 });
 
-test('the docs do not claim a live gate passed, and the rehearsal is a plan with every trial PENDING', () => {
+test('the docs do not claim a live gate passed, and no rehearsal trial claims a pass without a release', () => {
   const plan = read('docs/validation/adoption-release.md');
-  assert.match(plan, /Gate status: PENDING\. This is a plan; no trial has been run/);
+  assert.match(plan, /Gate status: PENDING\. A pre-release rehearsal ran in part; no trial has passed against a release/);
   const evidence = plan.slice(plan.indexOf('## Evidence'), plan.indexOf('## Maintainer decisions'));
   const trials = evidence.split('\n').filter((l) => /^\| R[1-9] /.test(l));
   assert.equal(trials.length, 5, 'install, verification, a normal PR, a setup failure, stop and resume');
   for (const t of trials) {
     const c = cells(t);
-    assert.ok(c.length === 10 && c.slice(1).every((x) => x === 'PENDING'), `${c[0]} is not entirely PENDING: nothing was run`);
+    assert.equal(c.length, 10, `${c[0]}: ten cells`);
+    const [, , release = '', , runs = '', , , , , status = ''] = c;
+    // A trial run against an unreleased commit is at most PARTIAL; a PASS needs a published release.
+    assert.match(status, /^(PENDING|PARTIAL|BLOCKED)\b/, `${c[0]}: ${status}`);
+    if (status.startsWith('PARTIAL')) {
+      assert.match(release, /unreleased/, `${c[0]}: a partial trial names its unreleased commit`);
+      assert.match(runs, /https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+/, `${c[0]}: a partial trial links its runs`);
+    }
   }
   for (const col of ['Repository', 'Release SHA', 'Source SHA', 'Run URLs', 'Started', 'Finished', 'Expected vs observed', 'Manual interventions']) assert.ok(evidence.includes(col), col);
   // Prose that says a gate passed, unqualified. ("No gate has passed" and "until gates 1 to 8 have passed" are the true statements.)
