@@ -5,6 +5,7 @@
 
 import { stale } from './attempt.ts';
 import { type Authority, createAuthority, type Roles } from './authority.ts';
+import { CallerSyntaxError, readCallerPins } from './caller-pins.ts';
 import { isPaused } from './config.ts';
 import type { ControlState } from './control-record.ts';
 import { notBefore } from './decide.ts';
@@ -104,9 +105,11 @@ export async function checkControl(d: Pick<ControlDeps, 'gh' | 'key' | 'readCont
 }
 
 // Every factory workflow a caller pins, in the order the file names them: `uses: <owner>/<repo>/.github/workflows/<file>@<ref>`.
-// A comment is not a pin.
+// A comment is not a pin. It is the CLI's reader (caller-pins.ts), so a reference this cannot read (quoted, templated, flow style, a
+// value on another line, a tag or a branch) throws a CallerSyntaxError instead of being left out of the count: a caller with one plain
+// pin at the running commit and one of those must not read as a single healthy pin.
 export function parsePins(text: string): string[] {
-  return [...text.matchAll(/^[ \t]*(?:-[ \t]+)?uses:[ \t]*[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/\.github\/workflows\/[a-z-]+\.yml@([^\s#'"]+)/gm)].map((m) => m[1] ?? '');
+  return readCallerPins(text).map((p) => p.sha);
 }
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -136,7 +139,16 @@ export async function checkPins(gh: Gh, ref: string, factorySha: string, options
       const why = file === 'factory-control.yml' ? ': this install predates signed control; run `upgrade` to install it' : file === SETUP_CALLER ? ': this install predates setup verification; run `upgrade` to install it' : '';
       throw new ControlBlocked('pin-unreadable', `the installed caller ${file} is missing on ${ref}${why}`);
     }
-    const pins = parsePins(text);
+    let pins: string[];
+    try {
+      pins = parsePins(text);
+    } catch (err) {
+      if (!(err instanceof CallerSyntaxError)) throw err;
+      // A tag, a branch or a short SHA is a pin to something else; any other line it cannot read leaves the caller unvouched for.
+      if (err.ref === null) throw new ControlBlocked('pin-unreadable', `${file} has a reference the factory cannot read, so its pin cannot be compared with this release: ${err.message}`);
+      wrong.push(`${file} pins ${err.ref}`);
+      continue;
+    }
     if (pins.length === 0) throw new ControlBlocked('pin-unreadable', `${file} pins no factory workflow commit`);
     for (const pin of pins) if (pin !== factorySha) wrong.push(`${file} pins ${pin}`);
   }

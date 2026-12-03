@@ -1,6 +1,7 @@
 // Reads and writes on the target repo that more than one command needs: labels, variables, secrets, the callers'
 // pin, the issues in flight, and the pull request every file change goes through.
 
+import { type CallerPin, CallerSyntaxError, readCallerPins } from '../router/caller-pins.ts';
 import { LABEL_PREFIX, STAGES, stageLabel, TRIAGE_READY, TRIAGE_STOP } from '../router/config.ts';
 import { defaultBranch, type Gh, GitHubError, openIssuesWithLabel, paged, readRepoFile } from '../router/github.ts';
 import { dig, num, rows, str } from '../router/json.ts';
@@ -113,42 +114,8 @@ export async function issuesInFlight(gh: Gh): Promise<number[]> {
 // The reusable workflows the factory ships, which callers reference.
 export const FACTORY_WORKFLOWS: readonly string[] = ['router.yml', 'stage.yml', 'verify.yml', 'control.yml', 'setup.yml'];
 
-export type CallerPin = { workflow: string; repository: string; sha: string };
-
-export class CallerSyntaxError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'CallerSyntaxError';
-  }
-}
-
-// One reference as the templates write it: unquoted, a full commit SHA, at most a trailing comment.
-const STRICT_USES = /^[ \t]*(?:-[ \t]+)?uses:[ \t]+([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)\/\.github\/workflows\/([A-Za-z0-9._-]+\.yml)@([0-9a-f]{40})[ \t]*(?:#.*)?$/;
-// The same line with any other ref: named so a tag or branch gets its own message.
-const ANY_REF = /^[ \t]*(?:-[ \t]+)?uses:[ \t]+[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/\.github\/workflows\/[A-Za-z0-9._-]+\.yml@(\S+?)[ \t]*(?:#.*)?$/;
-// Anything that looks like a `uses` key (block, flow or quoted) or names a workflow path, outside a comment.
-const LOOSE_USES = /(?:^|[\s{,[])["']?uses["']?[ \t]*:|\.github\/workflows\//;
-
-// Every reusable-workflow reference of a caller, in file order. Each non-comment line that mentions `uses:` or a workflow path has
-// to be one the strict form explains: a quoted value, an expression, a flow mapping, a value on the next line, an anchor, a tag or a
-// branch is an error, because a line this cannot read is a line it cannot vouch for. A file with no reference returns [].
-export function readCallerPins(text: string): CallerPin[] {
-  const out: CallerPin[] = [];
-  for (const [i, raw] of text.split(/\r?\n/).entries()) {
-    if (/^[ \t]*#/.test(raw)) continue;
-    const strict = STRICT_USES.exec(raw);
-    if (strict?.[1] && strict[2] && strict[3]) {
-      out.push({ repository: strict[1], workflow: strict[2], sha: strict[3] });
-      continue;
-    }
-    const code = raw.replace(/[ \t]+#.*$/, '');
-    if (!LOOSE_USES.test(code)) continue;
-    const loose = ANY_REF.exec(raw);
-    if (loose?.[1]) throw new CallerSyntaxError(`line ${i + 1} references ${loose[1]}, which is not a full commit SHA: ${JSON.stringify(raw.trim().slice(0, 120))}`);
-    throw new CallerSyntaxError(`line ${i + 1} is not a reference this CLI reads (quoted, an expression, a flow mapping, an anchor or a value on another line): ${JSON.stringify(raw.trim().slice(0, 120))}`);
-  }
-  return out;
-}
+export type { CallerPin };
+export { CallerSyntaxError, readCallerPins };
 
 // The `interface:` input of every job of a caller, in file order.
 export const callerInterfaces = (text: string): number[] => [...text.matchAll(/^[ \t]+interface:[ \t]+(\d+)[ \t]*$/gm)].map((m) => Number(m[1]));

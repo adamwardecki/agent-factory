@@ -47,5 +47,5 @@ The repository defines no tag naming. Doctor treats a tag named like the pinned 
 
 ## Not covered here
 
-- `router/control.ts` `parsePins` (the runtime guard) silently skips a quoted reference, while the CLI's reader refuses it. A caller with one quoted and one plain reference is therefore read by the guard as one pin. The file is outside this task; a follow-up should make the guard refuse what the CLI refuses.
+- The runtime guard now reads every reference. `router/control.ts` `parsePins` used to skip a quoted reference silently, so a caller with one quoted and one plain reference read as one pin; it now uses the same reader as the CLI (`router/caller-pins.ts`, shared by `cli/repo.ts`), and a quoted, templated, flow-style, anchored or next-line reference makes `checkPins` refuse with `pin-unreadable` (a tag, branch or short SHA is a `pin-mismatch`). `tests/control.test.ts` covers quoted, templated and mixed references. This is unit-tested only; no live gate covers it.
 - `release.json` is unchanged: the manifest declares no capability for this task, because nothing reads one yet.

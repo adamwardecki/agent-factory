@@ -120,6 +120,29 @@ test('installed caller pins must all equal the commit the guard runs from', asyn
   assert.equal(await mismatch({ 'factory-stage.yml': stageCaller('main') }), 'pin-mismatch', 'a moving ref is not a pin');
 });
 
+test('a reference the guard cannot read blocks, even beside a readable one', async () => {
+  const at = (file: string) => `o/agent-factory/.github/workflows/${file}@${SHA}`;
+  const blocked = async (text: string) => reason(checkPins(world(state('building'), { pins: { 'factory-stage.yml': text } }).gh, 'main', SHA));
+  const plain = `jobs:\n  a:\n    uses: ${at('stage.yml')}\n`;
+  assert.equal(await blocked(plain), 'allowed');
+  // Quoted, templated and flow-style references were skipped by the old reader, so a caller with one plain reference at the running pin
+  // and one of these read as a single, healthy pin.
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub expression, written into a caller
+  const templated = 'jobs:\n  b:\n    uses: ${{ vars.REF }}\n';
+  const cases: [string, string][] = [
+    ['a double-quoted reference', `${plain}  b:\n    uses: "o/agent-factory/.github/workflows/verify.yml@${OTHER_SHA}"\n`],
+    ['a single-quoted reference', `${plain}  b:\n    uses: 'o/agent-factory/.github/workflows/verify.yml@${OTHER_SHA}'\n`],
+    ['a templated reference', `${plain}${templated.replace('jobs:\n', '')}`],
+    ['a flow mapping', `${plain}  b: { uses: o/agent-factory/.github/workflows/verify.yml@${OTHER_SHA} }\n`],
+    ['a value on the next line', `${plain}  b:\n    uses:\n      o/agent-factory/.github/workflows/verify.yml@${OTHER_SHA}\n`],
+    ['an anchor', `${plain}  b:\n    uses: &ref o/agent-factory/.github/workflows/verify.yml@${OTHER_SHA}\n`],
+  ];
+  for (const [what, text] of cases) assert.equal(await blocked(text), 'pin-unreadable', what);
+  await assert.rejects(checkPins(world(state('building'), { pins: { 'factory-stage.yml': cases[0]?.[1] ?? '' } }).gh, 'main', SHA), /factory-stage\.yml.*line 5/s);
+  assert.equal(await blocked(`${plain}  b:\n    uses: "o/agent-factory/.github/workflows/verify.yml@${SHA}"\n`), 'pin-unreadable', 'quoted at the right pin is still unread, never assumed');
+  assert.equal(await blocked(`${plain}  b:\n    uses: ${at('verify.yml')} # the same pin\n`), 'allowed', 'a trailing comment is fine');
+});
+
 test('the setup caller is checked when installed and never required: an established install keeps working without it', async () => {
   const setup = (sha: string) => `name: factory-setup\njobs:\n  setup:\n    uses: o/agent-factory/.github/workflows/setup.yml@${sha}\n`;
   const mismatch = async (pins: Record<string, string | null>, options?: { requireSetup?: boolean }) => reason(checkPins(world(state('building'), { pins }).gh, 'main', SHA, options));
@@ -146,11 +169,12 @@ test('a pin change while the job runs blocks the next guard', async () => {
   assert.equal(await reason(guardPublication(input(), c.deps)), 'pin-mismatch');
 });
 
-test('parsePins reads every workflow pin line and nothing else', () => {
+test('parsePins reads every workflow pin line, refuses what it cannot read and ignores comments', () => {
   assert.deepEqual(parsePins(stageCaller(SHA, OTHER_SHA)), [SHA, OTHER_SHA]);
   assert.deepEqual(parsePins('# uses: o/agent-factory/.github/workflows/router.yml@aaaa\nname: x\n'), [], 'a comment is not a pin');
-  assert.deepEqual(parsePins("    uses: o/agent-factory/.github/workflows/router.yml@main # v1\n"), ['main']);
-  assert.deepEqual(parsePins('    uses: actions/checkout@abc\n'), [], 'only the factory workflows');
+  assert.throws(() => parsePins('    uses: o/agent-factory/.github/workflows/router.yml@main # v1\n'), /references main, which is not a full commit SHA/);
+  assert.throws(() => parsePins(`    uses: "o/agent-factory/.github/workflows/router.yml@${SHA}"\n`), /not a reference/);
+  assert.deepEqual(parsePins('name: x\n'), []);
 });
 
 test('a new authorized stop rejects publication before the sweep has reconciled it', async () => {
