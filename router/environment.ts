@@ -98,12 +98,113 @@ export function environmentDigest(env: Environment): string {
 // What a passing run does not show. A version-1 pip install without hashes resolves whatever is newest, so passing it
 // today says nothing about the packages the next run installs. It is a warning on the report, never a failure.
 export function environmentWarnings(env: Environment): string[] {
-  if (!env.legacy) return [];
+  // Version 2 promises a frozen install, which the dependency policy (router/dependencies.ts) enforces before every build, fix and
+  // verify run. A passing setup verification of one that is not frozen would claim a readiness every stage then rejects, so it says so.
+  if (!env.legacy) return frozenInstallProblems(env).map((why) => `Configuration version 2 needs a frozen install, and every build, fix and verify run is rejected until the install is one: ${why}.`);
   // Every command that installs, each judged on its own: a hashed install does not vouch for another one. `pip`, `pip3`,
   // `pip3.11`, `python -m pip`, a path to one, or one inside `(...)` or a quoted `sh -c '...'` all match.
   const installs = [env.commands.install, ...env.setup].filter((c): c is string => c !== null);
   if (!installs.some((c) => /\bpip[0-9.]*\s+install\b/.test(c) && !/--require-hashes\b/.test(c))) return [];
   return ['The install runs pip without --require-hashes (configuration version 1), so dependency resolution is not reproducible: a passing install does not show that the same packages will be installed again.'];
+}
+
+// What a version-2 install command must be for the dependency policy (spec section 5): npm installs from the lockfile (`npm ci`)
+// and pip installs hashed requirements files (`--require-hashes`, nothing named on the command line). The command is read as
+// text and never run; one that cannot be read with confidence is a problem too, since a pass would claim a frozen install the
+// factory has not seen. Version 1 keeps every command it had (an empty list), and so does an environment with no install command.
+// Setup scripts are not read: only the files listed in `setup` are pinned, and what they run is theirs (see docs/validation).
+const OTHER_MANAGERS = /(?:^|[\s;&|(`'"=/])(?:yarn|pnpm|bun|bunx|poetry|pipenv|pdm|conda|mamba|uv|pipx|pip-sync|pip-compile)(?=$|[\s;&|)`'"])/;
+// The characters of a command that can be read with confidence: words, paths, assignments and the chaining operators.
+const READABLE = /^[A-Za-z0-9_\s./@=:,+-]*$/;
+const NPM_FROZEN = new Set(['ci', 'clean-install', 'ic', 'install-clean', 'isntall-clean', 'cit', 'install-ci-test']);
+const NPM_HARMLESS = new Set(['rebuild', 'rb', 'run', 'run-script', 'rum', 'urn', 'test', 'tst', 't', 'start', 'stop', 'restart', 'exec', 'x', 'ls', 'list', 'll', 'la', 'view', 'version', 'pack']);
+const NPM_VALUE_FLAGS = new Set(['--prefix', '-C', '--workspace', '-w', '--loglevel', '--omit', '--include', '--cache']);
+const NPM_REFUSED_FLAGS = /^--(?:registry|userconfig|globalconfig|package-lock=false|no-package-lock|force|legacy-bundling|lockfile-version|save|save-dev|no-save)\b/;
+const PIP_FLAGS = new Set(['--require-hashes', '--no-deps', '--no-cache-dir', '-q', '--quiet', '-v', '--verbose', '--disable-pip-version-check', '--prefer-binary', '--no-input']);
+const PIP_VALUE_FLAGS = new Set(['-r', '--requirement', '-c', '--constraint', '--only-binary', '--no-binary', '--progress-bar']);
+const PIP_READ_ONLY = new Set(['list', 'freeze', 'check', 'show']);
+
+function npmProblem(args: readonly string[]): string | null {
+  let sub: string | null = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? '';
+    if (NPM_REFUSED_FLAGS.test(a)) return `the npm flag ${a} changes where packages come from or what is locked`;
+    if (a.startsWith('-')) {
+      if (NPM_VALUE_FLAGS.has(a)) i++;
+    } else sub ??= a;
+  }
+  if (sub === null || NPM_FROZEN.has(sub) || NPM_HARMLESS.has(sub)) return null;
+  return `npm ${sub} can change what is installed: use \`npm ci\``;
+}
+
+function pipProblem(args: readonly string[]): string | null {
+  const at = args.findIndex((a) => !a.startsWith('-'));
+  const sub = args[at];
+  if (sub === undefined || PIP_READ_ONLY.has(sub)) return null;
+  if (sub !== 'install') return `pip ${sub} is not a hashed install of requirements files`;
+  let hashes = false;
+  let files = 0;
+  const rest = args.slice(at + 1);
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i] ?? '';
+    const eq = a.startsWith('--') ? a.indexOf('=') : -1;
+    const flag = eq < 0 ? a : a.slice(0, eq);
+    if (flag === '--require-hashes') hashes = true;
+    else if (/^-[rc]./.test(a)) files += a.startsWith('-r') ? 1 : 0; // attached value: -rfile
+    else if (PIP_VALUE_FLAGS.has(flag)) {
+      if (flag === '-r' || flag === '--requirement') files++;
+      if (eq < 0) i++;
+    } else if (!PIP_FLAGS.has(flag)) {
+      return a.startsWith('-') ? `the pip option ${a} is not supported with hashed requirements` : `pip installs ${JSON.stringify(a.slice(0, 40))} directly: only hashed requirements files are supported`;
+    }
+  }
+  if (!hashes) return 'pip install without --require-hashes does not install what the requirements files pin';
+  if (files === 0) return 'pip install --require-hashes names no requirements file (-r)';
+  return null;
+}
+
+// The requirements and constraints files a pip install in the command names (-r, -c, their long forms and the attached form), read
+// loosely: it finds them in a quoted `bash -c '...'` too. For version 1 it only widens what the dependency policy compares.
+export function pipRequirementFiles(command: string): string[] {
+  const files = new Set<string>();
+  for (const install of command.matchAll(/\bpip[0-9.]*\s+(?:-\S+\s+)*install\b([^;&|\n'"`]*)/g)) {
+    const tokens = (install[1] ?? '').trim().split(/\s+/);
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i] ?? '';
+      const value = /^(?:--requirement|--constraint)=(.+)$/.exec(t)?.[1] ?? /^-[rc](.+)$/.exec(t)?.[1] ?? (/^(?:-r|-c|--requirement|--constraint)$/.test(t) ? tokens[++i] : undefined);
+      if (value) files.add(value);
+    }
+  }
+  return [...files];
+}
+
+export function frozenInstallProblems(env: Environment): string[] {
+  const command = env.commands.install;
+  if (env.legacy || command === null || command.trim() === '') return [];
+  const problems: string[] = [];
+  if (OTHER_MANAGERS.test(command)) problems.push('the install command uses a package manager other than npm and pip, which configuration version 2 does not support');
+  const mentions = /\b(?:npm|pip[0-9.]*)\b/.test(command);
+  if (mentions && !READABLE.test(command.replace(/&&|\|\||[;&|]/g, ' '))) {
+    problems.push('the install command is too complex to verify as a frozen install (quotes, substitutions and subshells are not read): write plain `npm ci` or `pip install --require-hashes -r <file>` steps');
+    return problems;
+  }
+  for (const segment of command.split(/&&|\|\||;|\||&|\n/)) {
+    const tokens = segment.trim().split(/\s+/).filter((t) => t !== '');
+    while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0] ?? '')) {
+      // The settings of npm and pip are the same flags in another spelling (a registry, a lockfile switch, a hash requirement).
+      if (/^(?:npm_config_|pip_)/i.test(tokens[0] ?? '')) problems.push(`the install command sets ${(tokens[0] ?? '').split('=')[0]}, a package-manager setting that is not a frozen install`);
+      tokens.shift();
+    }
+    const [head = '', ...rest] = tokens;
+    const name = head.split('/').pop() ?? '';
+    let why: string | null | undefined;
+    if (name === 'npm') why = npmProblem(rest);
+    else if (/^pip[0-9.]*$/.test(name)) why = pipProblem(rest);
+    else if (/^python[0-9.]*$/.test(name) && rest[0] === '-m' && rest[1] === 'pip') why = pipProblem(rest.slice(2));
+    else if (/\b(?:npm|pip[0-9.]*)\b/.test(segment)) why = `${JSON.stringify(segment.trim().slice(0, 60))} runs npm or pip in a way that is not read as a frozen install`;
+    if (why) problems.push(why);
+  }
+  return problems;
 }
 
 // Runs a phase's steps in order and stops at the first failure: install alone, or typecheck, lint and test. `only` narrows

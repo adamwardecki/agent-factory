@@ -150,7 +150,12 @@ test('a legacy pip install warns about reproducibility and still passes otherwis
   // A hash-checked install, a different manager or a non-legacy environment makes no such claim.
   assert.deepEqual(environmentWarnings({ ...pip, commands: { ...pip.commands, install: 'pip install --require-hashes -r requirements.txt' } }), []);
   assert.deepEqual(environmentWarnings(env), []);
-  assert.deepEqual(environmentWarnings({ ...pip, legacy: false }), []);
+  assert.deepEqual(environmentWarnings({ ...pip, legacy: false, commands: { ...pip.commands, install: 'pip install --require-hashes -r requirements.txt' } }), [], 'a frozen version-2 install says nothing');
+  // Version 2 promises a frozen install, so a passing setup verification of one that is not is told so (the dependency policy rejects every run).
+  const unfrozen = environmentWarnings({ ...pip, legacy: false });
+  assert.equal(unfrozen.length, 1);
+  assert.match(unfrozen[0] ?? '', /frozen install/);
+  assert.match(unfrozen[0] ?? '', /require-hashes/);
   for (const install of ['python -m pip install -r r.txt', '.venv/bin/pip3 install -e .', 'python -m venv .venv && .venv/bin/pip install -r requirements.txt']) {
     assert.equal(environmentWarnings({ ...pip, commands: { ...pip.commands, install } }).length, 1, install);
   }

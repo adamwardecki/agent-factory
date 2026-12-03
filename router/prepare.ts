@@ -7,8 +7,10 @@
 //   4. When the caller names the running factory commit (FACTORY_SHA), refuses while the factory is paused or its control
 //      cannot be read, or an installed caller pins another commit: the agent never starts, instead of running for an hour
 //      to be stopped by the publisher's guard. That check only saves the run; the publisher's guard decides.
+//   5. For verify and fix, compares the gated PR head's dependency inputs with the baseline (router/dependencies.ts) in the clone at
+// REPO_DIR, and releases nothing when they differ (the dependency-change output).
 // Env: GITHUB_TOKEN, GITHUB_REPOSITORY, FACTORY_SIGNING_KEY, FACTORY_AUTH_MODE, GITHUB_OUTPUT, and optionally FACTORY_SHA,
-// FACTORY_PAUSED and FACTORY_CONTROL_ISSUE.
+// FACTORY_PAUSED, FACTORY_CONTROL_ISSUE and REPO_DIR (required by verify and fix).
 
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,9 +18,11 @@ import { stale } from './attempt.ts';
 import { createAuthority } from './authority.ts';
 import { ATTEMPT, branchFor, CONFIG_PATH, RUN_WORKFLOWS, type RunWorkflow } from './config.ts';
 import { buildContext, ciRunId, gatedHead, noteCandidates } from './context.ts';
+import { type Git, gitIn } from './contract.ts';
 import { ControlBlocked, checkControl, checkPins } from './control.ts';
 import { readControl } from './control-record.ts';
-import { agentBlockers, canonicalJson, environmentDigest, normalizeEnvironment } from './environment.ts';
+import { checkDependencyPolicy, checkInstallPolicy, type DependencyVerdict } from './dependencies.ts';
+import { agentBlockers, canonicalJson, type Environment, environmentDigest, normalizeEnvironment } from './environment.ts';
 import { branchHead, client, collaboratorRole, commentEditors, defaultBranch, type Gh, listComments, listReviewComments, listReviews, readRepoFile } from './github.ts';
 import type { FactoryState } from './markers.ts';
 import { parseAuthMode, parseRepoConfig, type RepoConfig } from './repo-config.ts';
@@ -104,6 +108,20 @@ export function outputs(p: Prepared, config: RepoConfig): Record<string, string>
   });
 }
 
+// The dependency policy (router/dependencies.ts) for the stage that is about to start, before any output that starts it is released. Verify
+// and fix run the gated head's code (verify installs it, fix tests it), so that head is compared with the baseline in `git`, a clone
+// of the repository that is only read; a build starts from the default branch and has no head, so only its install command is held to
+// the rules; plan and review run no repository command. A verdict is `ok:false` only for something found: a clone that is missing or
+// a commit it does not have throws, so that "could not check" never reads as a pass or as a change. An approval of the plan or of the
+// diff is not consulted: it is a risky-path decision, and this is not one.
+export function dependencyGate(workflow: RunWorkflow, state: FactoryState, baseSha: string, env: Environment, git: Git | null): DependencyVerdict {
+  if (workflow === 'plan' || workflow === 'review') return { ok: true };
+  const head = gatedHead(state, workflow);
+  if (head === null) return checkInstallPolicy(env);
+  if (git === null) throw new Error(`the ${workflow} stage needs a clone of the repository (REPO_DIR) to check the PR head's dependencies, and none was given`);
+  return checkDependencyPolicy(git, baseSha, head, env);
+}
+
 async function context(gh: Gh, issue: number, key: string, p: Prepared, config: RepoConfig, comments: Awaited<ReturnType<typeof listComments>>): Promise<string | null> {
   if (p.workflow === 'plan' || p.workflow === 'verify') return null;
   const pr = p.state.pr;
@@ -163,7 +181,17 @@ async function main(): Promise<void> {
   if (!baseSha) throw new Error(`the default branch ${ref} has no head`);
   const p: Prepared = { workflow, attempt, defaultBranch: ref, baseSha, branchSha: await branchHead(gh, branchFor(issue)), state };
 
-  appendFileSync(outputFile, Object.entries(outputs(p, config)).map(([k, v]) => `${k}=${v}\n`).join(''));
+  const released = outputs(p, config);
+  // Before anything that starts the stage is released. A rejection is not a refusal (nothing resumes it) and not a failed command: it
+  // sets its own flag, the workflow fails the step the router classifies it by (FAILURE_STEPS.dependencyChange), and no later job runs.
+  const repoDir = process.env.REPO_DIR;
+  const verdict = dependencyGate(workflow, state, baseSha, normalizeEnvironment(config), repoDir ? gitIn(repoDir) : null);
+  if (!verdict.ok) {
+    console.log(`::error::${verdict.reason}`);
+    appendFileSync(outputFile, 'dependency-change=true\n');
+    return;
+  }
+  appendFileSync(outputFile, Object.entries(released).map(([k, v]) => `${k}=${v}\n`).join(''));
   mkdirSync(outDir, { recursive: true });
   for (const f of ['context.md', 'ci-run-id']) rmSync(join(outDir, f), { force: true });
   const md = await context(gh, issue, key, p, config, comments);

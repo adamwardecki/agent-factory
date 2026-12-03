@@ -1267,6 +1267,24 @@ test('install failure blocks without fix', () => {
   assert.match(comments(a)[0] ?? '', /https:\/\/example\.test\/runs\//, 'the run link');
 });
 
+test('a dependency change blocks as environment from verify and from fix, and spends neither a fix round nor an attempt', () => {
+  const verifyA = finished(snap(st('ci', { pr: 51, gatedSha: HEAD, round: 1 }), { pr: pr() }), failedRun('verify', 'dependency-policy', 'Dependency change rejected'));
+  const fixA = finished(snap(st('fixing', { pr: 51, gatedSha: HEAD, round: 2, attempts: 1, fixReason: 'ci' }), { pr: pr() }), failedRun('fix', 'dependency-policy', 'Dependency change rejected'));
+  for (const [what, a, round, attempts] of [['verify', verifyA, 1, 0], ['fix', fixA, 2, 1]] as const) {
+    const saved = saves(a)[0];
+    assert.equal(saved?.stage, 'blocked', what);
+    assert.equal(saved?.blockedFor, 'environment', what);
+    assert.equal(saved?.round, round, `${what}: no fix round spent`);
+    assert.ok((saved?.attempts ?? 99) <= attempts, `${what}: no attempt spent`);
+    assert.equal(saved?.waits, undefined, `${what}: nothing to wait for`);
+    assert.deepEqual(dispatches(a), [], `${what}: the fixer is not started`);
+    assert.equal(saved?.failure?.code, 'dependency-policy', what);
+    assert.match(comments(a)[0] ?? '', /does not change dependencies/, what);
+    assert.match(comments(a)[0] ?? '', /no fix round was spent/i, what);
+    assert.match(comments(a)[0] ?? '', /https:\/\/example\.test\/runs\//, what);
+  }
+});
+
 test('test failure enters fixing', () => {
   const a = finished(VERIFYING(), failedRun('verify', 'tests-failed', 'Test'));
   const saved = saves(a)[0];

@@ -10,6 +10,7 @@ import type { Roles } from '../router/authority.ts';
 import { ContractError, type Git } from '../router/contract.ts';
 import { ControlBlocked } from '../router/control.ts';
 import type { ControlState } from '../router/control-record.ts';
+import type { Environment } from '../router/environment.ts';
 import { type Gh, GitHubError } from '../router/github.ts';
 import { dig, str } from '../router/json.ts';
 import { type FactoryState, renderState } from '../router/markers.ts';
@@ -23,6 +24,9 @@ const A = 'mhs1abc';
 const SHA = (c: string) => c.repeat(40);
 const FACTORY = SHA('f');
 const ALICE: Roles = { queue: [{ login: 'alice' }], approve: [{ login: 'alice' }] };
+// What prepare derived for a repository with no configuration of its own: the bundles here (fakes) carry no commits for the dependency
+// policy to read. tests/dependencies.test.ts runs the policy against real commits.
+const ENV: Environment = { workingDirectory: '.', runtimes: { node: '24.x', python: null }, packageManager: null, setup: [], commands: { install: 'npm ci', test: 'npm test', lint: null, typecheck: null, testFile: null }, dependencyPolicy: 'unchanged', legacy: true };
 const BRIEF = '<!-- factory:brief v1 -->\n## Agent Brief\n\n**Touches:**\n- `docs/a.md`';
 
 const input = (stage: PublishInput['stage'], extra: Partial<PublishInput> = {}): PublishInput => ({
@@ -142,7 +146,7 @@ test('malformed output makes zero remote writes, whichever file is wrong', () =>
     [input('fix', { pr: 51, gatedSha: SHA('a') }), { 'branch.bundle': 'x' }, /fix\.md/],
     [input('fix', { pr: 51, gatedSha: SHA('a') }), { 'fix.md': '  ', 'branch.bundle': 'x' }, /empty/],
   ];
-  for (const [i, content, why] of cases) assert.throws(() => collect(i, KEY, files(content), git.git), why);
+  for (const [i, content, why] of cases) assert.throws(() => collect(i, KEY, files(content), git.git, ENV), why);
   // collect never touches the remote: it only verifies and imports the bundle.
   assert.deepEqual(git.pushes(), []);
   assert.ok(git.calls.every((c) => !c.includes('origin')));
@@ -153,11 +157,11 @@ test('a bad bundle fails before the text that came with it is published', () => 
     if (args[0] === 'bundle') throw new Error('bad bundle');
     return '';
   };
-  assert.throws(() => collect(input('build'), KEY, files({ 'pr.md': 'Title\n\nBody.', 'branch.bundle': 'x' }), git), /does not verify/);
+  assert.throws(() => collect(input('build'), KEY, files({ 'pr.md': 'Title\n\nBody.', 'branch.bundle': 'x' }), git, ENV), /does not verify/);
 });
 
 test('publication after /stop: a run whose attempt is no longer current writes nothing', async () => {
-  const w = collect(input('build'), KEY, files({ 'pr.md': 'Add a thing\n\nBody.', 'branch.bundle': 'x' }), fakeGit(SHA('c')).git);
+  const w = collect(input('build'), KEY, files({ 'pr.md': 'Add a thing\n\nBody.', 'branch.bundle': 'x' }), fakeGit(SHA('c')).git, ENV);
   for (const now of [state('blocked', { blockedFrom: 'building', blockedFor: 'stop', attempt: undefined }), state('building', { attempt: 'newer1' }), state('ci'), null]) {
     const g = fakeGh(now);
     const git = fakeGit(SHA('c'));
@@ -168,7 +172,7 @@ test('publication after /stop: a run whose attempt is no longer current writes n
 });
 
 test('a /stop that lands between two writes stops before the second', async () => {
-  const w = collect(input('build'), KEY, files({ 'pr.md': 'Add a thing\n\nBody.', 'branch.bundle': 'x' }), fakeGit(SHA('c')).git);
+  const w = collect(input('build'), KEY, files({ 'pr.md': 'Add a thing\n\nBody.', 'branch.bundle': 'x' }), fakeGit(SHA('c')).git, ENV);
   const g = fakeGh(state('building'));
   const base = fakeGit(SHA('c'));
   const git: Git = (args) => {
@@ -193,7 +197,7 @@ test('build pushes with a lease on the head prepare saw, or on the branch not ex
   const run = async (branchSha: string | null) => {
     const i = input('build', { branchSha });
     const git = fakeGit(SHA('c'), branchSha ?? '');
-    await publish(i, collect(i, KEY, files({ 'pr.md': 'Add a thing\n\nBody.', 'branch.bundle': 'x' }), git.git), deps(fakeGh(state('building')), git.git));
+    await publish(i, collect(i, KEY, files({ 'pr.md': 'Add a thing\n\nBody.', 'branch.bundle': 'x' }), git.git, ENV), deps(fakeGh(state('building')), git.git));
     return git.pushes()[0];
   };
   assert.deepEqual(await run(null), ['push', '-q', '--force-with-lease=refs/heads/factory/issue-7:', 'origin', `${SHA('c')}:refs/heads/factory/issue-7`]);
@@ -204,7 +208,7 @@ test('a fix builds on the gated head, a rebase on the default branch, and both l
   const content = { 'fix.md': 'Fixed the null check.', 'branch.bundle': 'x' };
   const bases = (fixReason: PublishInput['fixReason']) => {
     const git = fakeGit(SHA('c'));
-    const w = collect(input('fix', { pr: 51, gatedSha: SHA('a'), fixReason }), KEY, files(content), git.git);
+    const w = collect(input('fix', { pr: 51, gatedSha: SHA('a'), fixReason }), KEY, files(content), git.git, ENV);
     const push = w.find((x): x is Extract<Write, { kind: 'push' }> => x.kind === 'push');
     return { base: git.calls.find((c) => c[0] === 'merge-base')?.[2], expect: push?.expect };
   };
@@ -229,7 +233,7 @@ test('a review is stamped with the commit prepare recorded, whatever the agent w
 
 test('running the job again for the same attempt writes nothing twice', async () => {
   const build = input('build');
-  const w = collect(build, KEY, files({ 'pr.md': 'Add a thing\n\nBody.', 'branch.bundle': 'x' }), fakeGit(SHA('c')).git);
+  const w = collect(build, KEY, files({ 'pr.md': 'Add a thing\n\nBody.', 'branch.bundle': 'x' }), fakeGit(SHA('c')).git, ENV);
   // Second run: the branch already has the tip and the PR is open, so the push is skipped and the PR updated.
   const g = fakeGh(state('building'), { openPull: 51 });
   const git = fakeGit(SHA('c'), SHA('c'));
@@ -262,7 +266,7 @@ test('pause between two writes stops the second: the label never follows the com
 
 test('a pause that lands while the PR is being updated stops the update', async () => {
   const build = input('build');
-  const w = collect(build, KEY, files({ 'pr.md': 'Add a thing\n\nBody.', 'branch.bundle': 'x' }), fakeGit(SHA('c')).git);
+  const w = collect(build, KEY, files({ 'pr.md': 'Add a thing\n\nBody.', 'branch.bundle': 'x' }), fakeGit(SHA('c')).git, ENV);
   let paused = false;
   const g = fakeGh(state('building'), { openPull: 51, onRead: (path) => {
       if (path.includes('/pulls?state=open')) paused = true;
@@ -275,7 +279,7 @@ test('a pause that lands while the PR is being updated stops the update', async 
 
 test('a pause that lands between reading the remote and pushing stops the push', async () => {
   const build = input('build');
-  const w = collect(build, KEY, files({ 'pr.md': 'Add a thing\n\nBody.', 'branch.bundle': 'x' }), fakeGit(SHA('c')).git);
+  const w = collect(build, KEY, files({ 'pr.md': 'Add a thing\n\nBody.', 'branch.bundle': 'x' }), fakeGit(SHA('c')).git, ENV);
   const g = fakeGh(state('building'));
   let paused = false;
   const base = fakeGit(SHA('c'));
@@ -291,7 +295,7 @@ test('a pause that lands between reading the remote and pushing stops the push',
 
 test('a pause that lands after the push stops the PR: the push in flight completes, the rest does not', async () => {
   const build = input('build');
-  const w = collect(build, KEY, files({ 'pr.md': 'Add a thing\n\nBody.', 'branch.bundle': 'x' }), fakeGit(SHA('c')).git);
+  const w = collect(build, KEY, files({ 'pr.md': 'Add a thing\n\nBody.', 'branch.bundle': 'x' }), fakeGit(SHA('c')).git, ENV);
   const g = fakeGh(state('building'));
   let paused = false;
   const base = fakeGit(SHA('c'));
@@ -319,7 +323,7 @@ test('a new authorized /stop blocks publication before any sweep has reconciled 
 
 test('an installed caller pin that changes during the run blocks the writes that follow it', async () => {
   const build = input('build');
-  const w = collect(build, KEY, files({ 'pr.md': 'Add a thing\n\nBody.', 'branch.bundle': 'x' }), fakeGit(SHA('c')).git);
+  const w = collect(build, KEY, files({ 'pr.md': 'Add a thing\n\nBody.', 'branch.bundle': 'x' }), fakeGit(SHA('c')).git, ENV);
   const g = fakeGh(state('building'));
   const base = fakeGit(SHA('c'));
   const git: Git = (args) => {
@@ -369,7 +373,7 @@ test('the captured FACTORY_PAUSED value pauses a job even when the record says r
 });
 
 test('the PR body closes its issue, names the attempt, and is inert otherwise', () => {
-  const w = collect(input('build'), KEY, files({ 'pr.md': 'Add a thing\n\nThanks @alice. Fixes #99.', 'branch.bundle': 'x' }), fakeGit(SHA('c')).git);
+  const w = collect(input('build'), KEY, files({ 'pr.md': 'Add a thing\n\nThanks @alice. Fixes #99.', 'branch.bundle': 'x' }), fakeGit(SHA('c')).git, ENV);
   const pull = w.find((x): x is Extract<Write, { kind: 'pull' }> => x.kind === 'pull');
   assert.ok(pull && verify(KEY, 7, 'pr', pull.body));
   assert.match(pull.body, /\n\nCloses #7\n<!-- factory:attempt mhs1abc -->/);

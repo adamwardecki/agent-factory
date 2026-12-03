@@ -79,6 +79,14 @@ test('waiting for approval names the role that can approve, and links the plan',
   assert.match(diff.nextAction ?? '', /checked again/);
 });
 
+test('a blocked dependency change says what the factory does and does not do', () => {
+  const s = state('blocked', { blockedFrom: 'ci', blockedFor: 'environment', failure: failureOf('dependency-policy', { failedStep: 'Dependency change rejected', summary: 'The branch changes dependency inputs, so no branch code was run.', recoveryAction: 'resolve-dependencies' }) });
+  const view = projectStatus(s, null);
+  assert.match(view.reason ?? '', /Failed step: Dependency change rejected/);
+  assert.ok((view.nextAction ?? '').includes(RECOVERY_TEXT['resolve-dependencies']));
+  assert.match(view.nextAction ?? '', /no fix round was spent/i);
+});
+
 test('blocked setup names the failed step, the factory recovery text, and says no fix round was spent', () => {
   const s = state('blocked', { blockedFrom: 'ci', blockedFor: 'environment', failure: failureOf('install') });
   const view = projectStatus(s, null);

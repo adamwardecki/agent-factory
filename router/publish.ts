@@ -17,10 +17,11 @@
 import { appendFileSync, lstatSync, readFileSync, type Stats } from 'node:fs';
 import { join } from 'node:path';
 import { ATTEMPT, branchFor, ROUTER_LOGIN, STAGE_WORKFLOWS, type StageWorkflow } from './config.ts';
-import { ContractError, checkBundle, checkPlan, checkReview, checkText, type Git, gitIn, inert, MAX_BUNDLE_BYTES, MAX_TEXT, splitPr } from './contract.ts';
+import { type BundleOptions, ContractError, checkBundle, checkPlan, checkReview, checkText, type Git, gitIn, inert, MAX_BUNDLE_BYTES, MAX_TEXT, splitPr } from './contract.ts';
 import { ControlBlocked, type ControlDeps } from './control.ts';
 import { loadControlRoles } from './control-main.ts';
 import { readControl } from './control-record.ts';
+import { type Environment, parseEnvironment } from './environment.ts';
 import { addLabel, client, createComment, createPull, findOpenPull, listComments, listReviews, postReview, updatePull } from './github.ts';
 import { attemptOf, FIX_REASONS, type FixReason, parseReview, stampReview, withAttempt } from './markers.ts';
 import { guardedGh, guardPublication, type MutationGuard } from './mutations.ts';
@@ -81,13 +82,21 @@ export type Write =
 
 const SHA = /^[0-9a-f]{40}$/;
 
-function bundleTip(files: Files, git: Git, base: string, carried: string | null = null): string {
+function bundleTip(files: Files, git: Git, base: string, opts: BundleOptions): string {
   if (files.size('branch.bundle') > MAX_BUNDLE_BYTES) throw new ContractError(`branch.bundle is larger than ${MAX_BUNDLE_BYTES} bytes`);
-  return checkBundle(git, files.path('branch.bundle'), base, { carried }).tip;
+  return checkBundle(git, files.path('branch.bundle'), base, opts).tip;
+}
+
+// The dependency policy for the commits of a bundle (build, fix): without the environment it cannot be applied, and a bundle that
+// was not checked is not published.
+function dependencyGate(i: PublishInput, environment: Environment | undefined): NonNullable<BundleOptions['dependencies']> {
+  if (!environment) throw new Error(`the ${i.stage} stage has no environment recorded, so the commits' dependencies cannot be checked and nothing is published`);
+  return { baseline: i.baseSha, environment };
 }
 
 // Everything the stage will write, or a ContractError. No network, no remote change.
-export function collect(i: PublishInput, key: string, files: Files, git: Git): Write[] {
+// `environment` is the one prepare normalized from the default branch (a job output): build and fix need it, for the dependency policy.
+export function collect(i: PublishInput, key: string, files: Files, git: Git, environment?: Environment): Write[] {
   const branch = branchFor(i.issue);
   const signed = (kind: SigKind, text: string) => sign(key, i.issue, kind, withAttempt(text, i.attempt));
   switch (i.stage) {
@@ -101,7 +110,7 @@ export function collect(i: PublishInput, key: string, files: Files, git: Git): W
     }
     case 'build': {
       const { title, body } = splitPr(files.read('pr.md'));
-      const tip = bundleTip(files, git, i.baseSha);
+      const tip = bundleTip(files, git, i.baseSha, { dependencies: dependencyGate(i, environment) });
       return [
         // The lease is on the head prepare saw: a retry must not replace commits someone pushed while the builder ran.
         { kind: 'push', branch, tip, expect: i.branchSha },
@@ -120,7 +129,7 @@ export function collect(i: PublishInput, key: string, files: Files, git: Git): W
       const note = inert(checkText(files.read('fix.md'), 'fix.md'));
       // A fix builds on the head the router checked, unless it is a rebase onto the default branch.
       const rebase = i.fixReason === 'rebase';
-      const tip = bundleTip(files, git, rebase ? i.baseSha : i.gatedSha, rebase ? i.gatedSha : null);
+      const tip = bundleTip(files, git, rebase ? i.baseSha : i.gatedSha, { carried: rebase ? i.gatedSha : null, dependencies: dependencyGate(i, environment) });
       return [
         { kind: 'push', branch, tip, expect: i.gatedSha },
         { kind: 'comment', on: i.pr, sig: 'fix', body: signed('fix', note) },
@@ -241,7 +250,8 @@ async function main(): Promise<void> {
   const key = need('FACTORY_SIGNING_KEY');
   const files = fsFiles(out);
   const git = gitIn(need('REPO_DIR'));
-  const writes = collect(input, key, files, git);
+  const needsEnvironment = input.stage === 'build' || input.stage === 'fix';
+  const writes = collect(input, key, files, git, needsEnvironment ? parseEnvironment(need('ENVIRONMENT')) : undefined);
   const gh = client(need('GITHUB_TOKEN'), need('GITHUB_REPOSITORY'));
   // Who may /stop comes from factory.json on the default branch; with no roles a stop cannot be recognised, so nothing is
   // published.

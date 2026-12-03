@@ -16,6 +16,9 @@ inputs:
   gated-sha: { required: false, default: '' }
   pr: { required: false, default: '' }
   fix-reason: { required: false, default: '' }
+  # The normalized environment prepare derived from the default branch (build and fix): the dependency policy for the bundle's
+  # commits reads its install command and version from here, not from a second reading of the config.
+  environment: { required: false, default: '' }
 outputs:
   # 'true' when the publish stopped before its writes were done (a pause, a /stop, a newer attempt). The workflow then fails
   # a named step so the router reads the run as stopped, not as a failed attempt; no report is sent for it.
@@ -58,6 +61,7 @@ runs:
         GATED_SHA: ${{ inputs.gated-sha }}
         PR: ${{ inputs.pr }}
         FIX_REASON: ${{ inputs.fix-reason }}
+        ENVIRONMENT: ${{ inputs.environment }}
       run: node --no-warnings .factory-src/router/publish.ts
     # Always report, so the router hears about failures as well as successes without waiting for the sweep. Not for a
     # publish that stopped (read from its failed STOPPED_STEP when the run ends) or for an output that failed its contract

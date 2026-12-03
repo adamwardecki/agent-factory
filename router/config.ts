@@ -62,6 +62,9 @@ export const FAILURE_STEPS = {
   // Fails only when an installed caller pins another factory commit than the one running: a configuration error that a
   // resume does not cure, so it blocks as environment instead of waiting.
   pinMismatch: 'Installed callers do not match this release',
+  // Fails only when the dependency policy rejected the PR head, or a version-2 install that is not frozen (router/dependencies.ts):
+  // nothing of the branch ran, and no resume cures it, so it blocks as environment without spending a fix round.
+  dependencyChange: 'Dependency change rejected',
   setupNode: 'Set up Node',
   setupPython: 'Set up Python',
   agentSetup: 'Set up the agent environment',

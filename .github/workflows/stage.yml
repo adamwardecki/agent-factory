@@ -39,12 +39,18 @@ jobs:
       max-turns: ${{ steps.prep.outputs.max-turns }}
       allowed-tools: ${{ steps.prep.outputs.allowed-tools }}
       scrub: ${{ steps.prep.outputs.scrub }}
+      environment: ${{ steps.prep.outputs.environment }}
     steps:
       - name: Check the caller interface
         env: { INTERFACE: '${{ inputs.interface }}' }
         run: '[[ "$INTERFACE" == "1" ]] || { echo "::error::This agent-factory release speaks caller interface 1, not $INTERFACE. Re-render the caller workflows for the release you pin."; exit 1; }'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', path: .factory-src, persist-credentials: false }
+      # The fixer runs the PR head's code, so prepare compares that head's dependency inputs with the baseline before it releases
+      # anything (router/dependencies.ts). It only reads this clone: nothing is run from it, and no credential stays behind.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ inputs.stage == 'fix' }}
+        with: { path: target, fetch-depth: 0, persist-credentials: false }
       - name: Prepare the attempt
         id: prep
         uses: ./.factory-src/actions/prepare
@@ -73,6 +79,14 @@ jobs:
         if: ${{ steps.prep.outputs.pin-mismatch == 'true' }}
         run: |
           echo "::error::An installed caller workflow pins a different factory commit than this release. Re-render them together (upgrade)."
+          exit 1
+      # The dependency policy rejected the PR head, or a version-2 install that is not frozen: nothing of the branch ran and no
+      # input was released. A person must resolve it, so the router blocks the issue as environment, spending no fix round. The name
+      # is a contract (FAILURE_STEPS.dependencyChange).
+      - name: Dependency change rejected
+        if: ${{ steps.prep.outputs.dependency-change == 'true' }}
+        run: |
+          echo "::error::The factory does not change dependencies, so this stage did not start. See the dependency policy message above."
           exit 1
 
   agent:
@@ -199,6 +213,7 @@ jobs:
           gated-sha: ${{ needs.prepare.outputs.gated-sha }}
           pr: ${{ needs.prepare.outputs.pr }}
           fix-reason: ${{ needs.prepare.outputs.fix-reason }}
+          environment: ${{ needs.prepare.outputs.environment }}
       # A publish that stopped (a pause, a /stop, a newer attempt) did nothing wrong: this step fails so that the router
       # reads the run as stopped (router/report.ts) and spends no attempt. The name is a contract (STOPPED_STEP).
       - name: Publish stopped before it finished

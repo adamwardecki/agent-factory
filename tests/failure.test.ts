@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { CREDENTIAL_STEP, LIMIT_STEP, type RunWorkflow, FAILURE_STEPS as S, STOPPED_STEP } from '../router/config.ts';
 import { ContractError } from '../router/contract.ts';
 import { ControlBlocked } from '../router/control.ts';
-import { classifyFailure, conclusionOf, diagnose, FAILURE_CATEGORIES, parseFailure, parseLatestResult, RECOVERY_ACTIONS, type RunIdentity } from '../router/failure.ts';
+import { classifyFailure, conclusionOf, diagnose, FAILURE_CATEGORIES, parseFailure, parseLatestResult, RECOVERY_ACTIONS, RECOVERY_TEXT, type RunIdentity, routeOf } from '../router/failure.ts';
 import type { Job, Step } from '../router/github.ts';
 import { assertCurrent, PrepareRefused, refuse } from '../router/prepare.ts';
 import { contractOutput, stoppedOutput } from '../router/publish.ts';
@@ -49,6 +49,8 @@ test('every spec category has a failure that lands in it, with a code, the faile
     ['runtime setup', 'build', stage(true, [step(S.setupNode, 'failure')], true), 'environment', 'runtime-setup', S.setupNode],
     ['agent setup', 'build', stage(true, [step(S.setupPython, 'success'), step(S.agentSetup, 'failure')], true), 'environment', 'agent-setup', S.agentSetup],
     ['pin mismatch', 'build', stage([step(S.prepare, 'success'), step(S.pinMismatch, 'failure')], 'skipped', 'skipped'), 'environment', 'pin-mismatch', S.pinMismatch],
+    ['dependency change in a stage', 'fix', stage([step(S.prepare, 'success'), step(S.dependencyChange, 'failure')], 'skipped', 'skipped'), 'environment', 'dependency-policy', S.dependencyChange],
+    ['dependency change in verify', 'verify', [{ name: 'verify / prepare', conclusion: 'failure', status: 'completed', steps: [step(S.prepare, 'success'), step(S.dependencyChange, 'failure')] }, { name: 'verify / verify', conclusion: 'skipped', status: 'completed', steps: [] }], 'environment', 'dependency-policy', S.dependencyChange],
     ['sandbox', 'verify', verifyJobs(true, [step(S.sandbox, 'failure')]), 'environment', 'sandbox-install', S.sandbox],
     ['factory runtime', 'verify', verifyJobs(true, [step(S.factoryRuntime, 'failure')]), 'environment', 'runtime-setup', S.factoryRuntime],
     ['factory runtime lookup', 'verify', verifyJobs(true, [step(S.factoryRuntime, 'success'), step(S.locateRuntime, 'failure')]), 'environment', 'runtime-setup', S.locateRuntime],
@@ -227,4 +229,20 @@ test('publish tells the workflow about a stopped publish and an output that brok
   assert.equal(contractOutput(new Error('GitHub answered 500')), '');
   assert.equal(contractOutput(new ControlBlocked('control-unreadable', 'x')), '');
   assert.equal(contractOutput('text'), '');
+});
+
+test('a dependency change is blocked for a person: no wait, no retry, no code fix', () => {
+  for (const w of ['verify', 'fix', 'build'] as const) {
+    const f = classify(w, w === 'verify' ? [{ name: 'verify / prepare', conclusion: 'failure', status: 'completed', steps: [step(S.dependencyChange, 'failure')] }] : stage([step(S.dependencyChange, 'failure')], 'skipped', 'skipped'));
+    assert.equal(f?.code, 'dependency-policy', w);
+    assert.equal(f?.category, 'environment', w);
+    assert.equal(f?.retryable, false, w);
+    assert.equal(f?.recoveryAction, 'resolve-dependencies', w);
+    assert.equal(f && routeOf(f), 'environment', `${w}: blocks, so it is neither a retry (attempt) nor the code fixer (fix round)`);
+    assert.notEqual(f && routeOf(f), 'tests');
+    assert.match(RECOVERY_TEXT['resolve-dependencies'], /does not change dependencies/);
+    assert.match(RECOVERY_TEXT['resolve-dependencies'], /no fix round was spent/i);
+  }
+  // A step of the same name in another job is not this cause, and the router never reads the step from a log.
+  assert.equal(classify('build', stage(true, [step(S.dependencyChange, 'failure')], true))?.code, 'step-failed');
 });

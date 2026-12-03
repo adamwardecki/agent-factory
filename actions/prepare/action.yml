@@ -38,6 +38,8 @@ outputs:
   refused: { value: '${{ steps.prep.outputs.refused }}' }
   # 'true' when an installed caller pins another factory commit than the one running; the workflow fails a named step.
   pin-mismatch: { value: '${{ steps.prep.outputs.pin-mismatch }}' }
+  # 'true' when the dependency policy rejected the PR head or a version-2 install (router/dependencies.ts); nothing else is released.
+  dependency-change: { value: '${{ steps.prep.outputs.dependency-change }}' }
 runs:
   using: composite
   steps:
@@ -57,6 +59,8 @@ runs:
         FACTORY_PAUSED: ${{ inputs.paused }}
         FACTORY_CONTROL_ISSUE: ${{ inputs.control-issue }}
         FACTORY_SHA: ${{ inputs.factory-sha }}
+        # A clone of the target repository that the calling job made (verify and fix): only read, for the dependency policy.
+        REPO_DIR: ${{ github.workspace }}/target
       run: |
         [[ "$ISSUE" =~ ^[0-9]+$ ]] || { echo "::error::issue must be a number"; exit 1; }
         node --no-warnings .factory-src/router/prepare.ts "$STAGE" "$ISSUE" "$ATTEMPT" factory-in
@@ -67,7 +71,7 @@ runs:
           [[ "$run_id" =~ ^[0-9]+$ ]] || { echo "::error::bad ci-run-id"; exit 1; }
           { echo '~~~~~~'; gh run view "$run_id" -R "$GITHUB_REPOSITORY" --log-failed | tail -n 300; echo '~~~~~~'; } >> factory-in/context.md
         fi
-    - if: steps.prep.outputs.refused != 'true' && steps.prep.outputs.pin-mismatch != 'true'
+    - if: steps.prep.outputs.refused != 'true' && steps.prep.outputs.pin-mismatch != 'true' && steps.prep.outputs.dependency-change != 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: factory-in

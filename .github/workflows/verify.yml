@@ -33,6 +33,10 @@ jobs:
         run: '[[ "$INTERFACE" == "1" ]] || { echo "::error::This agent-factory release speaks caller interface 1, not $INTERFACE. Re-render the caller workflows for the release you pin."; exit 1; }'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', path: .factory-src, persist-credentials: false }
+      # Verify installs and runs the PR head's code, so prepare compares that head's dependency inputs with the baseline before it
+      # releases anything (router/dependencies.ts). It only reads this clone: nothing is run from it, and no credential stays behind.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: target, fetch-depth: 0, persist-credentials: false }
       - name: Prepare the attempt
         id: prep
         uses: ./.factory-src/actions/prepare
@@ -48,6 +52,13 @@ jobs:
         if: ${{ steps.prep.outputs.refused == 'true' }}
         run: |
           echo "::notice::The run refused to start (stopped or superseded); no attempt is spent."
+          exit 1
+      # The dependency policy rejected the PR head: no repository command ran. A person must resolve it, so the router blocks the
+      # issue as environment, spending no fix round. The name is a contract (FAILURE_STEPS.dependencyChange).
+      - name: Dependency change rejected
+        if: ${{ steps.prep.outputs.dependency-change == 'true' }}
+        run: |
+          echo "::error::The factory does not change dependencies, so the PR head was not run. See the dependency policy message above."
           exit 1
 
   verify:

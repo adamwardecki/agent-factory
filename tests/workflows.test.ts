@@ -453,6 +453,17 @@ test('guarded files: the planner lists agent instructions and manifest edits for
   }
 });
 
+test('the stage skills say dependency changes are unsupported and will be rejected, whatever was approved', () => {
+  for (const stage of ['plan', 'build', 'fix']) {
+    const text = read(`skills/factory-${stage}/SKILL.md`).replace(/\s+/g, ' ');
+    assert.match(text, /dependency changes are unsupported/i, stage);
+    assert.match(text, /reject/i, stage);
+  }
+  // A lockfile is never a script or a version number: the planner no longer offers it to /approve.
+  assert.doesNotMatch(read('skills/factory-plan/SKILL.md'), /lockfile \(a script, a version number\)/);
+  assert.match(read('skills/factory-plan/SKILL.md').replace(/\s+/g, ' '), /never a lockfile/);
+});
+
 // The control workflow writes the signed pause record. It is factory code with one narrow write, and the checks that
 // decide who may use it are in router/control-main.ts, driven by this run's own metadata.
 test('the control workflow holds issues: write and read permissions only, and runs factory code only', () => {
@@ -572,10 +583,10 @@ test('every step the router classifies a failed run by exists, under that name, 
   const stage = read('.github/workflows/stage.yml');
   const verify = read('.github/workflows/verify.yml');
   const has = (yml: string, job: string, name: string) => assert.match(section(yml, job), new RegExp(`- name: ${name}\\n`), `${job}: ${name}`);
-  for (const name of [FS.callerInterface, FS.prepare, FS.refused, FS.pinMismatch]) has(stage, 'prepare', name);
+  for (const name of [FS.callerInterface, FS.prepare, FS.refused, FS.pinMismatch, FS.dependencyChange]) has(stage, 'prepare', name);
   for (const name of [FS.setupNode, FS.setupPython, FS.agentSetup, FS.headCheck, FS.agent, CREDENTIAL_STEP, LIMIT_STEP]) has(stage, 'agent', name);
   for (const name of [FS.publish, FS.contract, STOPPED_STEP]) has(stage, 'publish', name);
-  for (const name of [FS.callerInterface, FS.prepare, FS.refused]) has(verify, 'prepare', name);
+  for (const name of [FS.callerInterface, FS.prepare, FS.refused, FS.dependencyChange]) has(verify, 'prepare', name);
   for (const name of [FS.setupNode, FS.setupPython, FS.sandbox, FS.install, FS.typecheck, FS.lint, FS.test]) has(verify, 'verify', name);
 });
 
@@ -599,6 +610,40 @@ test('a prepare that refused fails a named step, after which no later job runs',
   // Agent and publish run only after a prepare that succeeded.
   assert.match(section(read('.github/workflows/stage.yml'), 'agent'), /needs: prepare\n/);
   assert.match(section(read('.github/workflows/stage.yml'), 'publish'), /needs\.prepare\.result == 'success'/);
+});
+
+test('a dependency change fails its own named step after prepare, with the clone it was judged in and no output released', () => {
+  for (const f of ['stage', 'verify']) {
+    const prepare = section(read(`.github/workflows/${f}.yml`), 'prepare');
+    // The gated head is read in a clone of the target repository: full history (a merge base), no credentials left behind, and
+    // before the prepare action, which is the one that reads it.
+    const checkout = prepare.indexOf('path: target');
+    assert.ok(checkout > 0 && checkout < prepare.indexOf('uses: ./.factory-src/actions/prepare'), `${f}: the target clone comes first`);
+    const clone = prepare.slice(prepare.lastIndexOf('- uses:', checkout), prepare.indexOf('\n      - ', checkout));
+    assert.match(clone, /fetch-depth: 0/, f);
+    assert.match(clone, /persist-credentials: false/, f);
+    const at = prepare.indexOf(`- name: ${FS.dependencyChange}\n`);
+    assert.ok(at > prepare.indexOf('uses: ./.factory-src/actions/prepare'), `${f}: after the prepare action`);
+    const step = prepare.slice(at, prepare.indexOf('\n      - ', at + 1) === -1 ? undefined : prepare.indexOf('\n      - ', at + 1));
+    assert.match(step, /if: \$\{\{ steps\.prep\.outputs\.dependency-change == 'true' \}\}/, f);
+    assert.match(step, /exit 1/, f);
+  }
+  // Only a fix reads the head in a stage run (verify always does); the planner, builder and reviewer need no clone.
+  assert.match(section(read('.github/workflows/stage.yml'), 'prepare'), /if: \$\{\{ inputs\.stage == 'fix' \}\}\n\s+with: \{ path: target/);
+  const action = read('actions/prepare/action.yml');
+  assert.match(action, /dependency-change:\s*\{ value: '\$\{\{ steps\.prep\.outputs\.dependency-change \}\}' \}/);
+  assert.match(action, /REPO_DIR: \$\{\{ github\.workspace \}\}\/target/);
+  // The inputs of a rejected stage are never uploaded for an agent to read.
+  assert.match(action, /if: steps\.prep\.outputs\.refused != 'true' && steps\.prep\.outputs\.pin-mismatch != 'true' && steps\.prep\.outputs\.dependency-change != 'true'/);
+});
+
+test('the publish job judges a bundle by the environment prepare derived, not one it re-derives', () => {
+  const stage = read('.github/workflows/stage.yml');
+  assert.match(section(stage, 'prepare'), /environment: \$\{\{ steps\.prep\.outputs\.environment \}\}/);
+  assert.match(section(stage, 'publish'), /environment: \$\{\{ needs\.prepare\.outputs\.environment \}\}/);
+  const action = read('actions/publish/action.yml');
+  assert.match(action, /\n {2}environment: \{ required: false, default: '' \}/);
+  assert.match(action, /ENVIRONMENT: \$\{\{ inputs\.environment \}\}/);
 });
 
 test('an output that failed its contract fails a named step; the report that would race it is not sent', () => {

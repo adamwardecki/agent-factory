@@ -42,7 +42,7 @@ Everything outside `environment` (roles, models, limits, `riskyPaths`, `defaultB
 - `packageManager` is optional. When given it names npm or pip with an exact version of two or three numeric parts (`10.9.2`, `24.0`): no range, tag or wildcard. npm needs `runtimes.node`, pip needs `runtimes.python`. No other manager is supported until it has a declared capability and fixtures.
 - `setup` is a list of at most ten **relative paths of script files**, never shell fragments (a value that has a space, a pipe or any shell syntax fails the parse). They run, in order, as part of the install step (so a failing script is a failed install, under the same step name the router classifies), before the install command. Each path is added to the risky paths: a branch that changes one waits for `/approve`.
 - `commands` are version 1's, with `test` required. They run in `workingDirectory`.
-- `dependencyPolicy` is `unchanged` or absent, and nothing else. Enforcing it is Task 4.2.
+- `dependencyPolicy` is `unchanged` or absent, and nothing else. Task 4.2 enforces it (below).
 
 ### Why every field changes the digest
 
@@ -81,4 +81,63 @@ One reader was widened rather than refused: `router/control-main.ts` reads only 
 - Wiring (4.3): materialize the copy in the job that runs `run-environment.ts` (`materializeSetup(gitIn(checkout), baseSha, env.setup, join(RUNNER_TEMP, SETUP_DIRECTORY))`, with `SETUP_DIRECTORY` from `router/environment.ts`) before the first command, from a checkout that has the baseline commit; give the agent-setup action the same environment and cwd; then shrink `agentBlockers` and the package-manager refusal in `run-environment.ts` as each piece is provisioned. Add the capability to `release.json` (and its proof in `tests/release-manifest.test.ts`, and a relaxed guard for the new name) and `configVersions: [1, 2]` only when gates 1 to 9 hold.
 - `SandboxRunner` now receives `script` for a setup script; `runEnvironment`'s fifth parameter carries `setupAvailable` and `beforeCommand`. A job-level runner other than `run-environment.ts` must pass the same.
 
-- Version-2 dependency reproducibility is **not enforced yet**: `pip --require-hashes` and npm's frozen install belong to Task 4.2. `environmentWarnings` returns nothing for a non-legacy environment, so the version-1 unpinned-pip warning does not cover version 2 either; 4.2 must either enforce hashes or warn.
+- Version-2 dependency reproducibility is enforced by Task 4.2 (below), as a rejection and not a warning. `environmentWarnings` now returns, for a version-2 environment, the reasons its install is not frozen (`frozenInstallProblems`), so that a setup verification that passes an unfrozen version-2 install says that every build, fix and verify run will be rejected; the version-1 unpinned-pip warning stays for version 1. It is report text and `::warning::` only (it is not part of the evidence digest, and never fails a step).
+
+# Task 4.2: the dependency policy `unchanged`
+
+`router/dependencies.ts` (`checkDependencyPolicy(git, baseSha, headSha, env)`) rejects a branch that changes what gets installed, before any code of the branch runs. Dependency-changing agents are a non-goal (spec section 5), and approval of a plan or a diff never overrides it: those are risky-path decisions, and this is not one. Nothing is executed to decide: manifests and requirements files are read as data from git objects (no checkout, no `import` of `setup.py`, no package manager).
+
+## Where it runs
+
+| Where | What is checked | A rejection |
+| --- | --- | --- |
+| `prepare` for **verify** and **fix** (`dependencyGate` in `router/prepare.ts`) | the gated PR head against the baseline, in a read-only clone at `REPO_DIR` that the prepare job makes (`fetch-depth: 0`, no credentials kept) | no output is released and no context is written; the output `dependency-change=true` fails the named step `Dependency change rejected` |
+| `prepare` for **build** | no head exists; only the install command's rules (`checkInstallPolicy`) | the same step |
+| `publish` for **build** and **fix** (`checkBundle`, `router/contract.ts`) | **every** commit of the bundle, each against the default branch's baseline and never against its parent, so adding a dependency in one commit and removing it in the next still fails | a `ContractError`: nothing is published; the step `Output failed its contract` fails, which the router reads as `output-contract` (retry the producer within its attempts, never a fix round) |
+
+`plan` and `review` run no repository command and are not checked. A commit that cannot be read, a missing `REPO_DIR` and a git failure are **errors** (a failed prepare or publish job), never `ok:false` and never a pass: "could not check" must not look like either.
+
+## What counts as a change
+
+The head is compared with the commit it forked from the baseline (the merge base, falling back to the baseline when there is none), so that a default branch that moved a lockfile does not make every open branch look as if it had. A bundle commit forks from the baseline by construction, so for a bundle this is exact. The cost of the rule: a branch that deliberately reverts a dependency file to an older state of the default branch looks unchanged only if it forked from that older commit; one that merely differs from the tip is judged by what it did, not by what main did since.
+
+**npm.** Any change to, addition of, or removal of: a lockfile of any manager (`package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, `.pnp.*`), a registry or workspace setting (`.npmrc`, `.yarnrc*`, `pnpm-workspace.yaml`, `.pnpmfile.cjs`, `lerna.json`, anything under `.yarn/`) in **any directory**, and any `package.json` at any depth (every tracked manifest is an input, so workspace declarations are not resolved from globs). A lockfile is not parsed, so whitespace alone counts. A manifest may differ in `scripts` and descriptive metadata only (a short allowlist in `dependencies.ts`: `description`, `keywords`, `license`, `files`, `exports`, tool configuration and similar); every other field, including `dependencies`, `devDependencies`, `optionalDependencies`, `peerDependencies*`, `overrides`, `resolutions`, `workspaces`, `bundle(d)Dependencies`, `pnpm`, `packageManager`, `engines`, `name`, `version` and any field not listed, blocks. A manifest that does not parse, is not an object, or is a symbolic link or submodule blocks; an added or removed manifest blocks. Scripts are the risky-path gate's: a script-only change passes this check and still waits for `/approve` (when the environment declares Node, `**/package.json` is a risky path at any depth; a Python-only repository's `package.json` is not, which is as it was before this task).
+
+**Python.** Any change to a requirements or constraints file (by name: `requirements*.txt|in|pip`, `*requirements*`, `constraints*`, files under `requirements/`, `constraints/`, `reqs/`), to a file those include, and to a format that is not read (`setup.py`, `setup.cfg`, `pyproject.toml`, `Pipfile[.lock]`, `poetry.lock`, `pdm.lock`, `uv.lock`, `pylock*.toml`, `pip.conf|ini`, conda `environment.yml`, `conda-lock`). `pyproject.toml` is refused on **any** change, tool tables included: there is no TOML reader and the policy does not guess. The files the install command names with `-r` or `-c` count too. Includes (`-r`, `-c`, `--requirement`, `--constraint`, with `=`, a space or attached) are followed recursively, relative to the including file, through the commit's tree. Refused, changed or not: a remote or URL include, an absolute, `~`, variable (`$`) or backslash path, a path that leaves the repository or goes up after going down (a leading `../` that stays inside is allowed), a missing file or one reached through a symbolic link, a cycle, more than 32 levels or 1000 files, and a file over 2 MiB. Version 1 permits unchanged inputs and nothing more (its commands and unpinned requirements keep working, and still carry the report's non-reproducible warning).
+
+**Version 2 additionally** (these hold even when the head changed nothing):
+
+- an npm install must be `npm ci` (or `clean-install` and aliases); `npm install`, `i`, `add`, `update`, `config`, an unknown subcommand, `--registry`, `--userconfig`, `--package-lock=false` and similar flags are refused;
+- a pip install must be `pip install --require-hashes -r <file>` (also `python -m pip`, `pip3`): no package named on the command line, no `.`, no `-e`, no index, no unlisted option;
+- the requirements files that command reads (and what they include, constraints too) hold only `name[extras]==version [; marker] --hash=sha256|sha384|sha512:<digest>` lines, `--require-hashes`, `--only-binary`, `--no-binary`, `--prefer-binary`, comments and includes. Ranges, `===`, wildcards, direct references (`name @ url`), VCS and URL lines, paths, editables, `--index-url`, `--extra-index-url`, `-f`, `--trusted-host`, `--pre` and any other directive are refused; a marker may not carry an option;
+- an install command that uses another manager (`yarn`, `pnpm`, `bun`, `poetry`, `pipenv`, `uv`, `conda`...) or that mentions npm or pip in a form that cannot be read with confidence (quotes, `$`, subshells, a wrapper such as `sudo`) is refused: a pass would claim a frozen install the factory has not seen.
+- Setup scripts are not read. Only the files listed in `setup` are pinned, and what such a script installs is its own business; a version-2 repository that installs through a script cannot rely on this check for it.
+
+A `pyproject.toml` or `setup.py` that reads other files (setuptools `dynamic = {dependencies = {file = ...}}`, a `setup.py` that opens a requirements file) is not followed: only requirements-named files and the `-r`/`-c` closures are, so such a file stays an input only when its own name makes it one (the formats above are refused on any change, the files they read are not). Prefer a requirements-named file.
+
+Other ecosystems (Go modules, Cargo, Gemfile, composer...) are out of scope for the supported runtime families (Node and Python) and are not examined.
+
+## Classification
+
+A rejection in `prepare` has its own step (`FAILURE_STEPS.dependencyChange`, `Dependency change rejected`, in the prepare job of `stage.yml` and `verify.yml`) and its own code `dependency-policy`: category `environment`, not retryable, recovery action `resolve-dependencies`. The router blocks the issue (`blockedFor: environment`) with the factory's own text (`RECOVERY_TEXT['resolve-dependencies']`) and the run link; no wait (nothing resumes it), no retry attempt, and **no fix round**: it is not `tests`, the only category that reaches the code fixer. It is deliberately not `refused=true` (that is a wait, and would loop). The rejection reason (paths and why) is in the job log as an `::error::` line, one line of printable ASCII, and is never copied into an issue comment. In `publish` the rejection is an output-contract failure by design: the producer is retried within its attempt limit (the skills tell it not to change dependencies, so a retry can succeed), and the attempts bound the cost; it spends an attempt, never a fix round.
+
+## Gate status: PENDING (nothing here was run on GitHub)
+
+The tests use real git repositories (trees, blobs, modes, merge bases, bundles) and the real classifier/decider, but no workflow was dispatched and no repository was changed.
+
+| # | Gate | Status |
+| --- | --- | --- |
+| 10 | `actions/checkout` with `path: target`, `fetch-depth: 0` in the prepare job of `verify.yml` and (for `fix`) `stage.yml` has the gated PR head's commit and the baseline: `git cat-file -e <gated>^{commit}` succeeds and `git merge-base` finds the fork point. A head that is on no branch (a force-pushed-away commit) must fail the prepare job, not pass | PENDING |
+| 11 | A PR whose head changes `package.json` dependencies (and, separately, a lockfile, `.npmrc`, a requirements file) is rejected by verify: the `Dependency change rejected` step fails, the issue blocks as `environment`, `round` is unchanged and no fix is dispatched; a scripts-only change is not rejected by this check | PENDING |
+| 12 | The same for a fix stage (prepare rejects before the agent starts), and for a build whose bundle adds a dependency in one commit and removes it in the next (publish fails `Output failed its contract`, nothing pushed) | PENDING |
+| 13 | A version-2 repository with `npm install` (and with unhashed pip) as its install command is rejected by prepare for build, fix and verify | PENDING |
+| 14 | The prepare job's runtime and size on a large repository with `fetch-depth: 0` stays within its 10 minute limit | PENDING |
+| 15 | The `environment` output of the prepare job reaches the publish action intact (a one-line JSON value of the size of a real configuration) and `parseEnvironment` accepts it | PENDING |
+
+## What Task 4.3 must know
+
+- The policy is a pure reader of git objects. It never installs: the agent and verify jobs still install and run in the sandbox, now only after prepare has passed the head. Wiring the baseline and head installs to the shared runner changes nothing here.
+- `agentBlockers` and the pinned-package-manager refusal of 4.1 are untouched. Version-2 `pip` and `npm` provisioning at the configured exact versions is 4.3's; this task only made the *install command and its inputs* frozen.
+- Setup verification (`router/setup-verification.ts`) verifies the baseline against itself and is not gated by this policy; it now *warns* (`environmentWarnings`) that a version-2 install is not frozen. It does not fail: a failure would need a new failure code in the setup report. A version-2 repository whose install is not frozen is therefore reported ready-with-a-warning and rejected at the first build, fix or verify. If 4.3 wants setup verification to fail instead, map `checkInstallPolicy(env)` (no git needed) to an environment failure in `deriveSetup`'s caller.
+- `gitIn` now allows 128 MiB of output (it was Node's 1 MiB default): lockfiles and large trees exceeded it. Any new reader that streams a blob should still check its size first (`readBlob` does, with a 2 MiB cap).
+- Both `verify.yml` and `stage.yml` (fix only) check the target repository out in the prepare job. The prepare job holds the signing key, so that checkout is only ever read by `git`, with hooks disabled (`gitIn`); do not add a step that runs anything from it.
