@@ -1,4 +1,4 @@
-// A checker for exactly the JSON Schema keywords schemas/release.schema.json uses, so the schema is exercised against the
+// A checker for exactly the JSON Schema keywords schemas/*.schema.json use, so each schema is exercised against the
 // same fixtures as the runtime validator without a dependency. It refuses a keyword it does not implement: a schema that
 // grows one fails here until this learns it, instead of silently validating nothing.
 
@@ -24,11 +24,30 @@ export function check(schema: Schema, value: unknown, root: Schema = schema, at 
         break;
       }
       case 'type': {
-        const ok = want === 'string' ? typeof value === 'string' : want === 'integer' ? Number.isInteger(value) : want === 'array' ? Array.isArray(value) : want === 'object' ? isObject(value) : null;
-        if (ok === null) throw new Error(`unsupported type ${String(want)}`);
-        if (!ok) problems.push(`${at}: not a ${String(want)}`);
+        const is = (t: unknown): boolean => {
+          if (t === 'string') return typeof value === 'string';
+          if (t === 'integer') return Number.isInteger(value);
+          if (t === 'array') return Array.isArray(value);
+          if (t === 'object') return isObject(value);
+          if (t === 'null') return value === null;
+          throw new Error(`unsupported type ${String(t)}`);
+        };
+        const types = Array.isArray(want) ? want : [want];
+        if (!types.some(is)) problems.push(`${at}: not a ${types.join(' or ')}`);
         break;
       }
+      case 'enum':
+        if (!(want as unknown[]).some((w) => w === value)) problems.push(`${at}: not one of ${JSON.stringify(want)}`);
+        break;
+      case 'minLength':
+        if (typeof value === 'string' && value.length < Number(want)) problems.push(`${at}: shorter than ${String(want)}`);
+        break;
+      case 'maxLength':
+        if (typeof value === 'string' && value.length > Number(want)) problems.push(`${at}: longer than ${String(want)}`);
+        break;
+      case 'maxItems':
+        if (Array.isArray(value) && value.length > Number(want)) problems.push(`${at}: more than ${String(want)} items`);
+        break;
       case 'const':
         if (value !== want) problems.push(`${at}: not ${JSON.stringify(want)}`);
         break;

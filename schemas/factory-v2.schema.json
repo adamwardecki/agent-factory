@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent factory repository configuration, version 2 (.github/factory.json)",
+  "description": "The shape of a version-2 .github/factory.json: the repository's toolchain and commands live in one `environment` section instead of the version-1 `toolchain` and `commands` fields, which version 2 does not accept (the two forms are never mixed). This schema is the shape; router/repo-config.ts is the whole contract and also requires what JSON Schema cannot express here: npm needs environment.runtimes.node and pip needs environment.runtimes.python, no path component of the working directory or a setup script may be .git (in any case), and a setup script may not be under .factory or .factory-src. It does not check the files themselves either: the working directory must be a real directory and each setup script a plain executable file in the default branch's tree, which the factory checks when it runs. Unknown fields and versions are errors, never ignored. Version 2 is parsed by this release but not yet advertised in its manifest.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "roles",
+    "environment"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "const": 2,
+      "description": "The configuration version. Version 1 documents use the older schema-less form."
+    },
+    "roles": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "queue"
+      ],
+      "properties": {
+        "queue": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Who may queue an issue: logins, or permission levels with the oidc auth mode."
+        },
+        "approve": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Who may approve; defaults to queue."
+        }
+      }
+    },
+    "concurrency": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxActive": {
+          "const": 1,
+          "description": "Only one active issue is supported."
+        }
+      }
+    },
+    "defaultBranch": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1
+    },
+    "riskyPaths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Path globs, added to the baseline, whose change waits for /approve."
+    },
+    "prSkill": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1
+    },
+    "models": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "plan": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$"
+        },
+        "build": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$"
+        },
+        "review": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$"
+        },
+        "fix": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$"
+        }
+      }
+    },
+    "maxTurns": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "plan": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "build": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "review": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "fix": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxRounds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "maxRebases": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "maxAttempts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "commands"
+      ],
+      "properties": {
+        "workingDirectory": {
+          "type": "string",
+          "pattern": "^(?:\\.|(?!\\.{1,2}(?:/|$))[A-Za-z0-9_@+.][A-Za-z0-9._@+-]*(?:/(?!\\.{1,2}(?:/|$))[A-Za-z0-9_@+.][A-Za-z0-9._@+-]*)*)$",
+          "maxLength": 200,
+          "description": "The one repository-relative directory install and the checks run in; default \".\". No absolute path, no .., no link in any component."
+        },
+        "runtimes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f  ]+$"
+            },
+            "python": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f  ]+$"
+            }
+          }
+        },
+        "packageManager": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "version"
+          ],
+          "properties": {
+            "name": {
+              "enum": [
+                "npm",
+                "pip"
+              ]
+            },
+            "version": {
+              "type": "string",
+              "pattern": "^[0-9]{1,4}\\.[0-9]{1,4}(?:\\.[0-9]{1,4})?$",
+              "description": "An exact version, never a range or a tag."
+            }
+          }
+        },
+        "setup": {
+          "type": "array",
+          "maxItems": 10,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^(?!\\.{1,2}(?:/|$))[A-Za-z0-9_@+.][A-Za-z0-9._@+-]*(?:/(?!\\.{1,2}(?:/|$))[A-Za-z0-9_@+.][A-Za-z0-9._@+-]*)*$",
+            "maxLength": 200
+          },
+          "description": "Relative paths of executable script files, run in order before install, from a read-only copy of the default branch's version. Not shell fragments."
+        },
+        "commands": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "test"
+          ],
+          "properties": {
+            "install": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f  \"\\\\,()]{1,200}$"
+            },
+            "test": {
+              "type": "string",
+              "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f  \"\\\\,()]{1,200}$"
+            },
+            "lint": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f  \"\\\\,()]{1,200}$"
+            },
+            "typecheck": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f  \"\\\\,()]{1,200}$"
+            },
+            "testFile": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f  \"\\\\,()]{1,200}$"
+            }
+          }
+        },
+        "dependencyPolicy": {
+          "enum": [
+            "unchanged"
+          ],
+          "description": "The only policy: dependency inputs must match the default branch before anything runs on the branch."
+        }
+      }
+    }
+  }
+}

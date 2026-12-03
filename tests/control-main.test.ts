@@ -113,7 +113,7 @@ test('roles come from the default branch factory.json: only version and roles ar
     ['missing', null, /missing/],
     ['not JSON', '{nope', /JSON/],
     ['not an object', '[]', /object/],
-    ['unknown version', JSON.stringify({ version: 2, roles: { queue: ['a'] } }), /version/],
+    ['unknown version', JSON.stringify({ version: 3, roles: { queue: ['a'] } }), /version 3.*expected 1 or 2/],
     ['no roles', JSON.stringify({ version: 1 }), /roles/],
     ['a bot role', JSON.stringify({ version: 1, roles: { queue: ['github-actions[bot]'] } }), /bot/],
     ['levels under a subscription token', JSON.stringify({ version: 1, roles: { queue: ['@write'] } }), /oidc/],
@@ -124,6 +124,9 @@ test('roles come from the default branch factory.json: only version and roles ar
   }
   const ok = await loadControlRoles(world({ config: JSON.stringify({ version: 1, roles: { queue: ['@write'] } }) }).host.gh, 'main', 'oidc');
   assert.ok('roles' in ok);
+  // A version-2 file keeps its roles in the same place, so a repository that moved to it can still pause and resume.
+  const v2 = await loadControlRoles(world({ config: JSON.stringify({ version: 2, roles: { queue: ['alice'] }, environment: { commands: { test: 'x' } } }) }).host.gh, 'main', 'oauth_token');
+  assert.deepEqual(v2, { roles: { queue: [{ login: 'alice' }], approve: [{ login: 'alice' }] } });
 });
 
 test('a broken factory.json does not stop a pause: admin and maintain may, nobody else', async () => {

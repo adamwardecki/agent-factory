@@ -34,6 +34,9 @@ test('each doctor check fires on its fixture', async () => {
     ['no force push', (r) => { r.branchRules = { ...r.branchRules, 'factory/issue-1': [{ type: 'non_fast_forward' }] }; }, 'error', /blocks force pushes/],
     ['rules unreadable', (r) => { r.branchRules = null; }, 'info', /couldn't read the rules for factory\/issue-\*/],
     ['bad config', set('.github/factory.json', '{ "version": 1, "riskypaths": [] }'), 'error', /unknown field "riskypaths"/],
+    ['version 2 mixed with version 1 fields', set('.github/factory.json', '{ "version": 2, "roles": { "queue": ["alice"] }, "toolchain": { "node": "24.x" }, "environment": { "commands": { "test": "npm test" } } }'), 'error', /factory\.json: toolchain is a version 1 field/],
+    ['version 2 setup that is a command', set('.github/factory.json', '{ "version": 2, "roles": { "queue": ["alice"] }, "environment": { "setup": ["npm ci && make"], "commands": { "test": "npm test" } } }'), 'error', /environment\.setup\[0\] must be a relative path to a script file/],
+    ['version 3', set('.github/factory.json', '{ "version": 3, "roles": { "queue": ["alice"] } }'), 'error', /version 3.*expected 1 or 2/],
     ['config not JSON', set('.github/factory.json', '{'), 'error', /\.github\/factory\.json: /],
     ['no config', (r) => { r.branches.get('main')?.delete('.github/factory.json'); }, 'error', /factory\.json is missing on main; run init/],
     ['unknown pin', edit('.github/workflows/factory-stage.yml', PIN, 'c'.repeat(40)), 'error', /isn't a commit of o\/agent-factory/],
@@ -56,6 +59,12 @@ test('each doctor check fires on its fixture', async () => {
     ['in flight', (r) => { r.issues.push({ number: 7, labels: ['agent:building'] }); }, 'info', /in flight: #7/],
   ];
   for (const [name, change, level, re] of cases) assert.match(messages(await doctor(installed(change).host), level), re, name);
+});
+
+test('a valid version-2 configuration passes the config check', async () => {
+  const f = installed((r) => r.branches.get('main')?.set('.github/factory.json', JSON.stringify({ version: 2, roles: { queue: ['alice'] }, environment: { workingDirectory: 'packages/app', setup: ['scripts/setup.sh'], commands: { test: 'npm test' } } })));
+  const findings = await doctor(f.host);
+  assert.equal(findings.filter((x) => x.check === 'config').length, 0, messages(findings));
 });
 
 test('without admin access doctor says so and stops, instead of failing on the settings it can\'t read', async () => {

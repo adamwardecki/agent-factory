@@ -43,7 +43,10 @@ test('every field can be set', () => {
 
 test('invalid configs name the field', () => {
   assert.throws(() => parseRepoConfig(null), /JSON object/);
-  assert.throws(() => parseRepoConfig({ ...minimal, version: 2 }), /version 2/);
+  // Version 2 is accepted, but only in its own form: version 1's fields in a version-2 document are a mix, not a version.
+  assert.throws(() => parseRepoConfig({ ...minimal, version: 2 }), /commands is a version 1 field/);
+  assert.throws(() => parseRepoConfig({ ...minimal, version: 3 }), /version 3.*expected 1 or 2/);
+  assert.throws(() => parseRepoConfig({ ...minimal, version: '1' }), /version "1"/);
   assert.throws(() => parseRepoConfig({ ...minimal, roles: { queue: [] } }), /roles\.queue/);
   assert.throws(() => parseRepoConfig({ ...minimal, roles: undefined, maintainers: ['alice'] }), /roles/);
   assert.throws(() => parseRepoConfig({ ...minimal, commands: {} }), /commands\.test/);

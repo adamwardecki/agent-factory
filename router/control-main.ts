@@ -52,7 +52,8 @@ export async function loadControlRoles(gh: Gh, ref: string, authMode: AuthMode |
     return { error: `${CONFIG_PATH} is not valid JSON` };
   }
   if (!isRecord(raw)) return { error: `${CONFIG_PATH} must be a JSON object` };
-  if (raw.version !== 1) return { error: `${CONFIG_PATH} version ${JSON.stringify(raw.version)} is not supported by this factory release (expected 1)` };
+  // Roles are the same in version 2 (router/repo-config.ts): pause, resume and status keep working for a repository that has moved.
+  if (raw.version !== 1 && raw.version !== 2) return { error: `${CONFIG_PATH} version ${JSON.stringify(raw.version)} is not supported by this factory release (expected 1 or 2)` };
   try {
     const roles = parseRoles(raw.roles);
     // The router refuses the same config, so the control workflow does not trust it either.

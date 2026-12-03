@@ -652,7 +652,8 @@ test('agents still install from the default branch before the switch to the gate
 test('the environment script starts the sandbox with an argument array and reads no file the command could write', () => {
   const script = read('scripts/run-environment.ts');
   assert.doesNotMatch(script, /shell:\s*true|execSync|\bexec\(|spawnSync|readFile|readFileSync|JSON\.parse/);
-  assert.match(script, /spawn\(sandbox, \[command, cwd\]/);
+  // A command and its directory, or a setup script by its path in the protected copy: never a command string for a script.
+  assert.match(script, /spawn\(sandbox, script === undefined \? \[command, cwd\] : \['--setup', script, cwd\]/);
 });
 
 test('the factory runtime steps are named once, in config, and both workflows that run the trusted script use those names', () => {
