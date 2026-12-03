@@ -56,13 +56,16 @@ test('an unknown producing release is the same as no release', () => {
 test('parseProtocol reads exactly the three fields and fails closed', () => {
   assert.deepEqual(parseProtocol({ factorySha: A, outputVersion: 2, stateVersion: 3 }), explicit());
   assert.deepEqual(parseProtocol({ factorySha: A, outputVersion: 1, stateVersion: 4 }), explicit({ outputVersion: 1, stateVersion: 4 }));
+  // Additive keys beside valid fixed ones are tolerated, and not carried; with a bad fixed field they change nothing.
+  assert.deepEqual(parseProtocol({ factorySha: A, outputVersion: 2, stateVersion: 3, extra: 1, other: { a: 1 } }), explicit());
+  assert.equal(parseProtocol({ factorySha: A, outputVersion: 3, stateVersion: 3, extra: 1 }), null);
+  assert.equal(parseProtocol({ factorySha: A, outputVersion: 2, extra: 1 }), null);
   const bad: unknown[] = [
     null,
     [],
     'x',
     {},
     { factorySha: A, outputVersion: 2 },
-    { factorySha: A, outputVersion: 2, stateVersion: 3, extra: 1 },
     { factorySha: '', outputVersion: 2, stateVersion: 3 },
     { factorySha: 'A'.repeat(40), outputVersion: 2, stateVersion: 3 },
     { factorySha: A, outputVersion: 3, stateVersion: 3 },

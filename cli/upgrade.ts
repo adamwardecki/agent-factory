@@ -96,7 +96,7 @@ export async function planUpgrade(h: Host, ref: string, deps: UpgradeDeps = {}):
   let requiresDryRun = false;
   const drainable = new Set<string>();
   for (const [s, r] of releases) {
-    const a = assessCompatibility(r.manifest, to.manifest, report, { fromSha: s, toSha: sha });
+    const a = assessCompatibility(r.manifest, to.manifest, report, { fromSha: s, toSha: sha, activeStagesChecked: !verified });
     for (const b of a.blockers) if (!blockers.includes(b)) blockers.push(b);
     for (const b of a.drainable) drainable.add(b);
     for (const n of a.notes) if (!notes.includes(n)) notes.push(n);

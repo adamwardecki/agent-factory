@@ -48,7 +48,7 @@ test('the CLI runs status, pause and resume, with their flags and exit codes', a
   const resumed = await run('resume');
   assert.equal(resumed.code, 0, resumed.out);
   assert.equal(w.f.repo.variables.has('FACTORY_PAUSED'), false);
-  assert.match((await run('--help')).out, /pause \[--cancel-active\]\|resume\|status/);
+  assert.match((await run('--help')).out, /pause \[--cancel-active\]\|resume \[--reseal\]\|status/);
 });
 
 test('the CLI runs upgrade --plan (writes nothing), upgrade, set-dry-run and doctor --status, with their exit codes', async () => {

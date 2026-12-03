@@ -38,6 +38,31 @@ test('state signed with a replaced key is reported as that, not as missing', () 
   assert.deepEqual(stateFrom([old], 7, KEY), { found: null, retiredKey: true, newer: false });
 });
 
+test('a signed state this release writes but cannot read is the newest word: it is left alone, never replaced by an older comment or by no state', () => {
+  const SHA_ = 'f'.repeat(40);
+  const protocol = { factorySha: SHA_, outputVersion: 2, stateVersion: 3 };
+  const v3 = (over: Record<string, unknown>) => {
+    const body = renderState({ ...state, protocol } as FactoryState);
+    const json = JSON.parse(/<!-- factory:state (.*) -->/.exec(body)?.[1] ?? '{}') as Record<string, unknown>;
+    return c(2, BOT, sign(KEY, 7, 'state', `<!-- factory:state ${JSON.stringify({ ...json, ...over })} -->\nFactory: **ci**`));
+  };
+  const older = c(1, BOT, sign(KEY, 7, 'state', renderState(state)));
+  const left = { found: null, retiredKey: false, newer: true };
+  // An attempt with no protocol, with a malformed one, and one that is not an object.
+  const { protocol: _gone, ...without } = { v: 3, ...JSON.parse(/<!-- factory:state (.*) -->/.exec(renderState({ ...state, protocol } as FactoryState))?.[1] ?? '{}') } as Record<string, unknown>;
+  const missing = c(2, BOT, sign(KEY, 7, 'state', `<!-- factory:state ${JSON.stringify({ ...without, v: 3 })} -->\nFactory: **ci**`));
+  for (const [name, comment] of [['no protocol', missing], ['a short sha', v3({ protocol: { ...protocol, factorySha: 'abc' } })], ['a missing field', v3({ protocol: { factorySha: SHA_, outputVersion: 2 } })], ['a protocol that is a string', v3({ protocol: 'x' })]] as const) {
+    assert.deepEqual(stateFrom([older, comment], 7, KEY), left, name);
+    assert.deepEqual(stateFrom([comment], 7, KEY), left, `${name}, alone`);
+  }
+  // Additive keys beside valid fixed ones are tolerated, and the state reads.
+  const additive = v3({ protocol: { ...protocol, note: 'later patch' } });
+  assert.equal(stateFrom([older, additive], 7, KEY).found?.id, 2);
+  assert.deepEqual(stateFrom([older, additive], 7, KEY).found?.state.protocol, protocol, 'and the extra key is not carried');
+  // An unsigned or forged unreadable comment is still skipped, as any unsigned one is.
+  assert.equal(stateFrom([older, c(3, BOT, missing.body.replace(/\n<!-- factory:sig.*$/s, ''))], 7, KEY).found?.id, 1);
+});
+
 test('state written by a newer release is reported as that, and one this release writes is read', () => {
   const newer = c(1, BOT, sign(KEY, 7, 'state', renderState(state).replace('"v":1', `"v":${STATE_VERSION + 1}`)));
   assert.deepEqual(stateFrom([newer], 7, KEY), { found: null, retiredKey: false, newer: true });

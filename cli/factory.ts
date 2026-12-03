@@ -1,6 +1,6 @@
 // The agent factory's installer. Run from a clone of agent-factory at the commit to pin:
 //   node --no-warnings cli/factory.ts <command> --repo <owner/name> [flags]
-// Commands: init [--plan [--json] | --yes], doctor [--status], upgrade <sha|tag> [--plan], set-dry-run, rotate-key [--now], pause [--cancel-active], resume,
+// Commands: init [--plan [--json] | --yes], doctor [--status], upgrade <sha|tag> [--plan], set-dry-run, rotate-key [--now], pause [--cancel-active], resume [--reseal],
 // status [--issue N] [--json], verify-setup [--allow-model-usage] [--no-wait].
 // Needs Node 22.18+ and a logged-in gh with the repo and workflow scopes. Run from a release archive (install.sh), init pins
 // the commit the archive was built from and the factory repo is the one that published it; run from a clone of
@@ -11,19 +11,19 @@ import { execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { type ControlEnv, fetchControlReport, realControlEnv, statusFactory } from './control.ts';
+import { type ControlEnv, fetchControlReport, realControlEnv, resumeFactory, statusFactory } from './control.ts';
 import { type DoctorOptions, doctor, hasErrors, report } from './doctor.ts';
 import { isEntryPoint } from './entry.ts';
 import { checkRepo, type Host, realHost } from './host.ts';
 import { type InitOptions, planInit } from './init.ts';
 import { describePlan, type InstallPlan, inputBlockers, planDocument } from './install-plan.ts';
 import { applyDeps, finish, runInstall } from './install-run.ts';
-import { pause, resume, rotateKey, setDryRun } from './keys.ts';
+import { pause, rotateKey, setDryRun } from './keys.ts';
 import { factorySource, resolveRelease } from './release.ts';
 import { describeUpgrade, planUpgrade, UpgradeRefused, upgrade } from './upgrade.ts';
 import { type Io, readinessView, verifySetupCommand } from './verify-setup.ts';
 
-const USAGE = `usage: node --no-warnings cli/factory.ts <init|doctor [--status]|upgrade <sha|tag> [--plan]|set-dry-run|rotate-key [--now]|pause [--cancel-active]|resume|status [--issue <n>] [--json]|verify-setup [--allow-model-usage] [--no-wait]> --repo <owner/name>
+const USAGE = `usage: node --no-warnings cli/factory.ts <init|doctor [--status]|upgrade <sha|tag> [--plan]|set-dry-run|rotate-key [--now]|pause [--cancel-active]|resume [--reseal]|status [--issue <n>] [--json]|verify-setup [--allow-model-usage] [--no-wait]> --repo <owner/name>
   init flags, for a first .github/factory.json when the repo has none:
     --queue <login,...> --test <command> [--install <command>] [--lint <command>] [--typecheck <command>]
     [--node <version>] [--python <version>]
@@ -39,6 +39,9 @@ const USAGE = `usage: node --no-warnings cli/factory.ts <init|doctor [--status]|
     factory is not paused.
   set-dry-run: the reviewed step of a protocol-changing upgrade: after the merge and \`doctor --status\` while paused, sets FACTORY_DRY_RUN=1 (never 0,
     never the pause); then \`resume\`, then \`verify-setup\`. Activation is a separate step of yours.
+  resume --reseal: the way out of \`rotate-key --now\` with issues in flight (the retired control record keeps the factory paused). Writes the first
+    record of the new control chain (paused) under the new key when the record is retired, then resumes as usual, and accepts only the one thing plain
+    resume refuses because of the rotation: states signed with the replaced key, which the router then blocks \`key-rotated\`. Every other check stands.
   pause: --cancel-active also cancels the factory's queued and running stage runs (verified as its own)
   status: --issue <n> shows one issue, --json prints the verified report
   verify-setup: runs the setup workflow on the default branch (its environment, and a minimal request to each configured model) and says
@@ -177,6 +180,7 @@ const parse = (args: string[]) =>
     'allow-model-usage': { type: 'boolean', default: false },
     'no-wait': { type: 'boolean', default: false },
     'cancel-active': { type: 'boolean', default: false },
+    reseal: { type: 'boolean', default: false },
     status: { type: 'boolean', default: false },
     issue: { type: 'string' },
     json: { type: 'boolean', default: false },
@@ -283,7 +287,7 @@ export async function main(argv: string[], hostFor: (repo: string, factory: stri
       return o.code;
     }
     case 'resume': {
-      const o = await resume(h, control);
+      const o = await resumeFactory(h, control, { reseal: values.reseal });
       for (const line of o.lines) out(line);
       return o.code;
     }

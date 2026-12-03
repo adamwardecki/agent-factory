@@ -82,8 +82,10 @@ const STOP_AND_WAIT = 'Stop it with /stop, cancel its run and wait for the run t
 
 // `opts` says which commits the two releases are, when the caller knows: an attempt bound to a release is stranded by moving to a
 // different commit, never by a step that keeps it (adding a missing caller at the pin it already has), and with the commit unknown
-// that cannot be told, so the attempt is taken to be stranded.
-export function assessCompatibility(from: ReleaseManifest, to: ReleaseManifest, control: ControlReport, opts: { fromSha?: string; toSha?: string } = {}): Assessment {
+// that cannot be told, so the attempt is taken to be stranded. `activeStagesChecked` is the caller saying that no signed state could be
+// had (an install with no control caller) and that it has itself checked that no issue sits in an active stage: the one case where a
+// step that moves a commit and changes no protocol may go ahead on a report that inspected nothing.
+export function assessCompatibility(from: ReleaseManifest, to: ReleaseManifest, control: ControlReport, opts: { fromSha?: string; toSha?: string; activeStagesChecked?: boolean } = {}): Assessment {
   const blockers: string[] = [];
   const drainable: string[] = [];
   const block = (text: string, cure: 'drain' | 'none' = 'none') => {
@@ -113,8 +115,10 @@ export function assessCompatibility(from: ReleaseManifest, to: ReleaseManifest, 
 
   // What is in flight, as the control workflow verified it.
   const strict = protocolChange || downgrade;
-  if (!control.inspected) {
-    if (strict) block('the issues in flight have not been verified (no status report from the control workflow), so it cannot be shown that nothing would be stranded; a protocol-changing step needs one');
+  // A report that inspected nothing has no per-issue state, so an empty list of issues proves nothing and the active runs alone are not
+  // enough: any step that changes a commit needs the look, and a protocol change needs it whatever else is true.
+  if (!control.inspected && (strict || (!sameCommit && opts.activeStagesChecked !== true))) {
+    block('the issues in flight have not been verified (no status report from the control workflow), so it cannot be shown that nothing would be stranded; a step that moves the callers to another commit needs one');
   }
   if (control.activeRunIds.length > 0 && !sameCommit) block(`factory runs are active (${control.activeRunIds.join(', ')}). Pause, stop each active issue, cancel its factory runs and wait until they have ended, then upgrade; a run that is still going would finish under code this step replaces`, 'drain');
   if (strict && !control.paused) {
@@ -186,6 +190,8 @@ export function installedProblems(release: ReleaseManifest, sha: string, control
       out.push(`${n}: its state is signed ${JSON.stringify(issue.signature)}, so it is not trusted`);
       continue;
     }
+    // A labelled issue with no state comment holds nothing: it is not a state written by a newer release.
+    if (issue.signature === 'none') continue;
     const state = issue.state;
     const version = issue.recordVersion ?? (state ? versionFor(state) : null);
     if (version === null) {

@@ -322,6 +322,108 @@ test('resume refuses an active attempt that belongs to an incompatible protocol,
   assert.match(text(out), /the installed release aaaaaaa cannot be read/);
 });
 
+// ---- resume --reseal: the way out of `rotate-key --now` -------------------------------------------------------------------------------
+
+const OLD_KEY = 'r'.repeat(64);
+const rotated = (issues: number[] = [7]) => (f: ControlWorld['f']) => {
+  f.repo.variables.set('FACTORY_PAUSED', '1');
+  for (const n of issues) f.repo.issues.push({ number: n, labels: ['agent:building'], author: 'alice', thread: [{ author: ROUTER_LOGIN, body: sign(OLD_KEY, n, 'state', renderState(state('building'))) }] });
+};
+// The first status says the control record is retired; every later request answers as an ordinary world does.
+const retiredFirst = (over: (mode: string) => Plan = () => ({})) => {
+  let first = true;
+  return ({ mode }: { mode: string }): Plan => {
+    if (mode === 'status' && first) {
+      first = false;
+      return { facts: { retired: true, rev: null, commentId: null, paused: true } };
+    }
+    return over(mode);
+  };
+};
+const modes = (w: ControlWorld) => w.dispatches.map((d) => d.mode);
+
+test('plain resume refuses states signed with the retired key; resume --reseal writes the new chain, resumes, and says what the router will do', async () => {
+  const plain = controlWorld({ change: rotated(), plan: retiredFirst() });
+  assert.match(text(await resumeFactory(plain.host, plain.env)), /#7: its state is signed "retired-key"/);
+  assert.deepEqual(modes(plain), ['status'], 'plain resume dispatched nothing else');
+  assert.equal(paused(plain), '1');
+
+  const w = controlWorld({ change: rotated([7, 9]), plan: retiredFirst() });
+  const out = await resumeFactory(w.host, w.env, { reseal: true });
+  assert.equal(out.code, 0, text(out));
+  // Look, write the paused record of the new chain, look again, write the unpaused record; the variable goes last.
+  assert.deepEqual(modes(w), ['status', 'pause', 'status', 'resume']);
+  assert.ok(w.events.indexOf('dispatch pause') < w.events.indexOf('dispatch resume') && w.events.indexOf('dispatch resume') < w.events.indexOf('delete FACTORY_PAUSED'));
+  assert.equal(paused(w), undefined, 'the variable is removed only at the end');
+  assert.match(text(out), /resealed: the control record was retired .* paused/);
+  assert.match(text(out), /resumed: control record rev .* not paused, verified by the control workflow/);
+  assert.match(text(out), /#7, #9 have state signed with the replaced key: the router blocks each `key-rotated` on its next run/);
+  assert.deepEqual(w.closed, [], 'nothing is closed or rewritten by the CLI');
+});
+
+test('--reseal changes nothing else: every other thing plain resume refuses still stops it, before anything is written', async () => {
+  const tampered = { ...stateComment(state('building'), 8), body: stateComment(state('building'), 8).body.replace('**Building**', '**Ready for review**') };
+  const cases: [string, (f: ControlWorld['f']) => void, RegExp, ((w: ControlWorld) => void)?][] = [
+    ['a bad signature beside the retired one', (f) => { rotated()(f); f.repo.issues.push({ number: 8, labels: ['agent:building'], author: 'alice', thread: [tampered] }); }, /#8: its state is signed "bad"/],
+    ['an unsigned state', (f) => { rotated()(f); f.repo.issues.push({ number: 8, labels: ['agent:building'], author: 'alice', thread: [{ author: ROUTER_LOGIN, body: renderState(state('building')) }] }); }, /#8: its state is signed "unsigned"/],
+    ['a state from a newer release', (f) => { rotated()(f); f.repo.issues.push({ number: 8, labels: ['agent:building'], author: 'alice', thread: [{ author: ROUTER_LOGIN, body: sign('k'.repeat(64), 8, 'state', renderState(state('building')).replace('"v":1', '"v":9')) }] }); }, /newer factory release/],
+    ['mixed pins', (f) => { rotated()(f); f.repo.branches.get('main')?.set('.github/workflows/factory-stage.yml', (f.repo.branches.get('main')?.get('.github/workflows/factory-stage.yml') ?? '').replaceAll(PIN, NEXT)); }, /pins bbbbbbb, not aaaaaaa/],
+    ['a run that belongs to no issue (the retired issue\'s run is one)', rotated(), /run 100 is active but is not the current attempt/, (w) => w.stageRuns.push(stageRun(100, `factory-build #7 ${ATTEMPT}`))],
+  ];
+  for (const [name, change, re, more] of cases) {
+    const w = controlWorld({ change, plan: retiredFirst() });
+    more?.(w);
+    const out = await resumeFactory(w.host, w.env, { reseal: true });
+    assert.equal(out.code, 1, name);
+    assert.match(text(out), re, name);
+    assert.deepEqual(modes(w), ['status'], `${name}: no record was written`);
+    assert.equal(paused(w), '1', name);
+  }
+  // No control record at all: nothing to reseal.
+  const none = controlWorld({ change: all(rotated(), noControlVar) });
+  assert.match(text(await resumeFactory(none.host, none.env, { reseal: true })), /there is no control record to reseal/);
+  assert.deepEqual(modes(none), []);
+});
+
+test('--reseal fails closed: an unconfirmed new chain stops it, a refused resume leaves the factory paused, and a second run writes no second chain', async () => {
+  // The paused record of the new chain is not confirmed: nothing more is dispatched.
+  const unconfirmed = controlWorld({ change: rotated(), plan: retiredFirst((mode) => (mode === 'pause' ? { conclusion: 'failure' } : {})) });
+  const a = await resumeFactory(unconfirmed.host, unconfirmed.env, { reseal: true });
+  assert.equal(a.code, 1);
+  assert.match(text(a), /the new control chain was not confirmed; the pause is still in force/);
+  assert.deepEqual(modes(unconfirmed), ['status', 'pause']);
+  assert.equal(paused(unconfirmed), '1');
+  // Someone without the approve role: the workflow refuses the unpaused record. The new paused chain stays, and the variable stays.
+  const refused = controlWorld({ change: rotated(), plan: retiredFirst((mode) => (mode === 'resume' ? { conclusion: 'failure' } : {})) });
+  const b = await resumeFactory(refused.host, refused.env, { reseal: true });
+  assert.equal(b.code, 1);
+  assert.deepEqual(modes(refused), ['status', 'pause', 'status', 'resume']);
+  assert.equal(paused(refused), '1');
+  assert.match(text(b), /the new control chain stays in place, paused: run `resume --reseal` again/);
+  // Run again: the record is not retired any more, so it writes no pause and goes straight on.
+  const again = controlWorld({ change: rotated() });
+  const c = await resumeFactory(again.host, again.env, { reseal: true });
+  assert.equal(c.code, 0, text(c));
+  assert.deepEqual(modes(again), ['status', 'status', 'resume']);
+  assert.match(text(c), /the control record is not retired .* no new chain was written/);
+  // And an unreadable report is a refusal, not a guess.
+  const broken = controlWorld({ change: rotated(), plan: () => ({ conclusion: 'failure' }) });
+  assert.match(text(await resumeFactory(broken.host, broken.env, { reseal: true })), /no verified status report/);
+});
+
+test('resume does not name an issue twice, and a labelled issue with no state comment does not stop it', async () => {
+  const labelled = (n: number, thread: ReturnType<typeof stateComment>[]) => (f: ControlWorld['f']) => f.repo.issues.push({ number: n, labels: ['agent:building'], author: 'alice', thread });
+  // Bad signature: one line for #7, not one from the signature check and another from the installed-release check.
+  const bad = controlWorld({ change: all(pausedVar, labelled(7, [{ author: ROUTER_LOGIN, body: renderState(state('building')) }])) });
+  const out = await resumeFactory(bad.host, bad.env);
+  assert.equal(out.code, 1);
+  assert.equal(out.lines.filter((l) => l.includes('#7')).length, 1, out.lines.join('\n'));
+  // No state comment at all: nothing to read, nothing newer, nothing incompatible.
+  const none = controlWorld({ change: all(pausedVar, labelled(7, [])) });
+  const ok = await resumeFactory(none.host, none.env);
+  assert.equal(ok.code, 0, text(ok));
+});
+
 test('an active run that is the current attempt of an issue in flight is compatible', async () => {
   const w = controlWorld({ change: all(pausedVar, (f) => f.repo.issues.push({ number: 7, labels: ['agent:building'], author: 'alice', thread: [stateComment(state('building'), 7)] })) });
   w.stageRuns.push(stageRun(100, `factory-build #7 ${ATTEMPT}`));

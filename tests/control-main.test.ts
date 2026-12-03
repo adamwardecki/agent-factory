@@ -302,6 +302,23 @@ test('after a key rotation a resume starts a new chain and supersedes the retire
   assert.equal(state.record?.paused, false);
 });
 
+test('after a key rotation, status says the record is retired and a pause starts the new chain: rev 1, no prev, paused, under the new key', async () => {
+  const retired = [{ author: ROUTER_LOGIN, body: renderControlRecord('x'.repeat(64), ISSUE, rec(4, null, false)) }];
+  const f = world({ thread: retired });
+  const status = await go(f, { mode: 'status' });
+  assert.match(status.lines[0] ?? '', /mode=status result=unchanged issue=3 rev=none comment=none paused=true retired=true$/);
+  assert.deepEqual(posted(f), []);
+  // Queue or approve may write the paused record (any pause does); it is chained from nothing, and it is signed with the current key.
+  const out = await go(f, { mode: 'pause', actor: 'quentin', triggeringActor: 'quentin' });
+  assert.equal(out.ok, true, out.lines.join('\n'));
+  assert.doesNotMatch(out.lines[0] ?? '', /retired/);
+  const state = await readControl(f.host.gh, KEY, String(ISSUE));
+  assert.deepEqual([state.retired, state.record?.rev, state.record?.prev, state.record?.paused], [false, 1, null, true]);
+  // Nobody can supersede a retired record by anything but a record of the current key: a replay of the old body changes nothing.
+  const replay = world({ thread: [...retired, { author: 'mallory', body: renderControlRecord(KEY, ISSUE, rec(1, null, false)) }] });
+  assert.equal((await readControl(replay.host.gh, KEY, String(ISSUE))).retired, true, 'a comment by anyone but the factory counts for nothing');
+});
+
 test('status reads and reports the effective record and writes nothing', async () => {
   const f = world();
   const out = await go(f, { mode: 'status' });

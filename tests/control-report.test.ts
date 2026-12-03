@@ -49,6 +49,7 @@ test('the head line of a run summary round-trips, and nothing else parses as one
   for (const mode of ['init', 'pause', 'resume', 'status'] as const) {
     const f: ControlFacts = { mode, result: 'written', issue: 12, rev: 4, commentId: 99, paused: true };
     assert.deepEqual(parseHead(headLine(f)), f);
+    assert.deepEqual(parseHead(headLine({ ...f, retired: true })), { ...f, retired: true });
   }
   assert.deepEqual(parseHead(headLine({ mode: 'pause', result: 'unchanged', issue: null, rev: null, commentId: null, paused: true })), { mode: 'pause', result: 'unchanged', issue: null, rev: null, commentId: null, paused: true });
   for (const junk of ['', 'factory-control: mode=pause result=written issue=3 rev=2 comment=2 paused=maybe', 'factory-control: mode=delete result=written issue=3 rev=2 comment=2 paused=true', 'record: rev=1 comment=1 paused=false', ' factory-control: mode=pause result=written issue=3 rev=2 comment=2 paused=true']) {

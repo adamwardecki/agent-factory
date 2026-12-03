@@ -353,9 +353,11 @@ test('state 3 is read with its protocol, and states 1 and 2 stay readable as leg
 test('a state-3 attempt without a valid protocol fails closed, and a protocol cannot sit in an older state or on no attempt', () => {
   const planning = { v: 3, stage: 'planning', attempt: ATTEMPT_ID };
   assert.equal(parseState(marker(planning)), null, 'state 3 with an attempt and no protocol');
-  for (const bad of [{ ...PROTOCOL, outputVersion: 3 }, { ...PROTOCOL, factorySha: 'abc' }, { ...PROTOCOL, extra: 1 }, { outputVersion: 2, stateVersion: 3 }, 'v2', 2, null]) {
+  for (const bad of [{ ...PROTOCOL, outputVersion: 3 }, { ...PROTOCOL, factorySha: 'abc' }, { ...PROTOCOL, outputVersion: 2, stateVersion: undefined }, { outputVersion: 2, stateVersion: 3 }, 'v2', 2, null]) {
     assert.equal(parseState(marker({ ...planning, protocol: bad })), null, JSON.stringify(bad));
   }
+  // An unknown additive key beside the three fixed, valid ones is tolerated and not carried (router/protocol.ts parseProtocol).
+  assert.deepEqual(parseState(marker({ ...planning, protocol: { ...PROTOCOL, extra: 1 } }))?.protocol, PROTOCOL);
   assert.equal(parseState(marker({ v: 2, stage: 'planning', attempt: ATTEMPT_ID, protocol: PROTOCOL })), null, 'a protocol in a state that predates protocols');
   assert.equal(parseState(marker({ v: 3, stage: 'ready', protocol: PROTOCOL })), null, 'a protocol with no attempt to belong to');
   // A state-3 record of a stage that holds no attempt is fine: only a running attempt needs a protocol.

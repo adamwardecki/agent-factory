@@ -49,7 +49,10 @@ export type ControlIssue = {
 };
 
 // What the control request did, as the first line of its run summary says: the CLI's confirmation of a pause or a resume.
-export type ControlFacts = { mode: Mode; result: Result; issue: number | null; rev: number | null; commentId: number | null; paused: boolean };
+// retired is present (and true) only when the control record's newest comment was signed with a key that has since been replaced and no
+// record of the current key follows it: the one fact `resume --reseal` needs the workflow to have verified. Absent means not retired, and
+// what a control workflow from before the field says.
+export type ControlFacts = { mode: Mode; result: Result; issue: number | null; rev: number | null; commentId: number | null; paused: boolean; retired?: true };
 
 export type ControlReport = {
   version: 1;
@@ -73,21 +76,21 @@ export type ControlReport = {
 export type ReportContext = { factorySha: string; sourceSha: string; runId: number; runAttempt: number; facts: ControlFacts };
 
 // The head line of the control run summary. One format, written by control-main.ts and read here.
-export const headLine = (f: ControlFacts): string => `factory-control: mode=${f.mode} result=${f.result} issue=${f.issue ?? 'none'} rev=${f.rev ?? 'none'} comment=${f.commentId ?? 'none'} paused=${f.paused}`;
+export const headLine = (f: ControlFacts): string => `factory-control: mode=${f.mode} result=${f.result} issue=${f.issue ?? 'none'} rev=${f.rev ?? 'none'} comment=${f.commentId ?? 'none'} paused=${f.paused}${f.retired ? ' retired=true' : ''}`;
 
 export function parseHead(line: string): ControlFacts | null {
-  const m = /^factory-control: mode=([a-z]+) result=([a-z]+) issue=(\d+|none) rev=(\d+|none) comment=(\d+|none) paused=(true|false)$/.exec(line);
+  const m = /^factory-control: mode=([a-z]+) result=([a-z]+) issue=(\d+|none) rev=(\d+|none) comment=(\d+|none) paused=(true|false)( retired=true)?$/.exec(line);
   const mode = MODES.find((x) => x === m?.[1]);
   const result = RESULTS.find((x) => x === m?.[2]);
   if (!m || !mode || !result) return null;
   const n = (v: string | undefined) => (v === undefined || v === 'none' ? null : Number(v));
-  return { mode, result, issue: n(m[3]), rev: n(m[4]), commentId: n(m[5]), paused: m[6] === 'true' };
+  return { mode, result, issue: n(m[3]), rev: n(m[4]), commentId: n(m[5]), paused: m[6] === 'true', ...(m[7] ? { retired: true as const } : {}) };
 }
 
 // Facts from a control state, for a request that only read it.
 export function factsOf(mode: Mode, result: Result, s: ControlState): ControlFacts {
   const paused = s.record?.paused === true || s.retired || s.broken !== undefined;
-  return { mode, result, issue: s.issue ?? null, rev: s.record?.rev ?? null, commentId: s.commentId ?? null, paused };
+  return { mode, result, issue: s.issue ?? null, rev: s.record?.rev ?? null, commentId: s.commentId ?? null, paused, ...(s.retired ? { retired: true as const } : {}) };
 }
 
 // The newest state comment by the factory's identity, with its signature status. A comment by anyone else is not a state
@@ -237,7 +240,8 @@ export function parseControlReport(bytes: string): ControlReport {
   const repo = text(raw.repo, 'repo', 140);
   const c = raw.control;
   if (!isRecord(c)) return bad('control is missing');
-  keys(c, ['mode', 'result', 'issue', 'rev', 'commentId', 'paused'], 'control');
+  keys(c, ['mode', 'result', 'issue', 'rev', 'commentId', 'paused', 'retired'], 'control');
+  if (c.retired !== undefined && c.retired !== true) bad('control.retired must be true when present');
   const mode = MODES.find((m) => m === c.mode);
   const result = RESULTS.find((r) => r === c.result);
   if (!mode || !result || typeof c.paused !== 'boolean' || typeof raw.paused !== 'boolean') return bad('control has an unknown mode, result or paused flag');
@@ -254,7 +258,7 @@ export function parseControlReport(bytes: string): ControlReport {
     runId: whole(raw.runId, 'runId'),
     runAttempt: whole(raw.runAttempt, 'runAttempt'),
     paused: raw.paused,
-    control: { mode, result, issue: nullableWhole(c.issue, 'control.issue'), rev: nullableWhole(c.rev, 'control.rev'), commentId: nullableWhole(c.commentId, 'control.commentId'), paused: c.paused },
+    control: { mode, result, issue: nullableWhole(c.issue, 'control.issue'), rev: nullableWhole(c.rev, 'control.rev'), commentId: nullableWhole(c.commentId, 'control.commentId'), paused: c.paused, ...(c.retired === true ? { retired: true as const } : {}) },
     inspected: raw.inspected,
     issues: raw.issues.map((i) => parseIssue(i, repo)),
     activeRunIds: raw.activeRunIds.map((n) => whole(n, 'an active run id')),

@@ -250,6 +250,24 @@ test("what is installed against what is in flight: another release's attempt, a 
 
 // ---- the control report carries what the check needs ------------------------------------------------------------------------
 
+test('a labelled issue with no state comment holds nothing: it is not "written by a newer release", and strands nothing', () => {
+  const empty = report({}, issueOf(7, null));
+  assert.equal(empty.issues[0]?.signature, 'none');
+  assert.deepEqual(installedProblems(STATE3, PIN, empty), []);
+  assert.deepEqual(checkCompatibility(STATE2, STATE3, empty), { allowed: true, reasons: [], requiresDryRun: true });
+});
+
+test('a report that inspected nothing cannot show that a step that moves a commit strands nothing, however few runs it lists', () => {
+  const blind = report({ inspected: false, paused: true });
+  const next = manifest({ version: 'next' });
+  assert.match(checkCompatibility(STATE3, next, blind).reasons.join('\n'), /have not been verified.*moves the callers to another commit/);
+  // The same commit moves nothing; and a caller that has itself checked the active stages (an install with no control caller) may go on,
+  // for a step that changes no protocol only.
+  assert.deepEqual(assessCompatibility(STATE3, STATE3, blind, { fromSha: PIN, toSha: PIN }).blockers, []);
+  assert.deepEqual(assessCompatibility(STATE3, next, blind, { fromSha: PIN, toSha: NEXT, activeStagesChecked: true }).blockers, []);
+  assert.match(assessCompatibility(STATE2, STATE3, blind, { fromSha: PIN, toSha: NEXT, activeStagesChecked: true }).blockers.join('\n'), /have not been verified/);
+});
+
 test('a state carrying a protocol, and the version it was written in, survive the report the CLI reads', () => {
   const state = attemptOf('building', bound(PIN));
   const r = report({}, issueOf(7, state));

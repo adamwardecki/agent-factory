@@ -36,11 +36,13 @@ export function newAttemptProtocol(factorySha: string): AttemptProtocol {
   return { factorySha, outputVersion: OUTPUT_WRITE_VERSION, stateVersion: STATE_VERSION };
 }
 
-// The protocol as read from signed state: exact fields only. Anything else is null, which a caller treats as an unreadable state.
+// The protocol as read from signed state. The three fixed fields must be present and valid; anything else is null, which a caller treats
+// as an unreadable state (and the router then leaves the issue alone). Keys beyond the three are tolerated and dropped: a later patch
+// of the same state version may add a field, and an unknown one does not make the three fixed ones mean anything else. A field whose
+// meaning changes the fixed three needs a new state version, which this release refuses outright.
 export function parseProtocol(raw: unknown): AttemptProtocol | null {
   if (!isRecord(raw)) return null;
-  const keys = Object.keys(raw);
-  if (keys.length !== 3 || !['factorySha', 'outputVersion', 'stateVersion'].every((k) => keys.includes(k))) return null;
+  if (!['factorySha', 'outputVersion', 'stateVersion'].every((k) => Object.hasOwn(raw, k))) return null;
   const { factorySha, outputVersion, stateVersion } = raw;
   if (typeof factorySha !== 'string' || !FULL_SHA.test(factorySha)) return null;
   if (outputVersion !== 1 && outputVersion !== 2) return null;

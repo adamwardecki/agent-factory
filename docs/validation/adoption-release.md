@@ -73,7 +73,7 @@ PENDING) are counted separately and are not in these totals.
 | File | PENDING | OPEN | Note |
 | --- | --- | --- | --- |
 | `control-reader.md` | 0 | 0 | gate FAILED (2026-12-02): a workflow token cannot read the variable; superseded by the signed control record, so not a PENDING gate |
-| `control-record.md` | 30 | 0 |  |
+| `control-record.md` | 31 | 0 |  |
 | `environment-normalization.md` | 8 | 0 |  |
 | `environment-v2.md` | 23 | 1 | gate 24 is OPEN: a maintainer decision (agent-stage install unsandboxed), not a live trial |
 | `install-apply.md` | 12 | 0 |  |
@@ -81,7 +81,7 @@ PENDING) are counted separately and are not in these totals.
 | `setup-verification.md` | 22 | 0 |  |
 | `structured-outputs.md` | 14 | 0 |  |
 | `upgrade-compatibility.md` | 10 | 0 |  |
-| **Total** | **127** | **1** | |
+| **Total** | **128** | **1** | |
 
 | File | Gate | What it checks | Status |
 | --- | --- | --- | --- |
@@ -114,6 +114,7 @@ PENDING) are counted separately and are not in these totals.
 | `control-record.md` | W | Task 1.4: a runner that cannot start a job fails the Set up job step (the only infrastructure signal besides the usag... | PENDING |
 | `control-record.md` | X | Task 1.4: against the real bridge release, a version-2 state comment is left alone by the bridge router, refused by i... | PENDING |
 | `control-record.md` | Y | Task 1.5: the authorized-sandbox stop-between-writes trial (gate F's procedure, run on the release that renders the n... | PENDING |
+| `control-record.md` | R | rotate-key --now with an issue in flight, then resume --reseal (sandbox): the new control chain is written and confirmed, the unpaused record needs the approve role, the in-flight issue is blocked key-rotated, a second run writes no second chain | PENDING |
 | `control-record.md` | P | Task 1.3: a legacy install upgraded through upgrade gets the control caller at the same pin, and a release that guard... | PENDING |
 | `environment-normalization.md` | 1 | A verify run on a Node repository (version 1 config, install, typecheck, lint, test): the job's steps are named Set u... | PENDING |
 | `environment-normalization.md` | 2 | The same run with a Python-only repository and with a repository whose toolchain.node is older than 22 (for example 1... | PENDING |

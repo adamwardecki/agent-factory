@@ -85,7 +85,9 @@ bound to the issue and the kind, and carries the attempt (and, for a review, the
 marker only if the signature verifies, so an edited or forged comment is ignored. Structured plan and review results are
 persisted in the signed record, so they survive the expiry of the artifact that carried them. After `rotate-key`, old records
 stop verifying, the control record reads as retired and the factory stays paused until a `resume` writes a new chain; with issues
-in flight that is a known problem (see the [runbook](runbook.md#rotating-the-signing-key)).
+in flight the way out is `resume --reseal`, which writes the first record of the new chain (paused) only through the control
+workflow, requires the approve role for the unpaused record that follows, and accepts nothing but the retired-key states the
+rotation caused (see the [runbook](runbook.md#rotating-the-signing-key)).
 
 Pause is a **signed, hash-chained record on a control issue** written only by the control workflow, with the `FACTORY_PAUSED`
 variable as an additive fallback that can only add protection (a workflow's own token cannot read variables through the API:

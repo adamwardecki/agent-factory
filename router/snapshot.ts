@@ -42,7 +42,8 @@ export type FoundState = { found: { id: number; state: FactoryState } | null; re
 // replaced: older comments were signed with that key too, so the state is gone, and the caller is told why. A state whose attempt
 // runs under a protocol the named release does not read is reported as newer, like one that release's successor wrote: it is not
 // the release's to advance (the stage jobs and the publisher refuse it for the same reason). The guards that name no release read
-// every state they can parse.
+// every state they can parse. A signed state at a version this release writes that parseState rejects is reported the same way (newer
+// here means "not this release's to read or rewrite"), never skipped in favour of an older comment.
 export function stateFrom(comments: readonly Comment[], issue: number, key: string, release?: ReleaseManifest): FoundState {
   for (let i = comments.length - 1; i >= 0; i--) {
     const c = comments[i];
@@ -54,8 +55,12 @@ export function stateFrom(comments: readonly Comment[], issue: number, key: stri
     if (sig !== 'ok') continue;
     if (version > STATE_VERSION) return { found: null, retiredKey: false, newer: true };
     const state = parseState(c.body);
-    if (state && release && !acceptProtocol(release, protocolOf(state, versionFor(state)))) return { found: null, retiredKey: false, newer: true };
-    if (state) return { found: { id: c.id, state }, retiredKey: false, newer: false };
+    // A state that verifies, at a version this release writes, and still cannot be read (an attempt with no readable protocol, a field
+    // out of range) is the newest word on the issue. Falling through to an older comment, or to "no state", would let the router
+    // rebuild the issue from something stale, or start it over and overwrite it: it is left alone, like one a newer release wrote.
+    if (!state) return { found: null, retiredKey: false, newer: true };
+    if (release && !acceptProtocol(release, protocolOf(state, versionFor(state)))) return { found: null, retiredKey: false, newer: true };
+    return { found: { id: c.id, state }, retiredKey: false, newer: false };
   }
   return { found: null, retiredKey: false, newer: false };
 }

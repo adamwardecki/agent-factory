@@ -354,10 +354,15 @@ export async function pauseFactory(h: Host, o: { cancelActive?: boolean } = {}, 
 // state this release cannot read, a run that no in-flight issue's current attempt owns, callers that are not one release (every
 // reference of every caller counts, not the first), and any active attempt the installed release cannot run or that another release
 // started: after an upgrade merged while an attempt lived, resuming would only make every prepare and publish for it refuse.
-export function resumeBlockers(r: ControlReport, pins: { path: string; sha: string | null; problem?: string }[], installed?: { release: ReleaseManifest; sha: string } | null): string[] {
+//
+// `acceptRetired` (resume --reseal only) stops a state signed with a replaced key from being a blocker: after `rotate-key` such a state can
+// never be trusted or advanced, the router blocks the issue `key-rotated` once the factory runs again, and refusing to resume because of
+// it is the trap `--reseal` exists to get out of. Every other signature problem still blocks.
+export function resumeBlockers(r: ControlReport, pins: { path: string; sha: string | null; problem?: string }[], installed?: { release: ReleaseManifest; sha: string } | null, acceptRetired = false): string[] {
   const blockers: string[] = [];
   if (!r.inspected) blockers.push('the report did not inspect the issues');
   for (const i of r.issues) {
+    if (i.signature === 'retired-key' && acceptRetired) continue;
     if (i.signature !== 'ok' && i.signature !== 'none') blockers.push(`#${i.number}: its state is signed ${JSON.stringify(i.signature)}, so it is not trusted; resolve it before resuming`);
     if (i.newer) blockers.push(`#${i.number}: its state was written by a newer factory release`);
   }
@@ -369,7 +374,14 @@ export function resumeBlockers(r: ControlReport, pins: { path: string; sha: stri
     else if (p.sha !== r.factorySha) blockers.push(`${p.path} pins ${p.sha.slice(0, 7)}, not ${r.factorySha.slice(0, 7)}: the installed callers are not one release`);
   }
   if (installed) {
-    for (const problem of installedProblems(installed.release, installed.sha, r)) if (!blockers.some((b) => b.startsWith(problem.split(':')[0] ?? ''))) blockers.push(`${problem}; it belongs to an incompatible protocol`);
+    // One reason per issue: those already named above (a signature, a newer state) are not said twice. installedProblems begins each
+    // reason with its issue number and says nothing else that the checks above do.
+    const named = new Set(r.issues.filter((i) => (i.signature !== 'ok' && i.signature !== 'none') || i.newer).map((i) => i.number));
+    for (const p of installedProblems(installed.release, installed.sha, r)) {
+      if (acceptRetired && r.issues.some((i) => i.signature === 'retired-key' && p.startsWith(`#${i.number}:`))) continue;
+      const reason = `${p}; it belongs to an incompatible protocol`;
+      if (!named.has(Number(/^#(\d+)/.exec(p)?.[1])) && !blockers.includes(reason)) blockers.push(reason);
+    }
   }
   return blockers;
 }
@@ -392,7 +404,7 @@ function tooOld(env: ControlEnv, ...results: ControlResult[]): string | null {
   return null;
 }
 
-export async function resumeFactory(h: Host, env: ControlEnv = realControlEnv()): Promise<Outcome> {
+async function resumeCore(h: Host, env: ControlEnv, acceptRetired: boolean): Promise<Outcome> {
   const control = await getVariable(h.gh, CONTROL_ISSUE_VARIABLE);
   const initialised = control !== null && control !== '';
   const hasCaller = (await readRepoFile(h.gh, CONTROL_WORKFLOW_PATH, await defaultBranch(h.gh))) !== null;
@@ -419,7 +431,7 @@ export async function resumeFactory(h: Host, env: ControlEnv = realControlEnv())
     if (err instanceof GitHubError) throw err;
     return { code: 1, lines: [`not resumed: the installed release ${inspected.report.factorySha.slice(0, 7)} cannot be read (${why(err)}); ${PAUSE_VARIABLE} stays set and the pause is still in force`] };
   }
-  const blockers = resumeBlockers(inspected.report, await installedPins(h, base), installed);
+  const blockers = resumeBlockers(inspected.report, await installedPins(h, base), installed, acceptRetired);
   if (blockers.length > 0) return { code: 1, lines: ['not resumed: the pause is still in force', ...blockers.map((b) => `  ${b}`), `status run: ${inspected.run.url}`] };
 
   // Nothing was ever recorded: after the same checks the variable is the only pause there is.
@@ -454,6 +466,61 @@ export async function resumeFactory(h: Host, env: ControlEnv = realControlEnv())
       `run: ${resumed.run.url}`,
       'a /stop that arrived while paused was already persisted; the next router run picks up where things stood',
       ...(await drift(h, resumed.report)).notes,
+    ],
+  };
+}
+
+// `resume --reseal` is the way out of `rotate-key --now` with issues in flight. Rotating the key retires the control record (its newest
+// record no longer verifies, so the factory reads as paused), and every in-flight state is signed with the replaced key, which a plain
+// `resume` refuses. Reseal does, in order, what each guard in the way allows and nothing that weakens one:
+//   1. a fresh verified status; refuses on anything but retired-key states (a bad or unsigned one, a newer one, a run no issue owns,
+//      callers that are not one release, an attempt of an incompatible protocol), exactly as `resume` does;
+//   2. when the control record is retired, the control workflow's `pause` writes the first record of the new chain (rev 1, prev null,
+//      paused) under the new key, and the CLI requires it confirmed: the factory is paused by a record that can be verified again. The
+//      control workflow, not the CLI, decides who may write it (a pause: the queue or approve role);
+//   3. the ordinary resume: a fresh status, the control workflow's `resume` (which only the approve role may write), its confirmation,
+//      and only then the variable's removal. A person without the approve role is refused here, and the factory stays paused.
+// Issues whose state is signed with the replaced key are not trusted and not repaired: the router blocks each `key-rotated` once the
+// factory runs again, and re-adding `agent:queued` starts it over. Safe to run again after any refusal: if the record is no longer
+// retired, step 2 is skipped.
+export async function resumeFactory(h: Host, env: ControlEnv = realControlEnv(), o: { reseal?: boolean } = {}): Promise<Outcome> {
+  if (!o.reseal) return resumeCore(h, env, false);
+  const refuse = (...lines: string[]): Outcome => ({ code: 1, lines: ['not resumed: nothing was resealed or resumed; the pause is still in force', ...lines.map((l) => `  ${l}`)] });
+  const control = await getVariable(h.gh, CONTROL_ISSUE_VARIABLE);
+  if (control === null || control === '') return refuse(`${CONTROL_ISSUE_VARIABLE} is unset, so there is no control record to reseal; use plain \`resume\``);
+  let first: ControlResult;
+  try {
+    first = await fetchControlReport(h, env.nonce(), 'status', env);
+  } catch (err) {
+    if (!(err instanceof ControlRunError)) throw err;
+    return refuse(`no verified status report (${err.message})`, ...where(err));
+  }
+  const report = first.report;
+  let installed: { release: ReleaseManifest; sha: string };
+  try {
+    installed = { release: (await releaseAt(h.factory, report.factorySha)).manifest, sha: report.factorySha };
+  } catch (err) {
+    if (err instanceof GitHubError) throw err;
+    return refuse(`the installed release ${report.factorySha.slice(0, 7)} cannot be read (${why(err)})`);
+  }
+  const base = await defaultBranch(h.gh);
+  const blockers = resumeBlockers(report, await installedPins(h, base), installed, true);
+  if (blockers.length > 0) return refuse(...blockers, `status run: ${first.run.url}`);
+  const lines: string[] = [];
+  if (report.control.retired === true) {
+    const sealed = await pauseFactory(h, {}, env);
+    if (sealed.code !== 0) return { code: 1, lines: ['not resumed: the new control chain was not confirmed; the pause is still in force', ...sealed.lines.map((l) => `  ${l}`)] };
+    lines.push(`resealed: the control record was retired (signed with a replaced key); the first record of the new chain is written under the current key and confirmed paused (${sealed.lines.find((l) => l.startsWith('confirmed:')) ?? 'confirmed'})`);
+  } else lines.push('the control record is not retired (an earlier reseal already wrote the new chain, or the key was not rotated): no new chain was written');
+  const done = await resumeCore(h, env, true);
+  const stranded = report.issues.filter((i) => i.signature === 'retired-key').map((i) => `#${i.number}`);
+  return {
+    code: done.code,
+    lines: [
+      ...lines,
+      ...done.lines,
+      ...(done.code === 0 && stranded.length > 0 ? [`${stranded.join(', ')} ${stranded.length === 1 ? 'has' : 'have'} state signed with the replaced key: the router blocks ${stranded.length === 1 ? 'it' : 'each'} \`key-rotated\` on its next run, and adding \`agent:queued\` again starts ${stranded.length === 1 ? 'it' : 'each'} over`] : []),
+      ...(done.code !== 0 ? ['the new control chain stays in place, paused: run `resume --reseal` again once what is named above is fixed (it writes no second chain)'] : []),
     ],
   };
 }

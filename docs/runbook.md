@@ -69,7 +69,7 @@ nothing from the old attempt (an artifact, a late run report, a publish still in
 | `no-pr` | A verify, review or fix round found no open PR from the factory branch to the default branch whose diff could be checked | Open or reopen the PR (or close the issue and queue it again), then `/retry` |
 | `human` | The planner needs a person (`needs-info` or `ready-for-human`) | Answer on the issue, then `/retry` |
 | `stop` | `/stop` | `/retry` when you want it started again |
-| `key-rotated` | `rotate-key` replaced the signing key | Add `agent:queued` again to start over (see the known problem under [rotating the signing key](#rotating-the-signing-key): the factory stays paused until a `resume` is written) |
+| `key-rotated` | `rotate-key` replaced the signing key | Add `agent:queued` again to start over (after `rotate-key --now` with issues in flight, first `resume --reseal`: see [rotating the signing key](#rotating-the-signing-key)) |
 
 ### Setup verification failures
 
@@ -140,7 +140,7 @@ reconciles it before anything restarts.
 **`resume`** first takes a fresh verified status. It refuses, and dispatches nothing, when an in-flight issue's signature is
 bad, unsigned or from a retired key, when a state is from a newer release, when an active stage run belongs to no issue's
 current attempt, when the installed callers are not all pinned to one release, or when an active attempt belongs to an
-incompatible protocol. Then it writes the unpaused record and removes the variable **only after that is confirmed**. If
+incompatible protocol. (`resume --reseal` is the one variant, for a rotated key: see below.) Then it writes the unpaused record and removes the variable **only after that is confirmed**. If
 anything fails the pause stays in force. Resume removes the pause; it never restores authority to a stopped or stale attempt,
 and never changes `FACTORY_DRY_RUN`.
 
@@ -155,15 +155,26 @@ writes the first record of a new chain with the new key (a `resume`). It refuses
 
 **Planned rotation** (nothing in flight): `pause`, wait until `doctor` shows no issue in flight, `rotate-key`, `resume`.
 
-**Known problem: `rotate-key --now` with issues in flight** (derived from the code; not run; a maintainer issue). The intent is
-that the router blocks each issue in flight as `key-rotated`, and re-adding `agent:queued` starts it over. But the retired control
-record keeps the factory paused, the router's `key-rotated` save is work that a paused factory does not write, and the CLI's
-`resume` refuses while any in-flight issue's state is signed with a retired key. So `--now` can leave the factory paused with no
-CLI path out. Avoid `--now` while issues are in flight unless you accept that. The way out that the code allows is to dispatch the
-control workflow's `resume` directly, as an `approve` login (`gh workflow run factory-control.yml --repo OWNER/REPO -f mode=resume
--f nonce=<any unique text>`), which writes the first record of the new chain without the CLI's pre-checks, and then to remove the
-captured variable (`gh variable delete FACTORY_PAUSED --repo OWNER/REPO`); the next sweep blocks each issue as `key-rotated`. That
-path is the one the validation notes describe for a rotated key (`docs/validation/control-record.md`); it has not been run.
+**`rotate-key --now` with issues in flight** needs `resume --reseal`. Rotating retires the control record, so the factory stays
+paused; every in-flight state is signed with the replaced key, which a plain `resume` refuses (it cannot trust or advance them);
+and the router's `key-rotated` block is a write a paused factory does not make. `$FACTORY resume --reseal --repo OWNER/REPO`
+is the way out, and it only relaxes the one refusal the rotation causes:
+
+1. It takes a fresh verified status and refuses, writing nothing, on anything `resume` refuses except states signed with the
+   replaced key: a bad or unsigned state, a state from a newer release, an active run that belongs to no issue's current
+   attempt (the runs of the retired issues are such runs: cancel them and wait, as for any drain), callers that are not one
+   release, an attempt of an incompatible protocol.
+2. If the control record is retired, the control workflow writes the first record of the new chain (rev 1, no previous record,
+   **paused**) under the new key, and the CLI requires it confirmed. Whoever may `pause` (the queue or approve role) can cause
+   this write; it only adds a verifiable pause to a factory that is already paused.
+3. The ordinary resume follows: a fresh status, the control workflow's `resume` (**approve role only**, decided by GitHub's
+   metadata for the run, not by the CLI), its confirmation, and only then the variable's removal. Without the approve role
+   the factory stays paused with the new chain in place.
+
+Then the router blocks each issue whose state is signed with the replaced key as `key-rotated` on its next run, and adding
+`agent:queued` again starts it over. It is safe to run again after any refusal: once the record is no longer retired no second
+chain is written. Nothing else changes: the pause is lifted only by a confirmed unpaused record, `FACTORY_DRY_RUN` is untouched,
+and no state is rewritten by the CLI. This path has not been run live (gate R in `docs/validation/control-record.md`).
 
 ## Upgrading and draining
 

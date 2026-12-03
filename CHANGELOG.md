@@ -65,8 +65,8 @@ telemetry service.
 - **No live gate of the adoption work has passed.** The pause latency ("about one workflow run"), the sandbox's isolation, the control issue's
   behaviour under real GitHub limits and every setup-verification behaviour are designs, not observations.
 - **The agent stages (build, fix) install dependencies unsandboxed** as the default branch's own code (gate 24, OPEN).
-- `rotate-key --now` with issues in flight can leave the factory paused with no CLI path out (the retired control record keeps it
-  paused, the `key-rotated` block is a write a paused factory does not make, and `resume` refuses retired-key states): see the
-  [runbook](docs/runbook.md#rotating-the-signing-key). A maintainer issue; planned rotation with nothing in flight is unaffected.
+- `rotate-key --now` with issues in flight leaves the factory paused until `resume --reseal` (writes the first record of the new control chain,
+  then resumes; states signed with the replaced key are blocked `key-rotated` afterwards): see the [runbook](docs/runbook.md#rotating-the-signing-key).
+  Not run live (gate R). Planned rotation with nothing in flight is unaffected.
 - The release archive's checksum is integrity, not authenticity.
 - The release label and the tag convention are the maintainer's decisions.

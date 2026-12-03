@@ -131,7 +131,7 @@ export async function main(gh: Gh = client(env('GITHUB_TOKEN'), env('GITHUB_REPO
   let reserved = 0;
   for (const [n, l] of all) {
     if (!l.newerState) continue;
-    console.log(`::warning::Issue #${n}: its state was written by a newer agent-factory release than this pin, or its attempt runs under a protocol this release does not read; left alone. Pin that release or newer, or let the attempt finish under the release that started it.`);
+    console.log(`::warning::Issue #${n}: its state was written by a newer agent-factory release than this pin, its attempt runs under a protocol this release does not read, or its newest state comment is signed but cannot be read (a malformed attempt protocol, for one); left alone, and nothing is written to it. Pin the newer release, let the attempt finish under the release that started it, or look at the newest state comment.`);
     if (l.snap.labels.some((x) => ACTIVE_STAGES.map(stageLabel).includes(x))) reserved++;
     all.delete(n);
   }
