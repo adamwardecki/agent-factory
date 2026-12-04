@@ -21,8 +21,8 @@ concurrency:
 
 jobs:
   publish:
-    # A push to main whose CI passed, or a person's dispatch (which releases main's head).
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    # A push to main whose CI passed, or a person's dispatch on main (a dispatch from another branch would release unmerged code).
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

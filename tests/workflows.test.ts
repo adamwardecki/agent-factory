@@ -1019,6 +1019,7 @@ test('every commit on main that passes CI is published as a release install.sh c
   const release = read('.github/workflows/release.yml');
   assert.match(release, /workflow_run:\n\s+workflows: \[CI\]\n\s+types: \[completed\]\n\s+branches: \[main\]/);
   assert.match(release, /github\.event\.workflow_run\.conclusion == 'success' && github\.event\.workflow_run\.event == 'push'/);
+  assert.match(release, /github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/, 'a dispatch from another branch publishes nothing');
   assert.match(release, /tag="v\$\{version\}-\$\{SHA:0:7\}"/, 'one tag per commit, never moved');
   assert.match(release, /scripts\/package-release\.ts --ref "\$SHA"/);
   assert.match(release, /agent-factory\.tar\.gz dist\/release\/agent-factory\.tar\.gz\.sha256/, 'both assets install.sh fetches');
