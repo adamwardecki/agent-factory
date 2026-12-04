@@ -159,13 +159,6 @@
     .legend .p { fill: var(--paper-light); stroke: var(--ink); stroke-width: 1.2; stroke-linejoin: round; }
 
     .install { display: flex; align-items: center; gap: 12px; padding: 7px 8px; max-width: 100%; }
-    .tabs { display: flex; padding: 2px; border: 1.5px solid var(--ink); border-radius: 8px; flex: none; }
-    .cmd-tab {
-      font: inherit; font-size: 11px; font-weight: 700; padding: 4px 9px; border: 0; border-radius: 6px;
-      background: transparent; color: var(--ink-soft); cursor: pointer;
-    }
-    .cmd-tab:hover { color: var(--ink); }
-    .cmd-tab.on { background: var(--ink); color: var(--paper-light); }
     .cmd { display: flex; align-items: center; gap: 8px; overflow-x: auto; padding: 0 4px; }
     .cmd .prompt { color: var(--orange); font-weight: 700; }
     .cmd code { font-size: 13px; font-weight: 500; white-space: nowrap; }
@@ -265,14 +258,9 @@
       <span>Hover the floor for <code>.github/workflows</code></span>
     </div>
     <div class="panel install">
-      <div class="tabs">
-        <button type="button" data-cmd="clone" class="cmd-tab on">1 clone</button>
-        <button type="button" data-cmd="doctor" class="cmd-tab">2 doctor</button>
-        <button type="button" data-cmd="init" class="cmd-tab">3 init</button>
-      </div>
       <div class="cmd">
         <span class="prompt">&gt;</span>
-        <code id="install-cmd">git clone https://github.com/adamwardecki/agent-factory &amp;&amp; cd agent-factory</code>
+        <code id="install-cmd">curl -fsSL https://raw.githubusercontent.com/adamwardecki/agent-factory/main/install.sh | bash</code>
       </div>
       <button type="button" id="btn-copy" class="btn primary">
         <svg aria-hidden="true" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>

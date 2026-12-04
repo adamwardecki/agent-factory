@@ -226,22 +226,9 @@ function step() {
   sim.update();
 }
 
-const COMMANDS = {
-  clone: 'git clone https://github.com/adamwardecki/agent-factory && cd agent-factory',
-  doctor: 'node --no-warnings cli/factory.ts doctor --repo <owner/name>',
-  init: "node --no-warnings cli/factory.ts init --repo <owner/name> --queue <your-login> --test 'npm test'"
-};
-let cmdMode = 'clone';
-const cmdTabs = Array.from(document.querySelectorAll('.cmd-tab'));
-for (const tab of cmdTabs) {
-  tab.addEventListener('click', () => {
-    cmdMode = tab.dataset.cmd;
-    $('install-cmd').textContent = COMMANDS[cmdMode];
-    for (const t of cmdTabs) t.classList.toggle('on', t === tab);
-  });
-}
+const INSTALL_COMMAND = 'curl -fsSL https://raw.githubusercontent.com/adamwardecki/agent-factory/main/install.sh | bash';
 $('btn-copy').addEventListener('click', () => {
-  const text = COMMANDS[cmdMode];
+  const text = INSTALL_COMMAND;
   if (navigator.clipboard && window.isSecureContext) {
     navigator.clipboard.writeText(text).catch(() => {});
   } else {
