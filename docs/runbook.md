@@ -290,3 +290,20 @@ published one, and this checkout does not tag or publish anything.
   [the PENDING index](validation/adoption-release.md#pending-gate-index); the rehearsal plan is in the same file.
 - Callers pin the full commit SHA; a fork keeps its own repository through `--factory OWNER/NAME`. Pins of a tag you later
   move change nothing already installed.
+
+## Running the factory on `agent-factory` itself (maintainers)
+
+This repository runs its own factory. The reasoning is in the design document's
+["The factory develops itself"](design.md#adoption-by-others) entry; these are the operating rules.
+
+- **Moving the pin.** The callers pin one commit of `main`, and only `upgrade <sha>` moves it. A merged factory PR changes
+  nothing in the running factory until you do. `$FACTORY init` adds a plan step to run `upgrade <sha>` whenever the callers
+  pin a different commit from the release being installed, so on this repo expect it after every merge: that is normal, not
+  a fault. `$FACTORY doctor` suggests `upgrade <sha>` only for missing callers (or a missing control or setup-verification
+  file) and for callers that pin different commits from each other. It does not flag a pin that is merely older than `main`.
+- **What to queue.** Queue only issues you wrote, and lock each one (`gh issue lock N`) before adding the queue label. The
+  planner reads the whole issue thread, and anyone can comment on a public repo. Something someone else reports is triaged
+  by hand; if it is worth fixing, restate it in a new issue.
+- **Adding a workflow file.** Add it to the actionlint invocation in `.github/workflows/ci.yml`. CI lints an explicit list,
+  and the workflows test fails if a file in the workflows directory is missing from it. The four `factory-*.yml` callers
+  are already listed.
