@@ -903,6 +903,31 @@ Run 2026-11-14 on `adamwardecki/job-tracker-mcp` (public).
 **After:** the old App was uninstalled and deleted, and its secret and three variables removed. Left: the Claude
 token, the signing key and `FACTORY_DRY_RUN=0`.
 
+## Adoption: agent-factory itself
+
+Run 2026-12-04 on `adamwardecki/agent-factory` (public), with `init` from a clone at `main`.
+
+**Before installing:** one maintainer PR (#4) added `.github/factory.json` (Node 24.x; `npm ci`, typecheck, lint, test;
+the extra `riskyPaths`) and rewrote the support boundary. A ruleset, `main: review and CI`, requires an approving review
+and the seven `ci.yml` checks on the default branch, with repository admins allowed to bypass.
+
+**The install:** `init --yes` turned the PR setting on, created the labels, set `FACTORY_DRY_RUN=1`, generated the
+signing key and opened #5 with the four callers, pinned to `9edc1de`. A second `init --yes` after the merge created
+control issue #6 (record rev 1, verified by the control workflow).
+
+**What went wrong:**
+- **The repo's own test failed the install PR:** `tests/workflows.test.ts` requires every file in `.github/workflows`
+  to be in `ci.yml`'s actionlint invocation, and the callers weren't. Fixed in #5 by adding them; they lint clean.
+- **One `startup_failure`:** the `pull_request_target` run for #5's own close, which GitHub started as the callers
+  arrived on `main`. The `issues` run a minute later started normally.
+- **An upgrade nag:** after any merge, `init` and `doctor` say the callers pin an older commit than the clone's `HEAD`
+  and suggest `upgrade`. Here that is expected: the pin moves only when the maintainer chooses.
+
+**Dry run:** #7 (a docs issue, written by the maintainer and locked) was labelled `agent:queued`; the router logged
+the save to `planning` and the `plan` dispatch, and wrote nothing. `verify-setup` without the model probe ran the four
+commands in the sandbox on `main` (1172 tests, 0 failures, about a minute) and reported `credentials-missing`: the
+Claude token is the maintainer's step.
+
 ## Limitations
 
 The bullets below that mention `oidc` mode or parallel issues describe the deferred designs; the shipped limits (one active issue, the
