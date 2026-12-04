@@ -10,9 +10,9 @@ const CREAM = '#f7e2bb';
 const SEAT_Z = 5; // the stool's seat, in height units
 const TOP_Z = 12.5; // the table top
 // A sip every SIP_EVERY frames: the mug comes up over SIP_UP frames, stays at the mouth, and goes back down.
-const SIP_EVERY = 320;
-const SIP_UP = 22;
-const SIP_HOLD = 46;
+const SIP_EVERY = 660;
+const SIP_UP = 40;
+const SIP_HOLD = 70;
 
 // How far the mug is lifted toward the mouth at a tick, 0 on the table to 1 at the mouth, eased at both ends.
 export function sipLift(tick) {
