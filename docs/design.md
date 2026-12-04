@@ -992,8 +992,17 @@ the installers may assume the original maintainer.
 - **Credential guidance (OIDC is deferred):** subscription mode is for the adopter's own personal repos. OIDC is for anything their
   employer owns or pays for, and for any repo where more than one person may queue. Each adopter's runs bill to
   their own plan or API organisation.
-- **Support boundary:** issues against `agent-factory` itself are triaged by hand, never by the factory. Its own
-  repo runs no factory, so a reported issue can't steer an agent with write access to the factory's code.
+- **The factory develops itself:** `agent-factory` runs its own factory, installed with `init` like any adopter's
+  (`.github/factory.json`). The callers pin a commit of `main`, and every job checks the factory out at that pin, so a
+  factory PR never changes the factory that is running it; the pin moves only by a deliberate `upgrade` after a merge.
+  What a factory PR changes, every adopter that pins a later release inherits, and `install.sh` is served from `main` to
+  every curl install, so the maintainer's review of the merge is the gate, not the release. The repo's `riskyPaths` add
+  the files adopters inherit as instructions or privileged code (skills, actions, templates, scripts, the installer, the
+  release manifest and the publish, sign and authority modules), and a ruleset requires every CI job, including
+  actionlint and the Node 22.18 floor that verify does not run.
+- **Support boundary:** issues reported by anyone else are triaged by hand, never queued as they are. The planner reads
+  the whole issue thread, and anyone can comment on a public repo; so the maintainer queues only issues they wrote, and
+  locks each before labelling it. A reported problem worth fixing is restated in a new issue.
 
 ## Phases
 
