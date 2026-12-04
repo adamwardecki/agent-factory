@@ -30,6 +30,15 @@ Run this from inside your project:
 curl -fsSL https://raw.githubusercontent.com/adamwardecki/agent-factory/main/install.sh | bash
 ```
 
+The installer takes options after `bash -s --`, for example `... | bash -s -- --repo OWNER/REPO`:
+
+| Option | Does |
+|---|---|
+| `--repo OWNER/REPO` | Selects the target repository instead of detecting it |
+| `--ref RELEASE_TAG` | Installs that release instead of the latest |
+| `--factory OWNER/NAME` | Installs from a fork of the factory |
+| `--doctor --repo OWNER/REPO` | Checks an existing installation, with no prompts and no terminal needed |
+
 It downloads the release archive, checks its checksum (integrity, not authenticity: see [security](security.md)), installs
 it under `$FACTORY_HOME` (default `~/.local/share/agent-factory`) and starts the wizard. The wizard detects the repository,
 your login and your npm scripts, shows the plan, and on your confirmation:

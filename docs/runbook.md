@@ -217,17 +217,6 @@ still reject a mixed caller set, a release or output contract that does not matc
 version-3 state comment is left alone by the older router and refused by its publisher's guard, so roll back only after those
 issues are stopped or finished. A downgrade is also refused while any state-3 attempt exists.
 
-## Renaming the AI credential
-
-The AI credential's secret is `FACTORY_AI_TOKEN`. Releases before the rename read `CLAUDE_CODE_OAUTH_TOKEN`, and an installation
-keeps reading that one until `upgrade` re-renders its callers: the installed stage caller decides, so `doctor`, `verify-setup` and
-`init` check the name it passes. A secret's value cannot be copied, so the move is yours:
-
-1. `claude setup-token`, then `gh secret set FACTORY_AI_TOKEN --repo OWNER/REPO` and paste the token.
-2. `upgrade <sha>`: it refuses while `FACTORY_AI_TOKEN` is missing, since every stage would fail without a credential after the
-   merge. Review and merge its pull request.
-3. `gh secret delete CLAUDE_CODE_OAUTH_TOKEN --repo OWNER/REPO`. `doctor` says when it is no longer read.
-
 ## Abandoned install lock
 
 `init` and `upgrade` serialise writes with a Git ref, `refs/factory/install-lock`, created only when something is to be

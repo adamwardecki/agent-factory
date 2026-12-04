@@ -11,7 +11,7 @@ What the factory reads, what it keeps in GitHub, and what this release supports.
 | Repository configuration | `.github/factory.json` on the **default branch** | You, by pull request. `init` writes a first one and never overwrites it. |
 | The release in use | the full commit SHA in every `uses:` line of the four caller workflows | `init` (first install) and `upgrade` (moves every caller together). No tag or branch is ever written. |
 | `FACTORY_SIGNING_KEY` (secret) | Actions secret | `init` generates it (64 hex characters); `rotate-key` replaces it |
-| `FACTORY_AI_TOKEN` (secret) | Actions secret | You: `claude setup-token`, then `gh secret set FACTORY_AI_TOKEN`. The wizard offers to run `gh secret set` (gh reads the value; the wizard never does) and otherwise prints the manual steps. Callers rendered before the rename read `CLAUDE_CODE_OAUTH_TOKEN` until `upgrade` |
+| `FACTORY_AI_TOKEN` (secret) | Actions secret | You: `claude setup-token`, then `gh secret set FACTORY_AI_TOKEN`. The wizard offers to run `gh secret set` (gh reads the value; the wizard never does) and otherwise prints the manual steps |
 | `FACTORY_DRY_RUN` (variable) | Actions variable | `init` creates it as `1`; **you** set `0` to go live; `set-dry-run` sets `1` (upgrade procedure only) |
 | `FACTORY_PAUSED` (variable) | Actions variable | `pause` sets it, `resume` removes it |
 | `FACTORY_CONTROL_ISSUE` (variable) | Actions variable | `init` sets it once, to the control issue's number |
