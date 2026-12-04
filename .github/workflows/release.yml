@@ -1,0 +1,67 @@
+name: Release
+
+# Publishes a release for every commit that lands on main, once CI has passed on it: the archive install.sh downloads, its
+# checksum, and a tag naming the commit. The tag is v<release.json version>-<short sha>, so every merge gets its own and none is
+# ever moved (doctor's moved-tag check reads only a tag named exactly like the version). The newest is marked latest, which is
+# what the one-line installer installs.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # A push to main whose CI passed, or a person's dispatch (which releases main's head).
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: '${{ env.SHA }}', persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      - name: Name the release
+        id: tag
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          version=$(jq -r .version release.json)
+          [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "::error::release.json version is not usable in a tag: $version"; exit 1; }
+          tag="v${version}-${SHA:0:7}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          # A rerun for a commit already released does nothing.
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "exists=1" >> "$GITHUB_OUTPUT"; fi
+          # Only main's head becomes latest: a slow run for an older commit must not replace a newer release.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          [[ "$head" == "$SHA" ]] && echo "latest=true" >> "$GITHUB_OUTPUT" || echo "latest=false" >> "$GITHUB_OUTPUT"
+      - name: Build the archive
+        if: steps.tag.outputs.exists != '1'
+        run: node --no-warnings scripts/package-release.ts --ref "$SHA" --out dist/release --repository "$GITHUB_REPOSITORY"
+      - name: Publish the release
+        if: steps.tag.outputs.exists != '1'
+        env: { GH_TOKEN: '${{ github.token }}', TAG: '${{ steps.tag.outputs.tag }}', LATEST: '${{ steps.tag.outputs.latest }}' }
+        run: |
+          subject=$(git log -1 --format=%s "$SHA")
+          notes="Commit \`$SHA\`: $subject
+
+          Install: \`curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/install.sh | bash\`. Callers pin \`$SHA\`."
+          gh release create "$TAG" dist/release/agent-factory.tar.gz dist/release/agent-factory.tar.gz.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "$TAG" --notes "$notes" --latest="$LATEST"
+      - name: Check what install.sh will download
+        if: steps.tag.outputs.exists != '1' && steps.tag.outputs.latest == 'true'
+        env: { GITHUB_TOKEN: '${{ github.token }}' }
+        run: node --no-warnings scripts/check-published.ts "$GITHUB_REPOSITORY"

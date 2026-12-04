@@ -9,9 +9,9 @@ which failed and was replaced by the signed control record; gate 24, an open dec
 rehearsal on a disposable repository passed on 2026-12-03 (each marked PASSED in its file, none against a published release). See
 [the PENDING index](docs/validation/adoption-release.md#pending-gate-index).
 
-**Tag convention (undefined, maintainer to decide).** The repository has no tag naming rule. `factory doctor` tries a tag
-named like the pinned release's manifest `version`, with or without a leading `v` (`1.0.0-state3.1` or `v1.0.0-state3.1`), and
-errors if that tag now points at a different commit. Fix a convention here before relying on that check.
+**Tag convention.** Every commit on `main` that passes CI is released by `.github/workflows/release.yml` under the tag
+`v<release.json version>-<short sha>`; tags are never moved. `factory doctor`'s moved-tag check reads only a tag named exactly
+like the manifest `version`, which this convention never creates.
 
 ## Unreleased (manifest label `1.0.0-state3.1`, a placeholder)
 
