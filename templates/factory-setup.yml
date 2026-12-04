@@ -28,4 +28,4 @@ jobs:
       control_issue: $${{ vars.FACTORY_CONTROL_ISSUE }}
     secrets:
       FACTORY_SIGNING_KEY: $${{ secrets.FACTORY_SIGNING_KEY }}
-      CLAUDE_CODE_OAUTH_TOKEN: $${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_AI_TOKEN: $${{ secrets.FACTORY_AI_TOKEN }}

@@ -1,7 +1,7 @@
 // `doctor`: checks a repo against the install contract and prints what's wrong. It only reads. Workflow files are
 // read as text (there's no YAML parser), so what it says about them is a hint, not a proof.
 
-import { CONFIG_PATH, ConfigError, isDryRun, isPaused } from '../router/config.ts';
+import { CONFIG_PATH, ConfigError, isDryRun, isPaused, STAGE_WORKFLOW_PATH } from '../router/config.ts';
 import { CONTROL_ISSUE_VARIABLE } from '../router/control-record.ts';
 import type { ControlReport } from '../router/control-report.ts';
 import { defaultBranch, GitHubError, readRepoFile } from '../router/github.ts';
@@ -12,15 +12,16 @@ import { CONTROL_CALLER, SETUP_CALLER } from '../scripts/render-callers.ts';
 import { assessCompatibility, configProblem, evaluatePolicy, installedProblems, releaseAt, thirdPartyActions } from './compatibility.ts';
 import type { Host } from './host.ts';
 import {
+  aiSecretRead,
   type CallerPin,
   type CallerRead,
-  CLAUDE_SECRET,
   callerInterfaces,
   commitExists,
   FACTORY_WORKFLOWS,
   getVariable,
   INSTALL_BRANCH,
   issuesInFlight,
+  LEGACY_AI_SECRET,
   labelNames,
   labelProblems,
   openPullFrom,
@@ -30,6 +31,7 @@ import {
   resolveCommit,
   SIGNING_SECRET,
   secretNames,
+  setAiSecret,
   wrongCaseMessage,
 } from './repo.ts';
 import { assessReadiness, readinessLines } from './verify-setup.ts';
@@ -328,7 +330,15 @@ async function contract(h: Host, base: string, reads: CallerRead[], options: Doc
 
   const secrets = new Set(await secretNames(h.gh));
   if (!secrets.has(SIGNING_SECRET)) out.push({ level: 'error', check: 'secrets', message: `the ${SIGNING_SECRET} secret is missing; init generates it` });
-  if (!secrets.has(CLAUDE_SECRET)) out.push({ level: 'error', check: 'secrets', message: `the ${CLAUDE_SECRET} secret is missing: run \`claude setup-token\`, then \`gh secret set ${CLAUDE_SECRET} --repo ${h.gh.repo}\`` });
+  // The AI credential is checked under the name the installed stage caller passes, so a repository pinned to a release from before
+  // the rename is checked against the secret it actually uses.
+  const aiSecret = aiSecretRead(reads.find((r) => r.path === STAGE_WORKFLOW_PATH)?.text ?? null);
+  if (!secrets.has(aiSecret)) {
+    const old = aiSecret !== LEGACY_AI_SECRET && secrets.has(LEGACY_AI_SECRET) ? ` (${LEGACY_AI_SECRET} is set, but the installed callers no longer read it; a secret's value cannot be copied, so set the new one and then delete the old)` : '';
+    out.push({ level: 'error', check: 'secrets', message: `the ${aiSecret} secret is missing; it holds the AI provider's credential${old}. Set it yourself: ${setAiSecret(aiSecret, h.gh.repo)}` });
+  } else if (aiSecret !== LEGACY_AI_SECRET && secrets.has(LEGACY_AI_SECRET)) {
+    out.push({ level: 'info', check: 'secrets', message: `${LEGACY_AI_SECRET} is no longer read by the installed callers (they read ${aiSecret}); delete it: \`gh secret delete ${LEGACY_AI_SECRET} --repo ${h.gh.repo}\`` });
+  }
   return out;
 }
 

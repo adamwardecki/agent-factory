@@ -19,7 +19,7 @@ command, and that works for one developer and for a small team. Two changes come
 
 - **No GitHub App.** Agents never hold a write token. They write their output to files, and a deterministic
   publish job does every write with the workflow's `GITHUB_TOKEN`.
-- **The maintainer's Claude subscription stays the default credential** (`CLAUDE_CODE_OAUTH_TOKEN`). OIDC
+- **The maintainer's Claude subscription stays the default credential** (the secret `FACTORY_AI_TOKEN`; `CLAUDE_CODE_OAUTH_TOKEN` before the rename). OIDC
   federation to an Anthropic API organisation is a supported alternative (**deferred**: not implemented).
 
 The pipeline, the router's state machine and the safety rules stay as they are today (`docs/factory.md` in
@@ -33,7 +33,7 @@ The pipeline, the router's state machine and the safety rules stay as they are t
 | Who may drive the factory | `roles` in `factory.json`: `queue` (may start and steer work) and `approve` (may pass a risky plan or diff). Each holds logins, permission levels (`@write`, `@maintain`, `@admin`), or both (permission levels are **deferred**: this release accepts logins only). |
 | How many issues at once | `concurrency.maxActive` in `factory.json`, default 1. Only 1 is accepted in this release (higher is **deferred**). |
 | GitHub identity | No App. Writes use `GITHUB_TOKEN`, only in deterministic jobs. The write identity sits behind one seam, so an App mode can be added later without touching the router's logic. |
-| Claude credential | `oauth_token` (default): `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`. `oidc` (**deferred**, not implemented): workload identity federation, no secret stored anywhere, billed to an Anthropic API organisation. The mode is chosen at install time. |
+| Claude credential | `oauth_token` (default): the secret `FACTORY_AI_TOKEN` (`CLAUDE_CODE_OAUTH_TOKEN` before the rename), from `claude setup-token`. `oidc` (**deferred**, not implemented): workload identity federation, no secret stored anywhere, billed to an Anthropic API organisation. The mode is chosen at install time. |
 | CI on agent code | The factory runs its own restricted stage, `verify`: the repo's configured commands in a sandbox, with a read-only token and no secrets. The repo's own CI runs on the PR only after a maintainer approves the workflow runs. |
 | Stale work | Every entry into a stage gets an attempt id. Only the current attempt may publish or move the issue on. |
 | Where the code lives | A new **public** repo, `adamwardecki/agent-factory`. Target repos pin it by commit SHA. Public because the stage jobs check it out with the target repo's `GITHUB_TOKEN`, which can't read another private repo. The repo name is an install-time input, so an organisation can point at its own fork or mirror. |
@@ -98,7 +98,7 @@ A repo runs the factory when these exist. Nothing else is required, and any tool
 | Labels | The `agent:*` stage labels and the three triage labels. |
 | `.gitignore` | Lists `.factory/`, the agents' working directory. Git already ignores it in the agent job, but linters that read `.gitignore` don't know that. |
 | Secret `FACTORY_SIGNING_KEY` | 64 random characters. |
-| Claude credential | Secret `CLAUDE_CODE_OAUTH_TOKEN`, or the four `FACTORY_ANTHROPIC_*` variables in `oidc` mode. |
+| Claude credential | Secret `FACTORY_AI_TOKEN` (`CLAUDE_CODE_OAUTH_TOKEN` before the rename), or the four `FACTORY_ANTHROPIC_*` variables in `oidc` mode. |
 | Variable `FACTORY_DRY_RUN` | The router treats any value other than exactly `0` as dry run, so a typo fails safe. During the `job-tracker-mcp` trials the variable held `)`, and the factory ran live. |
 | Repo setting | Actions may create pull requests. |
 
@@ -518,7 +518,7 @@ Not implemented: `concurrency.maxActive` above 1 is refused by the config parser
 The mode is an install-time choice. Switching modes re-renders the stage caller; no factory code changes.
 
 **`oauth_token` (default): the maintainer's subscription.**
-- The `agent` job passes `claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}`.
+- The `agent` job passes `claude_code_oauth_token: ${{ secrets.FACTORY_AI_TOKEN }}`, only as the action's input: never in a step's `env`, where the repo's tests would see it (the scrub strips only Claude's own variable names).
 - The secret is set once per repo by hand: `claude setup-token`, then `gh secret set`. `init` prints the two
   commands and `doctor` checks the secret exists.
 - The job's permissions don't include `id-token`.

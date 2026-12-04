@@ -32,7 +32,7 @@ function world() {
   switch (process.env.PTY_WORLD ?? 'fresh') {
     case 'broken': {
       const f = installed((r) => {
-        r.secrets.delete('CLAUDE_CODE_OAUTH_TOKEN');
+        r.secrets.delete('FACTORY_AI_TOKEN');
       });
       f.factory.commits.set(sha, factory().commits.get(sha) ?? new Map());
       return f;

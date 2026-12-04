@@ -238,10 +238,10 @@ test('the control issue and the running commit reach only the steps that guard w
 // new interface number, a major version, and upgrade notes.
 const INTERFACE_1: Record<string, string[]> = {
   router: ['interface!', 'dry_run', 'paused', 'control_issue', 'FACTORY_SIGNING_KEY!'],
-  stage: ['interface!', 'stage!', 'issue!', 'attempt!', 'paused', 'control_issue', 'FACTORY_SIGNING_KEY!', 'CLAUDE_CODE_OAUTH_TOKEN!'],
+  stage: ['interface!', 'stage!', 'issue!', 'attempt!', 'paused', 'control_issue', 'FACTORY_SIGNING_KEY!', 'FACTORY_AI_TOKEN!'],
   verify: ['interface!', 'issue!', 'attempt!', 'paused', 'control_issue', 'FACTORY_SIGNING_KEY!'],
   control: ['interface!', 'mode!', 'control_issue', 'nonce', 'FACTORY_SIGNING_KEY!'],
-  setup: ['interface!', 'nonce', 'allow_model_usage', 'paused', 'control_issue', 'FACTORY_SIGNING_KEY!', 'CLAUDE_CODE_OAUTH_TOKEN'],
+  setup: ['interface!', 'nonce', 'allow_model_usage', 'paused', 'control_issue', 'FACTORY_SIGNING_KEY!', 'FACTORY_AI_TOKEN'],
 };
 
 test('the reusable workflows keep caller interface 1', () => {
@@ -264,7 +264,7 @@ test('the rendered stage caller pins one commit everywhere and passes the attemp
   assert.equal(stage.match(/group: 'factory-stage-\$\{\{ inputs\.issue \}\}', cancel-in-progress: false/g)?.length, 2);
   assert.match(section(stage, 'stage'), /if: inputs\.stage != 'verify'/);
   assert.match(section(stage, 'verify'), /if: inputs\.stage == 'verify'/);
-  assert.doesNotMatch(section(stage, 'verify'), /CLAUDE_CODE_OAUTH_TOKEN/, 'verify never gets the Claude credential');
+  assert.doesNotMatch(section(stage, 'verify'), /FACTORY_AI_TOKEN/, 'verify never gets the Claude credential');
   assert.equal(stage.match(/interface: 1/g)?.length, 2);
   assert.match(section(stage, 'stage'), /paused: \$\{\{ vars\.FACTORY_PAUSED \}\}\n\s+control_issue: \$\{\{ vars\.FACTORY_CONTROL_ISSUE \}\}/);
   // Verify runs the PR head's code, which is work: a pause must stop it at prepare as it stops every other stage.
@@ -821,7 +821,7 @@ test('setup verification has four jobs, and only prepare holds the signing key a
   const secretsIn = (job: string) => [...code(section(yml, job)).matchAll(/secrets\.(\w+)/g)].map((m) => m[1]);
   assert.deepEqual(secretsIn('prepare'), ['FACTORY_SIGNING_KEY']);
   assert.deepEqual(secretsIn('environment'), []);
-  assert.deepEqual([...new Set(secretsIn('probe'))], ['CLAUDE_CODE_OAUTH_TOKEN']);
+  assert.deepEqual([...new Set(secretsIn('probe'))], ['FACTORY_AI_TOKEN']);
   assert.deepEqual(secretsIn('report'), []);
   for (const job of ['environment', 'probe', 'report']) assert.doesNotMatch(code(section(yml, job)), /signing-key|SIGNING_KEY/i, job);
   assert.doesNotMatch(code(section(yml, 'prepare')), /CLAUDE|claude/);
@@ -959,7 +959,7 @@ test('the rendered setup caller is dispatch-only with the nonce and the opt-in a
   assert.match(caller, /run-name: 'factory-setup \$\{\{ inputs\.nonce \}\}'/);
   assert.match(caller, /paused: \$\{\{ vars\.FACTORY_PAUSED \}\}\n\s+control_issue: \$\{\{ vars\.FACTORY_CONTROL_ISSUE \}\}/);
   assert.equal(caller.match(/interface: 1/g)?.length, 1, 'the interface is not a dispatch input');
-  assert.match(caller, /FACTORY_SIGNING_KEY: \$\{\{ secrets\.FACTORY_SIGNING_KEY \}\}\n\s+CLAUDE_CODE_OAUTH_TOKEN: \$\{\{ secrets\.CLAUDE_CODE_OAUTH_TOKEN \}\}/);
+  assert.match(caller, /FACTORY_SIGNING_KEY: \$\{\{ secrets\.FACTORY_SIGNING_KEY \}\}\n\s+FACTORY_AI_TOKEN: \$\{\{ secrets\.FACTORY_AI_TOKEN \}\}/);
   assert.doesNotMatch(caller, /dispatch.*control_issue|inputs\.(control_issue|paused|interface)|github\.actor|id-token|\$\$\{|[^$]\{factory/);
 });
 

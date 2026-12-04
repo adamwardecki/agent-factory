@@ -63,14 +63,20 @@ checks. An installation PR that is still open is reported as `incomplete` (exit 
 no activation instruction is printed. `doctor` on its own only reads and reports (`doctor --status` also asks the control
 workflow for a verified status report: a read-only dispatch, no model).
 
-## 3. Add the Claude credential
+## 3. Add the AI credential
+
+The wizard offers to do this by running `gh secret set FACTORY_AI_TOKEN --repo OWNER/REPO`: GitHub CLI asks for the token at its
+own hidden prompt, and the wizard never sees it. If you decline, or GitHub CLI can't, it prints these steps instead:
 
 ```bash
 claude setup-token
-gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo OWNER/REPO
+gh secret set FACTORY_AI_TOKEN --repo OWNER/REPO   # paste the token at the hidden prompt
 ```
 
-The credential reaches only the agent job (and the setup-verification probe job). It is never passed to repository
+Or, in the browser: open `https://github.com/OWNER/REPO/settings/secrets/actions/new`, name it `FACTORY_AI_TOKEN`, paste the
+token and add the secret.
+
+The secret's name is provider-neutral; today the only provider is a Claude subscription. The credential reaches only the agent job (and the setup-verification probe job). It is never passed to repository
 commands. It does not renew itself: when it expires, the next stage blocks the issue with the renewal steps, and you comment
 `/retry`.
 

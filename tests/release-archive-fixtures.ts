@@ -20,7 +20,7 @@ export const NOT_SHIPPED: Record<string, string> = {
   'tests/anything.test.ts': 'export {};\n',
   'docs/design.md': '# design\n',
   'scripts/probe-control.ts': 'export {};\n',
-  '.env': 'CLAUDE_CODE_OAUTH_TOKEN=not-a-real-token\n',
+  '.env': 'FACTORY_AI_TOKEN=not-a-real-token\n',
   'credentials.json': '{"token":"not-a-real-token"}\n',
   '.github/workflows/ci.yml': 'name: CI\n',
 };

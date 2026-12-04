@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { doctor, hasErrors, preflight, report } from '../cli/doctor.ts';
-import { CALLER_PATHS } from '../cli/repo.ts';
+import { aiSecretRead, CALLER_PATHS } from '../cli/repo.ts';
 import { ROUTER_LOGIN } from '../router/config.ts';
 import { inspectControl } from '../router/control-report.ts';
 import { type FactoryState, renderState } from '../router/markers.ts';
@@ -55,7 +55,7 @@ test('each doctor check fires on its fixture', async () => {
     ['control issue variable is not an issue number', (r) => { r.variables.set('FACTORY_CONTROL_ISSUE', 'x'); }, 'error', /FACTORY_CONTROL_ISSUE is "x", not an issue number/],
     ['no labels', (r) => { r.labels.delete('agent:queued'); }, 'error', /missing labels: agent:queued/],
     ['no signing key', (r) => { r.secrets.delete('FACTORY_SIGNING_KEY'); }, 'error', /FACTORY_SIGNING_KEY secret is missing/],
-    ['no Claude token', (r) => { r.secrets.delete('CLAUDE_CODE_OAUTH_TOKEN'); }, 'error', /claude setup-token/],
+    ['no Claude token', (r) => { r.secrets.delete('FACTORY_AI_TOKEN'); }, 'error', /claude setup-token/],
     ['no .gitignore line', set('.gitignore', 'dist/\n'), 'warning', /doesn't list \.factory\//],
     ['required checks', (r) => { r.branchRules = { main: [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'test' }] } }, { type: 'pull_request', parameters: { required_approving_review_count: 1 } }] }; }, 'info', /main requires test: on a factory PR/],
     ['no review rule', (r) => { r.branchRules = {}; }, 'warning', /doesn't require an approving review/],
@@ -128,8 +128,8 @@ test('doctor says how to go live only when it found no error and setup is verifi
   const ready = await doctor(w.host, { now: w.env.now });
   assert.match(messages(ready, 'info'), /readiness: ready-dry-run/);
   assert.match(messages(ready, 'info'), /gh variable set FACTORY_DRY_RUN --body 0 --repo o\/app/);
-  const broken = await doctor(installed((r) => { r.secrets.delete('CLAUDE_CODE_OAUTH_TOKEN'); }).host);
-  assert.match(messages(broken, 'error'), /CLAUDE_CODE_OAUTH_TOKEN/);
+  const broken = await doctor(installed((r) => { r.secrets.delete('FACTORY_AI_TOKEN'); }).host);
+  assert.match(messages(broken, 'error'), /FACTORY_AI_TOKEN/);
   assert.match(messages(broken, 'info'), /dry run \(FACTORY_DRY_RUN is "1"\)/);
   assert.match(messages(broken, 'info'), /not assessed while the errors above remain/);
   assert.doesNotMatch(report(broken), /go live|--body 0/);
@@ -296,4 +296,30 @@ test('a verified report: invalid signatures, state the installed release cannot 
 test('a verified report with a healthy install and nothing active finds nothing', async () => {
   const w = controlWorld({ change: withState([7, 'agent:building', bound(PIN)]) });
   assert.equal(await errors(w.f, { control: { report: await reportOf(w) } }), '');
+});
+
+test('doctor checks the AI credential under the name the installed stage caller passes', async () => {
+  const legacy = (keep: string[]) => (r: FakeRepo) => {
+    const main = r.branches.get('main');
+    for (const p of CALLER_PATHS) main?.set(p, (main.get(p) ?? '').replaceAll('FACTORY_AI_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'));
+    r.secrets.delete('FACTORY_AI_TOKEN');
+    for (const k of keep) r.secrets.set(k, '***');
+  };
+  // Pinned before the rename, with its old secret: nothing is missing.
+  assert.equal(messages(await doctor(installed(legacy(['CLAUDE_CODE_OAUTH_TOKEN'])).host), 'error'), '');
+  // Pinned before the rename, with only the new secret: the old one is what its callers read.
+  assert.match(messages(await doctor(installed(legacy(['FACTORY_AI_TOKEN'])).host), 'error'), /the CLAUDE_CODE_OAUTH_TOKEN secret is missing/);
+  // Current callers, only the old secret: the error says the old one is no longer read.
+  const onlyOld = await doctor(installed((r) => { r.secrets.delete('FACTORY_AI_TOKEN'); r.secrets.set('CLAUDE_CODE_OAUTH_TOKEN', '***'); }).host);
+  assert.match(messages(onlyOld, 'error'), /FACTORY_AI_TOKEN secret is missing.*CLAUDE_CODE_OAUTH_TOKEN is set, but the installed callers no longer read it/);
+  // Current callers, both secrets: an info line to delete the old one.
+  const both = await doctor(installed((r) => { r.secrets.set('CLAUDE_CODE_OAUTH_TOKEN', '***'); }).host);
+  assert.equal(messages(both, 'error'), '');
+  assert.match(messages(both, 'info'), /gh secret delete CLAUDE_CODE_OAUTH_TOKEN/);
+});
+
+test('aiSecretRead: a caller rendered before the rename passes the old secret; anything else, or nothing installed, the new one', () => {
+  assert.equal(aiSecretRead(null), 'FACTORY_AI_TOKEN');
+  assert.equal(aiSecretRead('      CLAUDE_CODE_OAUTH_TOKEN: $$ secrets.CLAUDE_CODE_OAUTH_TOKEN'), 'CLAUDE_CODE_OAUTH_TOKEN');
+  assert.equal(aiSecretRead('      FACTORY_AI_TOKEN: $$ secrets.FACTORY_AI_TOKEN'), 'FACTORY_AI_TOKEN');
 });

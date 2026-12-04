@@ -114,7 +114,7 @@ const CONFIRM = 'Install into this repository\\?';
 test('the wizard shows the plan, and writes nothing before the confirmation', skip, () => {
   const sb = sandbox();
   try {
-    const r = sb.run(direct(sb), [...accept(), { expect: CONFIRM, snapshot: written(sb), send: `y${CR}` }, { expect: 'Set the Claude token now', snapshot: [sb.writeLog], send: `n${CR}` }]);
+    const r = sb.run(direct(sb), [...accept(), { expect: CONFIRM, snapshot: written(sb), send: `y${CR}` }, { expect: 'Run it now', snapshot: [sb.writeLog], send: `n${CR}` }]);
     assert.equal(r.failedStep, null, r.output);
     assert.equal(r.exitCode, 0, r.output);
     const [atConfirm, afterwards] = r.snapshots;
@@ -151,21 +151,22 @@ test('Ctrl-C and end of input at the confirmation write nothing', skip, () => {
   }
 });
 
-test('credentials are handed to gh and never shown, logged or put in an argument', skip, () => {
+test('the wizard says which gh command it runs, and the credential is handed to gh and never shown, logged or put in an argument', skip, () => {
   const sb = sandbox();
   const token = 'tok-9f3c1d-not-a-real-credential';
   try {
     const r = sb.run(direct(sb), [
       ...accept(),
       { expect: CONFIRM, send: `y${CR}` },
-      { expect: 'Set the Claude token now', send: `y${CR}` },
+      { expect: 'Run it now', send: `y${CR}` },
       { expect: 'Generate a token with claude setup-token first', send: `n${CR}` },
       { expect: 'Paste your secret', send: `${token}${CR}` },
       { expect: 'INCOMPLETE' },
     ]);
     assert.equal(r.failedStep, null, r.output);
     assert.equal(r.exitCode, 0, r.output);
-    assert.equal(sb.secret('CLAUDE_CODE_OAUTH_TOKEN'), token, 'gh received what was typed');
+    assert.match(r.output, /by running: gh secret set FACTORY_AI_TOKEN --repo o\/app/);
+    assert.equal(sb.secret('FACTORY_AI_TOKEN'), token, 'gh received what was typed');
     const signing = sb.secret('FACTORY_SIGNING_KEY') ?? '';
     assert.match(signing, /^[0-9a-f]{64}$/, 'gh received the generated signing key on stdin');
     for (const [name, value] of [['the token', token], ['the signing key', signing]]) {
@@ -173,7 +174,19 @@ test('credentials are handed to gh and never shown, logged or put in an argument
       assert.ok(!sb.argv().includes(value as string), `${name} is not in gh's arguments`);
       assert.ok(!sb.writes().includes(value as string), `${name} is not in a GitHub request`);
     }
-    assert.doesNotMatch(r.output, /Then paste the token at: gh secret set/, 'it does not say the credential is missing');
+    assert.doesNotMatch(r.output, /settings\/secrets\/actions\/new/, 'it does not print the manual steps');
+  } finally { sb.done(); }
+});
+
+test('declining the gh command prints the manual steps, the browser page first', skip, () => {
+  const sb = sandbox();
+  try {
+    const r = sb.run(direct(sb), [...accept(), { expect: CONFIRM, send: `y${CR}` }, { expect: 'Run it now', send: `n${CR}` }, { expect: 'INCOMPLETE' }]);
+    assert.equal(r.failedStep, null, r.output);
+    assert.equal(sb.secret('FACTORY_AI_TOKEN'), null);
+    assert.doesNotMatch(sb.argv(), /^secret set FACTORY_AI_TOKEN/m);
+    assert.match(r.output, /settings\/secrets\/actions\/new, Name: FACTORY_AI_TOKEN/);
+    assert.match(r.output, /gh secret set FACTORY_AI_TOKEN --repo o\/app/);
   } finally { sb.done(); }
 });
 
@@ -182,7 +195,7 @@ test('the piped bootstrap still reads its prompts from the terminal, with spaces
   try {
     // curl | bash: the script is bash's stdin, so the prompts can only come from the terminal.
     const piped = ['/bin/bash', '-c', 'cat "$0" | bash -s -- --repo o/app --factory o/agent-factory', join(root, 'install.sh')];
-    const r = sb.run(piped, [{ expect: 'Downloading agent-factory' }, ...accept(), { expect: CONFIRM, snapshot: written(sb), send: `y${CR}` }, { expect: 'Set the Claude token now', send: `n${CR}` }, { expect: 'INCOMPLETE' }]);
+    const r = sb.run(piped, [{ expect: 'Downloading agent-factory' }, ...accept(), { expect: CONFIRM, snapshot: written(sb), send: `y${CR}` }, { expect: 'Run it now', send: `n${CR}` }, { expect: 'INCOMPLETE' }]);
     assert.equal(r.failedStep, null, r.output);
     assert.equal(r.exitCode, 0, r.output);
     assertNothingWritten(r.snapshots[0]?.files, sb, 'through the bootstrap, when the confirmation appeared');
@@ -210,10 +223,10 @@ test('Ctrl-C through the piped bootstrap writes nothing to GitHub and removes it
 test('a failed final check exits 1 and prints no activation instructions', skip, () => {
   const sb = sandbox();
   try {
-    const r = sb.run(direct(sb), [{ expect: 'Repository \\(owner/name\\)', send: CR }, { expect: CONFIRM, send: `y${CR}` }, { expect: 'Set the Claude token now', send: `n${CR}` }, { expect: 'SETUP NEEDS ATTENTION' }], { env: { PTY_WORLD: 'broken' } });
+    const r = sb.run(direct(sb), [{ expect: 'Repository \\(owner/name\\)', send: CR }, { expect: CONFIRM, send: `y${CR}` }, { expect: 'Run it now', send: `n${CR}` }, { expect: 'SETUP NEEDS ATTENTION' }], { env: { PTY_WORLD: 'broken' } });
     assert.equal(r.failedStep, null, r.output);
     assert.equal(r.exitCode, 1, r.output);
-    assert.match(r.output, /CLAUDE_CODE_OAUTH_TOKEN secret is missing/);
+    assert.match(r.output, /FACTORY_AI_TOKEN secret is missing/);
     assert.doesNotMatch(r.output, /go live|--body 0|Label an issue/);
   } finally { sb.done(); }
 });

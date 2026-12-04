@@ -8,14 +8,14 @@
 // by mistake; the blockers say what to fix.
 
 import { createHash } from 'node:crypto';
-import { CONFIG_PATH, ConfigError } from '../router/config.ts';
+import { CONFIG_PATH, ConfigError, STAGE_WORKFLOW_PATH } from '../router/config.ts';
 import { CONTROL_ISSUE_VARIABLE } from '../router/control-record.ts';
 import { parseRepoConfig } from '../router/repo-config.ts';
 import { CONTROL_CALLER, callerVars, render } from '../scripts/render-callers.ts';
 import type { InitOptions } from './init.ts';
 import { DRY_RUN_VARIABLE, GITIGNORE_PATH, LOCKFILES, type ProjectFacts, type RepositoryInspection, type WorkflowPermissions } from './inspect.ts';
 import type { ResolvedRelease } from './release.ts';
-import { CALLER_PATHS, CLAUDE_SECRET, type FileChange, labelProblems, type Pin, parsePin, SIGNING_SECRET, wrongCaseMessage } from './repo.ts';
+import { aiSecretRead, CALLER_PATHS, type FileChange, labelProblems, type Pin, parsePin, SIGNING_SECRET, setAiSecret, wrongCaseMessage } from './repo.ts';
 
 // The first factory.json, from the flags. The repo owns it from then on: init never rewrites one that exists.
 export function firstConfig(o: InitOptions): string {
@@ -294,7 +294,10 @@ export function planInstall(s: RepositoryInspection, o: InitOptions, release: Re
   }
 
   // 7. What's left for a person.
-  if (!settings.secrets.includes(CLAUDE_SECRET)) step('claude-credential', `set the Claude credential: \`claude setup-token\`, then \`gh secret set ${CLAUDE_SECRET} --repo ${s.repo}\``);
+  // The name the stage caller will pass once this plan is merged: the installed one keeps its pin (and its secret) unless upgraded.
+  const stageCaller = s.files[STAGE_WORKFLOW_PATH];
+  const aiSecret = aiSecretRead(stageCaller?.base ?? stageCaller?.pr ?? null);
+  if (!settings.secrets.includes(aiSecret)) step('claude-credential', `set the AI credential yourself (nothing here handles it): ${setAiSecret(aiSecret, s.repo)}`);
   if (dryRun !== '0') step('go-live', `when a dry run looks right, go live: \`gh variable set ${DRY_RUN_VARIABLE} --body 0 --repo ${s.repo}\``);
   return done(operations);
 }

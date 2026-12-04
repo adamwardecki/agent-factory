@@ -44,13 +44,17 @@ export async function wizardMain(argv: string[]): Promise<number> {
     factoryRef: source.ref,
     control: realControlEnv(),
     defaults: (target) => defaultsForRepository(project, localRepo, target, (question) => ui.confirm(question)),
-    async credentials(target) {
-      if (!(await ui.confirm('Set the Claude token now?'))) return false;
-      if (await ui.confirm('Generate a token with claude setup-token first?')) {
-        if (!inherited('claude', ['setup-token'])) { ui.line('Token generation did not finish. You can complete this later.'); return false; }
+    async credentials(target, secret) {
+      ui.line(`The wizard can store it for you by running: gh secret set ${secret} --repo ${target}`);
+      ui.line('GitHub CLI asks for the token at its own hidden prompt and stores it encrypted; the wizard never sees it.');
+      if (!(await ui.confirm('Run it now?'))) return false;
+      if (spawnSync('gh', ['--version'], { stdio: 'ignore' }).error) { ui.line('GitHub CLI (gh) is not installed.'); return false; }
+      if (spawnSync('claude', ['--version'], { stdio: 'ignore' }).error) ui.line('Claude Code is not installed here: get the token with claude setup-token where it is, then paste it below.');
+      else if (await ui.confirm('Generate a token with claude setup-token first?')) {
+        if (!inherited('claude', ['setup-token'])) { ui.line('Token generation did not finish.'); return false; }
       }
-      ui.line('Paste the token into the hidden GitHub CLI prompt. It will be stored as CLAUDE_CODE_OAUTH_TOKEN.');
-      return inherited('gh', ['secret', 'set', 'CLAUDE_CODE_OAUTH_TOKEN', '--repo', target]);
+      ui.line(`Paste the token into the hidden prompt. It is stored as ${secret}.`);
+      return inherited('gh', ['secret', 'set', secret, '--repo', target]);
     },
   }, ui);
 }

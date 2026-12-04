@@ -183,7 +183,7 @@ test('a refused credential blocks the issue at once and says to renew the token'
     assert.equal(saves(a)[0]?.blockedFor, 'credential');
     assert.equal(saves(a)[0]?.blockedFrom, stage);
     assert.match(comments(a)[0] ?? '', /claude setup-token/);
-    assert.match(comments(a)[0] ?? '', /gh secret set CLAUDE_CODE_OAUTH_TOKEN/);
+    assert.match(comments(a)[0] ?? '', /gh secret set FACTORY_AI_TOKEN/);
   }
   // /retry after renewing starts the stage again.
   const again = cmd(snap(st('blocked', { blockedFrom: 'building', blockedFor: 'credential' })), 'retry');

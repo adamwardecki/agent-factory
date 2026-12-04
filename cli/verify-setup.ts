@@ -8,7 +8,7 @@
 // installation, a pause, the credential, dry run). Nothing here writes to the repository except the one dispatch, and
 // nothing enables live mode.
 
-import { CONFIG_PATH, isDryRun, isPaused } from '../router/config.ts';
+import { CONFIG_PATH, isDryRun, isPaused, STAGE_WORKFLOW_PATH } from '../router/config.ts';
 import { PAUSE_VARIABLE } from '../router/control.ts';
 import { NONCE } from '../router/control-report.ts';
 import { branchHead, defaultBranch, GitHubError, readRepoFile, runJobs } from '../router/github.ts';
@@ -20,7 +20,7 @@ import { SETUP_CALLER } from '../scripts/render-callers.ts';
 import { awaitRun, type ControlEnv, ControlRunError, dispatchRun, installedPins, type RunExpectation, readRunArtifact, realControlEnv, wrongRun } from './control.ts';
 import type { Host } from './host.ts';
 import { type AdviceContext, adviceFor, evaluateReadiness, type Readiness, type ReadinessInput } from './readiness.ts';
-import { CLAUDE_SECRET, getVariable, INSTALL_BRANCH, openPullFrom, secretInfo } from './repo.ts';
+import { aiSecretRead, getVariable, INSTALL_BRANCH, openPullFrom, secretInfo } from './repo.ts';
 
 export const SETUP_WORKFLOW_PATH = `.github/workflows/${SETUP_CALLER}`;
 const TITLE = /^factory-setup ([0-9a-f]{32})$/;
@@ -180,6 +180,8 @@ export type Current = {
   installationPending: boolean;
   configErrors: string[];
   credentialPresent: boolean;
+  // The secret the installed stage caller passes as the AI credential (a release from before the rename reads the old name).
+  aiSecret: string;
   // Things a person should know that are not a state of their own (a caller that is missing, callers on different releases).
   notes: string[];
 };
@@ -201,7 +203,8 @@ export async function currentSetup(h: Host): Promise<Current> {
 
   // Unreadable secrets: present is assumed so that the evidence can still be read (the probe itself shows whether the
   // credential works), and the unknown timestamp caps what the evidence can be at partial.
-  const credential = await readable(() => secretInfo(h.gh, CLAUDE_SECRET), { present: true, updatedAt: null }, 'the repository\'s secrets cannot be read (that needs administration access), so whether the credential is configured and when it last changed are unknown: the evidence can be no more than partial', notes);
+  const aiSecret = aiSecretRead(await readRepoFile(h.gh, STAGE_WORKFLOW_PATH, sourceSha || base));
+  const credential = await readable(() => secretInfo(h.gh, aiSecret), { present: true, updatedAt: null }, 'the repository\'s secrets cannot be read (that needs administration access), so whether the credential is configured and when it last changed are unknown: the evidence can be no more than partial', notes);
   const text = sourceSha === '' ? null : await readRepoFile(h.gh, CONFIG_PATH, sourceSha);
   const derived = deriveSetup(text, parseAuthMode(''), { repo: h.gh.repo, sourceSha, factorySha, credentialUpdatedAt: credential.updatedAt });
   const prOpen = (await openPullFrom(h.gh, INSTALL_BRANCH)) !== null;
@@ -210,7 +213,7 @@ export async function currentSetup(h: Host): Promise<Current> {
   const installationPending = prOpen || text === null || missing.length > 0;
   const configErrors = text !== null && derived.outcome === 'config-invalid' ? [derived.reason] : [];
   if (prOpen) notes.push(`the install pull request from ${INSTALL_BRANCH} is open and not merged`);
-  return { base, binding: derived.binding, installationPending, configErrors, credentialPresent: credential.present, notes };
+  return { base, binding: derived.binding, installationPending, configErrors, credentialPresent: credential.present, aiSecret, notes };
 }
 
 export type Assessment = {
@@ -254,13 +257,13 @@ export async function assessReadiness(h: Host, env: Pick<ControlEnv, 'now'>, o: 
     now: env.now(),
   };
   if (evidence?.note) notes.push(evidence.note);
-  return { readiness: evaluateReadiness(input), input, evidence, notes, advice: { repo: h.gh.repo, dryRun } };
+  return { readiness: evaluateReadiness(input), input, evidence, notes, advice: { repo: h.gh.repo, dryRun, secret: current.aiSecret } };
 }
 
 const MEANING: Record<Readiness, string> = {
   'installation-pending': 'the installation has not landed on the default branch',
   'configuration-invalid': 'the default branch\'s configuration is missing or invalid',
-  'credentials-missing': 'the Claude credential is not configured',
+  'credentials-missing': 'the AI credential is not configured',
   'verification-required': 'setup has not been verified for the repository as it is now',
   'verification-partial': 'setup is only partly verified',
   'verification-failed': 'setup verification found a failure',

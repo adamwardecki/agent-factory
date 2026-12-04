@@ -39,9 +39,9 @@ test('wizard installs edited commands into the PR and leaves processing in dry r
   assert.ok(raw);
   assert.equal(JSON.parse(raw).commands.test, 'npm run test:ci');
   assert.equal(f.repo.variables.get('FACTORY_DRY_RUN'), '1');
-  assert.ok(!f.repo.secrets.has('CLAUDE_CODE_OAUTH_TOKEN'));
+  assert.ok(!f.repo.secrets.has('FACTORY_AI_TOKEN'));
   assert.match(u.lines.join('\n'), /https:\/\/github.com\/o\/app\/pull\/100/);
-  assert.match(u.lines.join('\n'), /gh secret set CLAUDE_CODE_OAUTH_TOKEN/);
+  assert.match(u.lines.join('\n'), /gh secret set FACTORY_AI_TOKEN/);
 });
 
 test('declining the summary makes no GitHub writes and does not ask for credentials', async () => {
@@ -59,6 +59,8 @@ test('reruns preserve installed config, live setting and credentials', async () 
   o.credentials = async () => { assert.fail('existing secret must be preserved'); };
   await runWizard(o, u.api, () => f.host);
   assert.equal(f.writes.length, 0);
+  assert.match(u.lines.join('\n'), /FACTORY_AI_TOKEN\) is already set/);
+  assert.doesNotMatch(u.lines.join('\n'), /gh secret set/);
   assert.ok(!u.prompts.includes('Test command'));
   assert.equal(f.repo.variables.get('FACTORY_DRY_RUN'), '0');
   assert.match(u.lines.join('\n'), /already live/);
@@ -81,14 +83,45 @@ test('preflight permission failure stops before writes and credential collection
   assert.equal(f.writes.length, 0);
 });
 
-test('credential setup success omits the missing-secret instruction', async () => {
+test('a credential stored through gh omits the manual steps', async () => {
   const f = fake(fakeRepo(), factoryWith());
   const u = ui();
   const o = options();
-  o.credentials = async () => { await f.host.setSecret('CLAUDE_CODE_OAUTH_TOKEN', 'test'); return true; };
+  let asked = '';
+  o.credentials = async (_repo, secret) => { asked = secret; await f.host.setSecret(secret, 'test'); return true; };
   await runWizard(o, u.api, () => f.host);
-  assert.ok(f.repo.secrets.has('CLAUDE_CODE_OAUTH_TOKEN'));
-  assert.doesNotMatch(u.lines.join('\n'), /gh secret set CLAUDE_CODE_OAUTH_TOKEN/);
+  assert.equal(asked, 'FACTORY_AI_TOKEN');
+  assert.ok(f.repo.secrets.has('FACTORY_AI_TOKEN'));
+  assert.doesNotMatch(u.lines.join('\n'), /settings\/secrets\/actions\/new|Manual step/);
+});
+
+test('when gh did not set it (declined, missing, failed), the manual steps are printed: the browser page, then GitHub CLI', async () => {
+  const f = fake(fakeRepo(), factoryWith());
+  const u = ui();
+  await runWizard(options(), u.api, () => f.host);
+  assert.ok(!f.repo.secrets.has('FACTORY_AI_TOKEN'));
+  const text = u.lines.join('\n');
+  assert.match(text, /claude setup-token/);
+  assert.match(text, /https:\/\/github\.com\/o\/app\/settings\/secrets\/actions\/new, Name: FACTORY_AI_TOKEN/);
+  assert.match(text, /gh secret set FACTORY_AI_TOKEN --repo o\/app/);
+  assert.match(text, /Manual step/);
+  assert.doesNotMatch(text, /CLAUDE_CODE_OAUTH_TOKEN/);
+});
+
+test('an install pinned before the rename is told the secret its callers still read', async () => {
+  const f = installed((r) => {
+    const path = '.github/workflows/factory-stage.yml';
+    const main = r.branches.get('main');
+    main?.set(path, (main.get(path) ?? '').replaceAll('FACTORY_AI_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'));
+    r.secrets.delete('FACTORY_AI_TOKEN');
+  });
+  const u = ui();
+  const o = options();
+  let asked = '';
+  o.credentials = async (_repo, secret) => { asked = secret; return false; };
+  await runWizard(o, u.api, () => f.host);
+  assert.equal(asked, 'CLAUDE_CODE_OAUTH_TOKEN');
+  assert.match(u.lines.join('\n'), /gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo o\/app/);
 });
 
 test('interrupted summary leaves no writes', async () => {
@@ -224,12 +257,12 @@ test('a complete installation says how to go live only after the final check pas
 
 
 test('doctor errors at the end exit 1 and print no activation instructions', async () => {
-  const f = installed((r) => { r.secrets.delete('CLAUDE_CODE_OAUTH_TOKEN'); });
+  const f = installed((r) => { r.secrets.delete('FACTORY_AI_TOKEN'); });
   const u = ui();
   assert.equal(await runWizard(options(), u.api, () => f.host), 1);
   const shown = text(u.lines);
   assert.match(shown, /SETUP NEEDS ATTENTION/);
-  assert.match(shown, /CLAUDE_CODE_OAUTH_TOKEN secret is missing/);
+  assert.match(shown, /FACTORY_AI_TOKEN secret is missing/);
   assert.doesNotMatch(shown, /go live|--body 0|When the dry run looks right|Label an issue/);
 });
 

@@ -52,7 +52,7 @@ function world(name: string) {
 }
 type World = ReturnType<typeof world>;
 
-const SECRETS = { GITHUB_TOKEN: 'sentinel-token', FACTORY_SIGNING_KEY: 'sentinel-key', CLAUDE_CODE_OAUTH_TOKEN: 'sentinel-claude' };
+const SECRETS = { GITHUB_TOKEN: 'sentinel-token', FACTORY_SIGNING_KEY: 'sentinel-key', FACTORY_AI_TOKEN: 'sentinel-claude' };
 
 function run(w: World, step: string, environment: Environment, extra: Record<string, string> = {}) {
   return spawnSync(process.execPath, ['--no-warnings', join(ROOT, 'scripts/run-environment.ts'), step], {

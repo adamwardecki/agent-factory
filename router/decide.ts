@@ -5,6 +5,7 @@
 import { COMMAND_ROLES, type Role } from './authority.ts';
 import {
   ACTIVE_STAGES,
+  AI_SECRET,
   attemptId,
   branchFor,
   DISPATCH_RETRY_AFTER_MS,
@@ -157,7 +158,7 @@ export function decideEvent(ev: FactoryEvent, snap: IssueSnapshot, ctx: Ctx): Ac
 }
 
 const CREDENTIAL_REFUSED =
-  'Claude refused the credential before its first model call; the subscription token has probably expired. Renew it: run `claude setup-token`, then `gh secret set CLAUDE_CODE_OAUTH_TOKEN` for this repo.';
+  `Claude refused the credential before its first model call; the subscription token has probably expired. Renew it: run \`claude setup-token\`, then \`gh secret set ${AI_SECRET}\` for this repo.`;
 
 function block(issue: number, prev: FactoryState, reason: string, blockedFor: BlockReason, ctx: Ctx): Action[] {
   const blockedFrom = prev.stage === 'blocked' ? prev.blockedFrom : prev.stage;

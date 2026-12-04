@@ -59,7 +59,7 @@ test('the sandbox is available here, or this run says it did not validate it', (
 const SECRETS: Readonly<Record<string, string>> = {
   GITHUB_TOKEN: 'sentinel-github-token',
   ACTIONS_RUNTIME_TOKEN: 'sentinel-actions-runtime-token',
-  CLAUDE_CODE_OAUTH_TOKEN: 'sentinel-claude-oauth-token',
+  FACTORY_AI_TOKEN: 'sentinel-claude-oauth-token',
   FACTORY_SIGNING_KEY: 'sentinel-signing-key',
 };
 

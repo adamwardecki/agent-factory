@@ -15,7 +15,7 @@
 
 import { createHash } from 'node:crypto';
 import { isBot, type Roles } from './authority.ts';
-import { CONFIG_PATH, ConfigError, CREDENTIAL_STEP, LIMIT_STEP, FAILURE_STEPS as S } from './config.ts';
+import { AI_SECRET, CONFIG_PATH, ConfigError, CREDENTIAL_STEP, LIMIT_STEP, FAILURE_STEPS as S } from './config.ts';
 import { ControlBlocked, checkControl, checkPins } from './control.ts';
 import { type ControlState, readControl } from './control-record.ts';
 import { checkInstallPolicy } from './dependencies.ts';
@@ -35,7 +35,6 @@ export const setupFixtureArtifact = (runAttempt: number): string => `factory-set
 export const SETUP_REPORT_MAX_BYTES = 64 * 1024;
 // The probe job's fixed time limit; setup.yml's timeout-minutes is held to this by tests/workflows.test.ts.
 export const PROBE_TIMEOUT_MINUTES = 5;
-const CLAUDE_SECRET = 'CLAUDE_CODE_OAUTH_TOKEN';
 
 // The names of setup.yml's own steps, a contract with the report like FAILURE_STEPS: the jobs API lists a step's conclusion
 // by name, and a step this file does not know is an unclassified failure.
@@ -152,7 +151,7 @@ function whyRefused(run: SetupRun): string | null {
 // can, wins. Never an invented value.
 async function credentialUpdatedAt(gh: Gh): Promise<string | null> {
   try {
-    const at = str(dig(await gh.call('GET', `/repos/${gh.repo}/actions/secrets/${CLAUDE_SECRET}`), 'updated_at'));
+    const at = str(dig(await gh.call('GET', `/repos/${gh.repo}/actions/secrets/${AI_SECRET}`), 'updated_at'));
     return ISO.test(at) ? at : null;
   } catch {
     return null;

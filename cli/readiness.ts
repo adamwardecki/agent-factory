@@ -7,7 +7,9 @@
 // an established installation keeps working when its onboarding evidence expires or the default branch moves on (roadmap
 // decision 6). Nothing here writes anything, and nothing it says enables live mode: that is a separate, explicit act.
 
+import { AI_SECRET } from '../router/config.ts';
 import type { SetupBinding, SetupReport } from '../router/setup-verification.ts';
+import { setAiSecret } from './repo.ts';
 
 export type Readiness =
   | 'installation-pending'
@@ -111,7 +113,7 @@ export function evaluateReadiness(i: ReadinessInput): Readiness {
   return i.dryRun ? 'ready-dry-run' : 'ready-active';
 }
 
-export type AdviceContext = { repo: string; dryRun: boolean; command?: string };
+export type AdviceContext = { repo: string; dryRun: boolean; command?: string; secret?: string };
 
 const ACTIVATE = (repo: string) => `gh variable set FACTORY_DRY_RUN --body 0 --repo ${repo}`;
 const DRY = (repo: string) => `gh variable set FACTORY_DRY_RUN --body 1 --repo ${repo}`;
@@ -127,7 +129,7 @@ export function adviceFor(r: Readiness, c: AdviceContext): string[] {
     case 'configuration-invalid':
       return ['The default branch\'s .github/factory.json is missing or invalid: fix what doctor reports, merge it, then verify setup.'];
     case 'credentials-missing':
-      return [`The Claude credential is not configured: run \`claude setup-token\`, then \`gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo ${c.repo}\`.`];
+      return [`The AI credential is not configured. Set it yourself: ${setAiSecret(c.secret ?? AI_SECRET, c.repo)}.`];
     case 'verification-required':
       return [`Setup has not been verified for this commit, configuration, models and credential (or the evidence has expired): run \`${verify}\`. Ordinary issue handling is unaffected.`];
     case 'verification-partial':

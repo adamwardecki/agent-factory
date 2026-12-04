@@ -46,8 +46,12 @@ It downloads a published release archive, checks its checksum and extracts it in
 download or extraction fails.
 
 Review and merge the installation PR, then run the installer again, or `init --yes`: it creates the control issue
-the signed pause record lives on, and runs the doctor checks. Add the Claude credential (`claude setup-token`, then
-`gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo OWNER/REPO`). New installations start in **dry run**, which logs proposed actions
+the signed pause record lives on, and runs the doctor checks. The wizard then offers to store the AI credential by running
+`gh secret set FACTORY_AI_TOKEN --repo OWNER/REPO` (GitHub CLI reads the token at its own hidden prompt; the wizard never sees
+it). Decline, or without GitHub CLI, and it prints the manual steps: `claude setup-token`, then add the token as the Actions secret
+`FACTORY_AI_TOKEN` at `https://github.com/OWNER/REPO/settings/secrets/actions/new`. (An
+installation pinned to a release from before the rename reads `CLAUDE_CODE_OAUTH_TOKEN` until it is upgraded; see the
+[runbook](docs/runbook.md#renaming-the-ai-credential).) New installations start in **dry run**, which logs proposed actions
 without starting agents, and the installer does not say how to go live until setup is verified:
 
 ```bash
