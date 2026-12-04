@@ -152,6 +152,10 @@ node --no-warnings cli/wizard-main.ts --project /path/to/your-project
 This performs real GitHub setup after you confirm the installation summary. The `curl` URL serves the version on
 `main`, so a new installer change must be merged before it is available there.
 
+This repo runs its own factory (`.github/factory.json`), pinned to a commit of `main`: a factory PR never changes the factory
+that is running it, and `upgrade` moves the pin after a merge. Queue only issues you wrote, and lock each one first
+(`gh issue lock N`): the planner reads the whole thread.
+
 Node runs the TypeScript directly; there is no build step. See [the design document](docs/design.md) for architecture
 and implementation details.
 

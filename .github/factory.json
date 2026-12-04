@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "roles": {
+    "queue": [
+      "adamwardecki"
+    ]
+  },
+  "toolchain": {
+    "node": "24.x"
+  },
+  "commands": {
+    "install": "npm ci",
+    "typecheck": "npm run typecheck",
+    "lint": "npm run lint",
+    "test": "npm test"
+  },
+  "riskyPaths": [
+    "install.sh",
+    "factory.mjs",
+    "release.json",
+    "schemas/**",
+    "skills/**",
+    "skills.lock.json",
+    "actions/**",
+    "templates/**",
+    "scripts/**",
+    "router/publish.ts",
+    "router/sign.ts",
+    "router/authority.ts"
+  ]
+}

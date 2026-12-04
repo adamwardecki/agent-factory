@@ -135,5 +135,7 @@ program you run. See `docs/validation/release-archive.md`.
 
 ## Reporting a problem
 
-Issues against the factory repository are triaged by hand, never by the factory: it runs no factory of its own, so a reported
-issue cannot steer an agent that has write access to the factory's code.
+The factory repository runs its own factory, but issues reported against it are triaged by hand, never queued as they are.
+The planner reads the whole issue thread, so the maintainer queues only issues they wrote, locked before labelling, and restates
+a reported problem in a new issue. A factory PR here cannot change the running factory (the callers pin a commit of `main`);
+what it changes reaches adopters only through a merge the maintainer reviews.
