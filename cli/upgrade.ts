@@ -7,7 +7,7 @@
 // each active issue, cancel its runs, wait, merge, doctor while paused, FACTORY_DRY_RUN=1, resume, verify, activate). The command
 // never merges, never resumes, never turns live mode on and never rewrites the repository's configuration.
 
-import { ACTIVE_STAGES, CONFIG_PATH, isPaused, stageLabel } from '../router/config.ts';
+import { ACTIVE_STAGES, CONFIG_PATH, isPaused, STAGE_WORKFLOW_PATH, stageLabel } from '../router/config.ts';
 import { CONTROL_ISSUE_VARIABLE } from '../router/control-record.ts';
 import { activeStageRuns, baseReport, type ControlReport } from '../router/control-report.ts';
 import { branchHead, defaultBranch, GitHubError, openIssuesWithLabel, readRepoFile } from '../router/github.ts';
@@ -19,7 +19,7 @@ import type { Host } from './host.ts';
 import { DRY_RUN_VARIABLE } from './inspect.ts';
 import { digest, dryRunOperation, type FilesOperation, type Operation } from './install-plan.ts';
 import { resolveRelease } from './release.ts';
-import { changedFiles, type FileChange, getVariable, openPullFrom, proposeFiles, readCallerPins, readCallers, UPGRADE_BRANCH_PREFIX } from './repo.ts';
+import { aiSecretRead, changedFiles, type FileChange, getVariable, openPullFrom, proposeFiles, readCallerPins, readCallers, secretNames, setAiSecret, UPGRADE_BRANCH_PREFIX } from './repo.ts';
 
 // Where the verified look at the repository comes from. By default the control workflow's own status run; a test hands one in.
 export type UpgradeDeps = { env?: ControlEnv; report?: (h: Host) => Promise<ControlReport> };
@@ -138,6 +138,21 @@ export async function planUpgrade(h: Host, ref: string, deps: UpgradeDeps = {}):
     files.push({ path: `.github/workflows/${name}`, content: render(template, vars) });
   }
   const changed = await changedFiles(h.gh, base, files);
+
+  // The AI credential's secret name, before and after (releases from before the rename read CLAUDE_CODE_OAUTH_TOKEN). The callers
+  // switch the moment the pull request merges, and a secret's value cannot be copied, so the new one has to exist first.
+  const fromSecret = aiSecretRead(reads.find((r) => r.path === STAGE_WORKFLOW_PATH)?.text ?? null);
+  const toSecret = aiSecretRead(files.find((f) => f.path === STAGE_WORKFLOW_PATH)?.content ?? null);
+  if (fromSecret !== toSecret) {
+    const renamed = `the callers at ${short(sha)} read the AI credential from the secret ${toSecret}, not ${fromSecret}`;
+    try {
+      if ((await secretNames(h.gh)).includes(toSecret)) notes.push(`${renamed}; ${toSecret} is set. Delete ${fromSecret} after the merge`);
+      else blockers.push(`${renamed}, and ${toSecret} is not set. A secret's value cannot be copied: set it first (${setAiSecret(toSecret, h.gh.repo)}), run upgrade again, and delete ${fromSecret} after the merge`);
+    } catch (err) {
+      if (!(err instanceof GitHubError) || (err.status !== 403 && err.status !== 404)) throw err;
+      notes.push(`${renamed}, and the repository's secrets could not be read: set ${toSecret} before merging (${setAiSecret(toSecret, h.gh.repo)}), or every stage fails without a credential`);
+    }
+  }
 
   // The policy against the pins this upgrade would install: refused where it admits today's and not tomorrow's.
   try {

@@ -17,7 +17,7 @@ on:
       control_issue: { type: string, required: false, default: '' }
     secrets:
       FACTORY_SIGNING_KEY: { required: true }
-      CLAUDE_CODE_OAUTH_TOKEN: { required: true }
+      FACTORY_AI_TOKEN: { required: true }
 
 jobs:
   prepare:
@@ -160,7 +160,7 @@ jobs:
         uses: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed # v1.0.271
         env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '${{ needs.prepare.outputs.scrub }}', CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: '1' }
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          claude_code_oauth_token: ${{ secrets.FACTORY_AI_TOKEN }}
           github_token: ${{ github.token }}
           allowed_bots: github-actions
           bot_id: '41898282'
@@ -192,7 +192,7 @@ jobs:
           f="${EXECUTION_FILE:-$RUNNER_TEMP/claude-execution-output.json}"
           [[ -f "$f" ]] || exit 0
           if jq -e '[.[] | select(.type == "result")] | last | select(.is_error == true and (.total_cost_usd // 0) == 0) | (.api_error_status == 401) or (((.result // "") + " " + ((.errors // []) | map(tostring) | join(" "))) | test("failed to authenticate|authentication_error|invalid bearer|oauth access token|not logged in"; "i"))' "$f" >/dev/null; then
-            echo "::error::Claude refused the credential. Renew it: claude setup-token, then gh secret set CLAUDE_CODE_OAUTH_TOKEN."
+            echo "::error::Claude refused the credential. Renew it: claude setup-token, then gh secret set FACTORY_AI_TOKEN."
             exit 1
           fi
       # The subscription's usage window had run out before the first model call. The router retries after its

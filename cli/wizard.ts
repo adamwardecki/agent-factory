@@ -1,4 +1,4 @@
-import { CONFIG_PATH } from '../router/config.ts';
+import { CONFIG_PATH, STAGE_WORKFLOW_PATH } from '../router/config.ts';
 import { parseRepoConfig } from '../router/repo-config.ts';
 import type { ControlEnv } from './control.ts';
 import { hasErrors, report } from './doctor.ts';
@@ -8,7 +8,7 @@ import { inspectRepository } from './inspect.ts';
 import { describePlan, type InstallPlan, isInputBlocker, planInstall } from './install-plan.ts';
 import { applyDeps, finish, runInstall } from './install-run.ts';
 import { resolveRelease } from './release.ts';
-import { CLAUDE_SECRET, secretNames } from './repo.ts';
+import { aiSecretManual, aiSecretRead, secretNames } from './repo.ts';
 import { readinessView } from './verify-setup.ts';
 import { type ProjectDefaults, reconcileDefaults } from './wizard-project.ts';
 import type { WizardUI } from './wizard-ui.ts';
@@ -17,7 +17,9 @@ export type WizardOptions = {
   repo: string; login: string; factoryRepo: string;
   factoryRef: string; // a full SHA, tag or branch of the factory repo; resolved once, and every replan uses that release
   defaults: ProjectDefaults | ((repo: string) => ProjectDefaults | Promise<ProjectDefaults>);
-  credentials: (repo: string) => Promise<boolean>;
+  // Offers to store the AI credential with GitHub CLI (`gh secret set`, which reads the value at its own hidden prompt). True when the
+  // secret was set; false when the person declined or gh could not do it, and the wizard prints the manual steps.
+  credentials: (repo: string, secret: string) => Promise<boolean>;
   // Lets init create the control record when the callers are already merged (the real CLI passes it; tests do not).
   control?: ControlEnv;
   // How long applying waits for another install's lock; the defaults suit a person at a terminal, tests shorten them.
@@ -27,7 +29,7 @@ export type WizardOptions = {
 const DEFAULT_LABELS: Record<keyof ProjectDefaults, string> = { node: 'Node version (optional)', python: 'Python version (optional)', install: 'Install command (optional)', test: 'Test command', lint: 'Lint command (optional)', typecheck: 'Typecheck command (optional)' };
 const DOCTOR_COMMAND = (repo: string) => `curl -fsSL https://raw.githubusercontent.com/adamwardecki/agent-factory/main/install.sh | bash -s -- --doctor --repo ${repo}`;
 
-// The plan for the screen. The Claude credential is the wizard's own next stage, so it is not listed as a left-over step.
+// The plan for the screen. The AI credential is the wizard's own next stage, so it is not listed as a left-over step.
 const shown = (plan: InstallPlan) => describePlan({ ...plan, nextSteps: plan.nextSteps.filter((n) => n.key !== 'claude-credential') });
 
 // Runs the guided installation and returns the exit code: 0 when it finished (complete, or incomplete because an install
@@ -147,12 +149,19 @@ export async function runWizard(o: WizardOptions, ui: WizardUI, hostFor: (repo: 
   // The apply finished. From here an error is not a failed installation, but it may leave things for a person.
   try {
     summary();
-    ui.stage(4, 'CONNECT CLAUDE');
-    let hasCredential = (await secretNames(h.gh)).includes(CLAUDE_SECRET);
-    if (hasCredential) ui.line('Claude credential already configured; keeping it.');
+    ui.stage(4, 'CONNECT THE AI');
+    // The name the installed stage caller passes (an install pinned to a release from before the rename reads the old one). The
+    // wizard never reads or stores the value: gh asks for it, or the person sets it by hand.
+    const aiSecret = aiSecretRead(snapshot.files[STAGE_WORKFLOW_PATH]?.base ?? null);
+    let hasCredential = (await secretNames(h.gh)).includes(aiSecret);
+    if (hasCredential) ui.line(`The AI credential (${aiSecret}) is already set; keeping it.`);
     else {
-      ui.line('Meet the crew. Claude needs a subscription token stored as a GitHub Actions secret.');
-      hasCredential = await o.credentials(repo);
+      ui.line(`Meet the crew. The agents need an AI credential, stored as the GitHub Actions secret ${aiSecret}.`);
+      hasCredential = await o.credentials(repo, aiSecret);
+      if (!hasCredential) {
+        ui.line(`Not set. Set ${aiSecret} yourself, now in another window or after the merge:`);
+        for (const l of aiSecretManual(aiSecret, repo)) ui.line(l);
+      }
     }
     const outcome = await ui.work('Checking the installation', () => finish(h, run));
     ui.stage(5, outcome.status === 'complete' ? 'FACTORY ASSEMBLED' : outcome.status === 'incomplete' ? 'INSTALLATION INCOMPLETE' : 'SETUP NEEDS ATTENTION');
@@ -161,10 +170,7 @@ export async function runWizard(o: WizardOptions, ui: WizardUI, hostFor: (repo: 
     else ui.line('FAILED: the installation check found errors, so the factory is not ready.');
     for (const why of outcome.why) ui.line(`  ${why}`);
     if (outcome.pr !== null) ui.line(`Review and merge: https://github.com/${repo}/pull/${outcome.pr}`);
-    if (!hasCredential) {
-      ui.line('Finish Claude setup: claude setup-token');
-      ui.line(`Then paste the token at: gh secret set ${CLAUDE_SECRET} --repo ${repo}`);
-    }
+    if (!hasCredential) ui.line(`Manual step, unless you already did it: set the AI credential ${aiSecret} (the steps are above).`);
     for (const next of outcome.steps) {
       if (['claude-credential', 'merge-pr', 'go-live'].includes(next.key)) continue;
       ui.line(next.text);

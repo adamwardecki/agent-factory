@@ -58,7 +58,7 @@ test('init a second time writes nothing, before and after the install PR is merg
   const merged = await init(f.host, opts());
   assert.equal(f.writes.length, before, f.writes.slice(before).join('\n'));
   assert.equal(merged.pr, null);
-  f.repo.secrets.set('CLAUDE_CODE_OAUTH_TOKEN', '***');
+  f.repo.secrets.set('FACTORY_AI_TOKEN', '***');
   assert.equal(messages(await doctor(f.host), 'error'), '', 'and doctor is happy');
 });
 

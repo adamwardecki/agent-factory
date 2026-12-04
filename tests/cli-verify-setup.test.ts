@@ -12,7 +12,7 @@ import { PIN } from './cli-fixtures.ts';
 import { type Plan, type RunApi, type Seed, type SetupWorld, setupWorld } from './setup-world.ts';
 
 const MIN = 60_000;
-const CREDENTIAL = 'CLAUDE_CODE_OAUTH_TOKEN';
+const CREDENTIAL = 'FACTORY_AI_TOKEN';
 const CHANGED = '2026-12-01T08:00:00Z';
 
 // A repository whose credential last changed two days ago, as the CLI's own credential would see it.

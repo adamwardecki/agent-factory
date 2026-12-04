@@ -91,7 +91,7 @@ export const NOW = '2026-12-03T12:00:00.000Z';
 export function setupWorld(opts: { plan?: SetupWorld['plan']; change?: (f: Fake) => void } = {}): SetupWorld {
   const f = installed();
   // The credential last changed two days ago, as the CLI's own credential sees it (the workflow's token cannot).
-  f.repo.secretUpdated = new Map([['CLAUDE_CODE_OAUTH_TOKEN', '2026-12-01T08:00:00Z']]);
+  f.repo.secretUpdated = new Map([['FACTORY_AI_TOKEN', '2026-12-01T08:00:00Z']]);
   f.repo.branches.set(HEAD, new Map(f.repo.branches.get('main') ?? []));
   opts.change?.(f);
   f.repo.branches.set(HEAD, new Map(f.repo.branches.get('main') ?? []));

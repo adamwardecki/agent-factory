@@ -193,14 +193,14 @@ test('init --yes with a flag missing exits 2 naming it, even where a default cou
 test('doctor errors suppress activation', async () => {
   // Everything is in place, but the Claude credential is missing: the final check has an error.
   const f = installed((r) => {
-    r.secrets.delete('CLAUDE_CODE_OAUTH_TOKEN');
+    r.secrets.delete('FACTORY_AI_TOKEN');
   });
   f.factory.commits.set(HEAD, f.factory.commits.get(PIN) ?? new Map());
   const out: string[] = [];
   const exitCode = await main(['init', '--yes', ...FULL, ...FLAGS], () => f.host, (l) => out.push(l));
   const output = out.join('\n');
   assert.equal(exitCode, 1, output);
-  assert.match(output, /CLAUDE_CODE_OAUTH_TOKEN secret is missing/);
+  assert.match(output, /FACTORY_AI_TOKEN secret is missing/);
   assert.doesNotMatch(output, /go live:|--body 0/);
   assert.match(output, /^failed: /m);
   // The same repository with the credential set is complete. It has not been verified, so it says how to verify, not how to go live.

@@ -524,3 +524,22 @@ test('a caller PR merged after the upgrade scan still meets the runtime guards',
   const o = await setDryRun(w.host, { report: afterMerge(w) });
   assert.match(o.lines.join('\n'), /started by release aaaaaaa, but the callers pin bbbbbbb/);
 });
+
+// An install whose callers were rendered before the AI credential's secret was renamed: they pass CLAUDE_CODE_OAUTH_TOKEN.
+const legacySecret = (f: Fake) => {
+  const main = f.repo.branches.get('main');
+  for (const p of CALLER_PATHS) main?.set(p, (main.get(p) ?? '').replaceAll('FACTORY_AI_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'));
+  f.repo.secrets.delete('FACTORY_AI_TOKEN');
+  f.repo.secrets.set('CLAUDE_CODE_OAUTH_TOKEN', '***');
+};
+
+test('an upgrade that renames the AI credential is refused until the new secret is set, then says to delete the old one', async () => {
+  const w = world(legacySecret);
+  const refused = await refusal(up(w));
+  assert.match(refused.message, /read the AI credential from the secret FACTORY_AI_TOKEN, not CLAUDE_CODE_OAUTH_TOKEN, and FACTORY_AI_TOKEN is not set/);
+  assert.match(refused.message, /gh secret set FACTORY_AI_TOKEN --repo o\/app/);
+  w.f.repo.secrets.set('FACTORY_AI_TOKEN', '***');
+  const plan = await planUpgrade(w.host, NEXT, { env: w.env });
+  assert.deepEqual(plan.blockers, []);
+  assert.ok(plan.notes.some((n) => /FACTORY_AI_TOKEN is set\. Delete CLAUDE_CODE_OAUTH_TOKEN after the merge/.test(n)), plan.notes.join('\n'));
+});

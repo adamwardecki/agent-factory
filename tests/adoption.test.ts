@@ -88,7 +88,7 @@ test('adopter journey survives failure and retry', async () => {
     assert.ok(pins.length > 0 && pins.every((p) => p.sha === PIN), `${n} pins the full release commit, no tag or branch`);
   }
   merge(bare);
-  bare.repo.secrets.set('CLAUDE_CODE_OAUTH_TOKEN', '***');
+  bare.repo.secrets.set('FACTORY_AI_TOKEN', '***');
   assert.equal(messages(await doctor(bare.host), 'error'), '', 'doctor is clean once the PR is merged and the credential set');
 
   // The world every later step starts from is what that install left: the same callers, the same configuration.

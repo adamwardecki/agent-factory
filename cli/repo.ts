@@ -2,7 +2,7 @@
 // pin, the issues in flight, and the pull request every file change goes through.
 
 import { type CallerPin, CallerSyntaxError, readCallerPins } from '../router/caller-pins.ts';
-import { LABEL_PREFIX, STAGES, stageLabel, TRIAGE_READY, TRIAGE_STOP } from '../router/config.ts';
+import { AI_SECRET, LABEL_PREFIX, STAGES, stageLabel, TRIAGE_READY, TRIAGE_STOP } from '../router/config.ts';
 import { defaultBranch, type Gh, GitHubError, openIssuesWithLabel, paged, readRepoFile } from '../router/github.ts';
 import { dig, num, rows, str } from '../router/json.ts';
 import { type ReleaseManifest, readReleaseManifest } from '../router/release-manifest.ts';
@@ -13,7 +13,24 @@ export const FACTORY_LABELS: readonly string[] = [...STAGES.filter((s) => s !== 
 // Every installed caller, the router's first.
 export const CALLER_PATHS = CALLERS.map((f) => `.github/workflows/${f}`);
 export const SIGNING_SECRET = 'FACTORY_SIGNING_KEY';
-export const CLAUDE_SECRET = 'CLAUDE_CODE_OAUTH_TOKEN';
+// The AI credential's secret name before it became provider-neutral (router/config.ts AI_SECRET).
+export const LEGACY_AI_SECRET = 'CLAUDE_CODE_OAUTH_TOKEN';
+// Which secret a repository's installed stage caller passes to the factory: the legacy name for callers rendered before the
+// rename, the current one otherwise (also when nothing is installed yet, since init renders the current templates). The caller is
+// what decides, not the CLI's own release: a repository pinned to an older release keeps reading the old secret until upgrade.
+export function aiSecretRead(stageCaller: string | null): string {
+  return stageCaller !== null && new RegExp(`secrets\\.${LEGACY_AI_SECRET}\\b`).test(stageCaller) ? LEGACY_AI_SECRET : AI_SECRET;
+}
+// How to set it by hand, in one line: the CLI never reads or stores the credential's value.
+export const setAiSecret = (name: string, repo: string) => `\`claude setup-token\`, then \`gh secret set ${name} --repo ${repo}\` and paste the token (or add it as ${name} at ${secretPage(repo)})`;
+// The repository's page for a new Actions secret: the way to set it without GitHub CLI.
+export const secretPage = (repo: string) => `https://github.com/${repo}/settings/secrets/actions/new`;
+// The manual steps, as lines for a screen: the browser first (it needs nothing installed), then GitHub CLI.
+export const aiSecretManual = (name: string, repo: string): string[] => [
+  '  1. Get a token: claude setup-token (it needs Claude Code and a Claude subscription).',
+  `  2. In the browser: open ${secretPage(repo)}, Name: ${name}, Secret: the token, then Add secret.`,
+  `     Or with GitHub CLI: gh secret set ${name} --repo ${repo}  (paste the token at the hidden prompt)`,
+];
 // The branch init opens its pull request from.
 export const INSTALL_BRANCH = 'factory/install';
 

@@ -69,7 +69,7 @@ function world(s: Setup = {}) {
   const callers: Record<string, string | null> = { 'factory-router.yml': routerCaller(FACTORY), 'factory-stage.yml': stageCaller(FACTORY), 'factory-control.yml': controlCaller(FACTORY), 'factory-setup.yml': setupCaller(), ...s.callers };
   for (const [n, t] of Object.entries(callers)) if (t !== null) files.set(`.github/workflows/${n}`, t);
   const thread = (s.control ?? []).map((r) => ({ author: ROUTER_LOGIN, body: renderControlRecord(KEY, 3, r) }));
-  const f = fake(fakeRepo({ branches: new Map([['main', files]]), issues: [{ number: 3, labels: [], author: ROUTER_LOGIN, thread }], collaborators: new Map([['admin', 'admin'], ['alice', 'write']]), secrets: new Map([['CLAUDE_CODE_OAUTH_TOKEN', 'x']]) }));
+  const f = fake(fakeRepo({ branches: new Map([['main', files]]), issues: [{ number: 3, labels: [], author: ROUTER_LOGIN, thread }], collaborators: new Map([['admin', 'admin'], ['alice', 'write']]), secrets: new Map([['FACTORY_AI_TOKEN', 'x']]) }));
   let head = HEAD;
   const reads: string[] = [];
   const calls: string[] = [];

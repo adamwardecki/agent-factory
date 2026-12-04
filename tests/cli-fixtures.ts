@@ -51,7 +51,7 @@ export function installed(change: (r: FakeRepo) => void = () => {}): Fake {
     labels: new Set(FACTORY_LABELS),
     secrets: new Map([
       ['FACTORY_SIGNING_KEY', '***'],
-      ['CLAUDE_CODE_OAUTH_TOKEN', '***'],
+      ['FACTORY_AI_TOKEN', '***'],
     ]),
     variables: new Map([
       ['FACTORY_DRY_RUN', '1'],

@@ -88,7 +88,7 @@ test('a missing install is every operation, in the order init applies them, each
 });
 
 test('plans never contain secret values', async () => {
-  const f = fake(fakeRepo({ secrets: new Map([['CLAUDE_CODE_OAUTH_TOKEN', 'sk-ant-oat01-DO-NOT-LEAK']]) }), factoryWith());
+  const f = fake(fakeRepo({ secrets: new Map([['FACTORY_AI_TOKEN', 'sk-ant-oat01-DO-NOT-LEAK']]) }), factoryWith());
   const before = await inspectRepository(f.host);
   const plan = planInstall(before, opts(), resolvedRelease());
   const signing = plan.operations.find((op) => op.kind === 'secret-create');
@@ -361,4 +361,17 @@ test('a blocked plan is described by its blockers alone, and says which ones a d
   assert.equal(inputBlockers(noTest).length, noTest.blockers.length);
   const noAccess = await planFor(fake(fakeRepo({ admin: false }), factoryWith()));
   assert.equal(inputBlockers(noAccess).length, 0, 'no flag gives admin access');
+});
+
+test('the credential step names the secret the stage caller will pass: the new one on a fresh install, the old one on an install pinned before the rename', async () => {
+  const step = (p: InstallPlan) => p.nextSteps.find((n) => n.key === 'claude-credential')?.text ?? '';
+  const fresh = await planFor(fake(fakeRepo(), factoryWith()));
+  assert.match(step(fresh), /gh secret set FACTORY_AI_TOKEN --repo o\/app/);
+  assert.match(step(fresh), /yourself/);
+  const legacy = installed((r) => {
+    const m = r.branches.get('main');
+    for (const p of ['.github/workflows/factory-stage.yml', '.github/workflows/factory-setup.yml']) m?.set(p, (m.get(p) ?? '').replaceAll('FACTORY_AI_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'));
+    r.secrets.delete('FACTORY_AI_TOKEN');
+  });
+  assert.match(step(await planFor(legacy)), /gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo o\/app/);
 });

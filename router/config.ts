@@ -28,6 +28,10 @@ export const STAGE_WORKFLOW_FILE = 'factory-stage.yml';
 export const STAGE_WORKFLOW_PATH = `.github/workflows/${STAGE_WORKFLOW_FILE}`;
 export const ROUTER_WORKFLOW_FILE = 'factory-router.yml';
 export const CONFIG_PATH = '.github/factory.json';
+// The repository secret holding the AI provider's credential (today a Claude subscription token from `claude setup-token`). The
+// name says nothing about the provider. Releases before it read CLAUDE_CODE_OAUTH_TOKEN; a repository keeps using that one until
+// `upgrade` re-renders its callers (cli/repo.ts aiSecretRead).
+export const AI_SECRET = 'FACTORY_AI_TOKEN';
 
 // A new id on every entry into a stage that runs a workflow: the entry time in base 36, so an issue never sees the
 // same id twice, even after /stop and a re-queue. Only the attempt the state names may publish or move the issue on.

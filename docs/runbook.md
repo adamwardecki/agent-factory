@@ -32,7 +32,7 @@ typecheck, lint or tests on the PR head reach the code fixer. The text in the la
 | `cancelled` | unknown | blocks | The run was cancelled before it finished (a person, a pause, or a job that ran out of time). | `inspect-run`: Read the linked run to see what happened. |
 | `publish-stopped` | unknown | waits and retries, nothing spent | The publish stopped because the factory was paused, stopped or superseded; no attempt was spent. | `resume-factory`: Resume the factory; the stage runs again without spending an attempt. |
 | `prepare-refused` | unknown | waits and retries, nothing spent | The run refused to start because the factory was paused, stopped or superseded; no attempt was spent. | `resume-factory`: Resume the factory; the stage runs again without spending an attempt. |
-| `credential-refused` | authentication | blocks | Claude refused the credential before its first model call. | `renew-credential`: Renew the Claude credential: run `claude setup-token`, then `gh secret set CLAUDE_CODE_OAUTH_TOKEN` for this repo. |
+| `credential-refused` | authentication | blocks | Claude refused the credential before its first model call. | `renew-credential`: Renew the Claude credential: run `claude setup-token`, then `gh secret set FACTORY_AI_TOKEN` for this repo. |
 | `usage-limit` | infrastructure | waits and retries, nothing spent | The Claude subscription's usage limit was reached; the stage runs again later without spending an attempt. | `wait-and-retry`: The factory runs the stage again after the usual delay. |
 | `runner-setup` | infrastructure | retries, one attempt spent | The runner failed to set the job up. | `retry-stage`: The factory runs the stage again. |
 | `head-moved` | infrastructure | retries, one attempt spent | The PR head moved after the router checked it; the stage runs again on the new head. | `retry-stage`: The factory runs the stage again. |
@@ -60,7 +60,7 @@ nothing from the old attempt (an artifact, a late run report, a publish still in
 
 | Block reason | Cause | Do |
 |---|---|---|
-| `credential` | Claude refused the credential | Renew it (`claude setup-token`, `gh secret set CLAUDE_CODE_OAUTH_TOKEN`), then `/retry` |
+| `credential` | Claude refused the credential | Renew it (`claude setup-token`, `gh secret set FACTORY_AI_TOKEN`), then `/retry` |
 | `environment` | Setup failed (install, runtime, sandbox, caller pins or interface, dependency policy) | Fix what the failed step names; no code-fix round was spent. Then `/retry` |
 | `cancelled` | A person, a pause with `--cancel-active`, or a timeout cancelled the run | Read the run link; `/retry` after `resume`. A cancelled run is never restarted automatically |
 | `unclassified` | A run with no result, or a failure that names another attempt or stage | Read the run link; `/retry` once understood |
@@ -216,6 +216,17 @@ still reject a mixed caller set, a release or output contract that does not matc
 **Rolling back** to the bridge is safe for an issue whose state is still version 1 (an issue going well). A version-2 or
 version-3 state comment is left alone by the older router and refused by its publisher's guard, so roll back only after those
 issues are stopped or finished. A downgrade is also refused while any state-3 attempt exists.
+
+## Renaming the AI credential
+
+The AI credential's secret is `FACTORY_AI_TOKEN`. Releases before the rename read `CLAUDE_CODE_OAUTH_TOKEN`, and an installation
+keeps reading that one until `upgrade` re-renders its callers: the installed stage caller decides, so `doctor`, `verify-setup` and
+`init` check the name it passes. A secret's value cannot be copied, so the move is yours:
+
+1. `claude setup-token`, then `gh secret set FACTORY_AI_TOKEN --repo OWNER/REPO` and paste the token.
+2. `upgrade <sha>`: it refuses while `FACTORY_AI_TOKEN` is missing, since every stage would fail without a credential after the
+   merge. Review and merge its pull request.
+3. `gh secret delete CLAUDE_CODE_OAUTH_TOKEN --repo OWNER/REPO`. `doctor` says when it is no longer read.
 
 ## Abandoned install lock
 

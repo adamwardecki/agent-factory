@@ -92,7 +92,7 @@ test('the probe workflow fixture only reads, and outputs only booleans and statu
   assert.match(yml, /permissions: \{ contents: read, actions: read \}/);
   assert.doesNotMatch(yml, /: write\b/, 'no write permission anywhere');
   assert.doesNotMatch(yml, /secrets\.(?!GITHUB_TOKEN)/, 'no secret but the job token');
-  assert.doesNotMatch(yml, /FACTORY_SIGNING_KEY|CLAUDE_CODE_OAUTH_TOKEN/);
+  assert.doesNotMatch(yml, /FACTORY_SIGNING_KEY|FACTORY_AI_TOKEN/);
   assert.doesNotMatch(yml, /echo[^\n]*(token|TOKEN)/, 'the token is never echoed');
   assert.match(yml, /node --no-warnings scripts\/probe-control\.ts/);
   for (const m of yml.matchAll(/uses:\s*([^\s#]+)/g)) assert.match(m[1] ?? '', /@[0-9a-f]{40}$/, 'actions pinned to a full SHA');

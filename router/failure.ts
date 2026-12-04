@@ -7,7 +7,7 @@
 // classifyFailure produces the persisted StageFailure (spec: Failure contract); conclusionOf folds the same diagnosis
 // into the single conclusion string a RunSnapshot has always carried. decide.ts routes on the failure.
 
-import { ATTEMPT, CREDENTIAL_STEP, LIMIT_STEP, RUN_WORKFLOWS, type RunWorkflow, FAILURE_STEPS as S, STOPPED_STEP } from './config.ts';
+import { AI_SECRET, ATTEMPT, CREDENTIAL_STEP, LIMIT_STEP, RUN_WORKFLOWS, type RunWorkflow, FAILURE_STEPS as S, STOPPED_STEP } from './config.ts';
 import type { Job } from './github.ts';
 import { isRecord, oneOf } from './util.ts';
 
@@ -193,7 +193,7 @@ export function routeOf(f: StageFailure): Route {
 
 // The sentence the factory says for each recovery action: written here, never taken from a run or an agent.
 export const RECOVERY_TEXT: Readonly<Record<RecoveryAction, string>> = {
-  'renew-credential': 'Renew the Claude credential: run `claude setup-token`, then `gh secret set CLAUDE_CODE_OAUTH_TOKEN` for this repo.',
+  'renew-credential': `Renew the Claude credential: run \`claude setup-token\`, then \`gh secret set ${AI_SECRET}\` for this repo.`,
   'fix-environment': "Correct the repository's setup (the install command and runtimes in `.github/factory.json`, or what they install). No code fix was attempted and no fix round was spent.",
   'reconcile-callers': 'Make every installed caller workflow pin the same factory commit (`upgrade` re-renders them together), then the stage can run.',
   'resolve-dependencies': "The factory does not change dependencies, and rejected this before running any of the branch's code. Remove the dependency change (manifest dependency fields, lockfiles, registry settings, requirements files) from the pull request or land it in a separate change on the default branch. For configuration version 2 keep the install frozen (`npm ci`, or `pip install --require-hashes -r <file>`). No code fix was attempted and no fix round was spent.",
