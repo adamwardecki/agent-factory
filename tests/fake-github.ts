@@ -41,6 +41,10 @@ export type FakeRepo = {
   unreadableRefs: Set<string>;
   madeCommits: Map<string, string>;
   scopes: string[] | null;
+  // GET /repos answers visibility: public repositories need the router's event policy (cli/event-policy.ts).
+  visibility?: 'public' | 'private';
+  // Actions policies (/actions/policies), as GET by id returns them; 'refused' answers 403 to every policies call.
+  policies?: Record<string, unknown>[] | 'refused';
 };
 
 export function fakeRepo(extra: Partial<FakeRepo> = {}): FakeRepo {
@@ -155,7 +159,20 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
     // A GraphQL query is a read; only a mutation is a write.
     if (method !== 'GET' && !(route === '/graphql' && !String(b.query).includes('mutation'))) writes.push(what);
     if (route === '/graphql') return graphql(b);
-    if (route === R) return { permissions: { admin: repo.admin }, owner: { type: repo.orgOwned ? 'Organization' : 'User' }, default_branch: 'main' };
+    if (route === R) return { permissions: { admin: repo.admin }, owner: { type: repo.orgOwned ? 'Organization' : 'User' }, default_branch: 'main', visibility: repo.visibility ?? 'private' };
+    if (route.startsWith(`${R}/actions/policies`)) {
+      if (repo.policies === 'refused') return fail(403, what);
+      repo.policies ??= [];
+      const policies = repo.policies;
+      if (route === `${R}/actions/policies` && method === 'POST') {
+        const made = { ...b, id: 1000 + policies.length, source_type: 'Repository' };
+        policies.push(made);
+        return made;
+      }
+      if (route === `${R}/actions/policies`) return { total_count: policies.length, policies: policies.map((x) => ({ id: x.id, name: x.name, enforcement: x.enforcement, _links: { self: { href: `https://api.github.com${R}/actions/policies/${String(x.id)}` } } })) };
+      const one = policies.find((x) => route === `${R}/actions/policies/${String(x.id)}`);
+      return one ?? fail(404, what);
+    }
     // Actions settings, secrets and variables need Administration access; GitHub answers 403 without it.
     if (!repo.admin && route.startsWith(`${R}/actions/`)) return fail(403, what);
     if (route === `${R}/actions/permissions`) return { enabled: repo.actionsEnabled, allowed_actions: repo.allowedActions };

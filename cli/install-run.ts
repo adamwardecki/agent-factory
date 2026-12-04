@@ -117,9 +117,12 @@ export async function finish(h: Host, run: InstallRun, check: (h: Host) => Promi
   const steps = result.nextSteps.filter((n) => n.key !== 'go-live');
   const live = result.nextSteps.filter((n) => n.key === 'go-live');
   if (result.pr !== null) return { status: 'incomplete', why: [`install PR #${result.pr} is open; nothing it adds runs until it is merged`], pr: result.pr, findings: null, steps };
-  if (result.pending.length > 0) {
+  // A refused event policy does not hold the installation back: the factory works without it (merged issues finish at the
+  // sweep), and its manual steps are among the next steps.
+  const pending = result.pending.filter((key) => !key.startsWith('policy:'));
+  if (pending.length > 0) {
     // The only operation that can be left is the control record, and its step says what it waits for.
-    const waiting = result.pending.map((key) => (key === 'control:init' ? result.nextSteps.find((n) => n.key === 'control-init')?.text : undefined) ?? `not done: ${key}`);
+    const waiting = pending.map((key) => (key === 'control:init' ? result.nextSteps.find((n) => n.key === 'control-init')?.text : undefined) ?? `not done: ${key}`);
     return { status: 'incomplete', why: [...new Set(waiting)], pr: null, findings: null, steps };
   }
   const findings = await check(h);

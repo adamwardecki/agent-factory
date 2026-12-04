@@ -12,6 +12,7 @@ import { CONFIG_PATH, ConfigError, STAGE_WORKFLOW_PATH } from '../router/config.
 import { CONTROL_ISSUE_VARIABLE } from '../router/control-record.ts';
 import { parseRepoConfig } from '../router/repo-config.ts';
 import { CONTROL_CALLER, callerVars, render } from '../scripts/render-callers.ts';
+import { manualPolicySteps, POLICY_NAME, policyProblem, ROUTER_PATH } from './event-policy.ts';
 import type { InitOptions } from './init.ts';
 import { DRY_RUN_VARIABLE, GITIGNORE_PATH, LOCKFILES, type ProjectFacts, type RepositoryInspection, type WorkflowPermissions } from './inspect.ts';
 import type { ResolvedRelease } from './release.ts';
@@ -79,7 +80,11 @@ export const dryRunOperation = (current: string | null, summary = `set ${DRY_RUN
   desired: '1',
 });
 
-export type Operation = SettingOperation | LabelOperation | SecretCreateOperation | FilesOperation | ControlInitOperation;
+// The Actions event policy that lets the router caller run on pull_request_target on a public repository (cli/event-policy.ts).
+// Best effort: when GitHub refuses it, the install goes on and the manual steps become a next step.
+export type EventPolicyOperation = Op & { kind: 'event-policy'; name: string; expected: null };
+
+export type Operation = SettingOperation | LabelOperation | SecretCreateOperation | EventPolicyOperation | FilesOperation | ControlInitOperation;
 
 export type InstallPlan = {
   repo: string;
@@ -253,6 +258,18 @@ export function planInstall(s: RepositoryInspection, o: InitOptions, release: Re
   const dryRun = settings.variables[DRY_RUN_VARIABLE] ?? null;
   if (dryRun === null) operations.push(dryRunOperation(null, `set ${DRY_RUN_VARIABLE}=1 (dry run)`));
   if (!settings.secrets.includes(SIGNING_SECRET)) operations.push({ kind: 'secret-create', key: `secret:${SIGNING_SECRET}`, summary: `generate the ${SIGNING_SECRET} secret`, name: SIGNING_SECRET, expected: null });
+  // A public repository needs an event policy for the router's pull_request_target (GitHub blocks it there by default).
+  if (s.eventPolicy.state === 'missing') {
+    if (s.eventPolicy.blocking.length === 0) operations.push({ kind: 'event-policy', key: 'policy:router-events', summary: `create the Actions event policy "${POLICY_NAME}": it allows the router's events (pull_request_target included) for ${ROUTER_PATH}, which GitHub blocks on public repositories by default`, name: POLICY_NAME, expected: null });
+    else {
+      warnings.push({ code: 'event-policy', message: policyProblem(s.eventPolicy) ?? '' });
+      step('event-policy', `change the event policies ${s.eventPolicy.blocking.join(', ')} to allow every router event, or add one: ${manualPolicySteps(s.repo).join(' ')}`);
+    }
+  }
+  if (s.eventPolicy.state === 'unreadable') {
+    warnings.push({ code: 'event-policy', message: `the repository's Actions event policies could not be read (${s.eventPolicy.why}); a public repository needs one that allows the router's pull_request_target` });
+    step('event-policy', `check the event policy yourself: ${manualPolicySteps(s.repo).join(' ')}`);
+  }
 
   const changed = files.filter((f) => state(f.path).base !== f.content);
   if (s.installPr !== null || changed.length > 0) {

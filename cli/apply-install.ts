@@ -27,6 +27,7 @@ import { branchHead, GitHubError, readRepoFile } from '../router/github.ts';
 import { dig, num, str } from '../router/json.ts';
 import { errorText } from '../router/util.ts';
 import { type ControlEnv, controlInit } from './control.ts';
+import { createEventPolicy, manualPolicySteps, readEventPolicy } from './event-policy.ts';
 import type { Host } from './host.ts';
 import { digest, type FilesOperation, type InstallPlan, type NextStep, type Operation } from './install-plan.ts';
 import type { FileChange } from './repo.ts';
@@ -248,6 +249,10 @@ export async function applyInstall(h: Host, plan: InstallPlan, deps: ApplyDeps =
       }
       case 'secret-create':
         return (await secretNames(h.gh)).includes(op.name) ? { kind: 'satisfied' } : { kind: 'apply' };
+      case 'event-policy': {
+        const p = await readEventPolicy(h.gh);
+        return p.state === 'missing' ? { kind: 'apply' } : { kind: 'satisfied' };
+      }
       case 'files':
         return inspectFiles(op);
     }
@@ -335,6 +340,10 @@ export async function applyInstall(h: Host, plan: InstallPlan, deps: ApplyDeps =
         done.push(`generated the ${op.name} secret`);
         return;
       }
+      case 'event-policy':
+        await createEventPolicy(h.gh);
+        done.push(`created the Actions event policy "${op.name}"`);
+        return;
       case 'files':
         await openInstallPr(op);
     }
@@ -424,7 +433,16 @@ export async function applyInstall(h: Host, plan: InstallPlan, deps: ApplyDeps =
         } else await stillOurs();
       }
       if (v.kind === 'conflict') throw new Stop('replan', v.why);
-      if (v.kind === 'apply') await run(op);
+      if (v.kind === 'apply' && op.kind === 'event-policy') {
+        // Best effort: an install without the policy still works (the sweep finishes merged issues), so a refusal is a step.
+        try {
+          await run(op);
+        } catch (err) {
+          if (!(err instanceof GitHubError)) throw err;
+          step('event-policy', `GitHub refused the event policy (${err.message.split('\n')[0]}); set it up yourself: ${manualPolicySteps(h.gh.repo).join(' ')}`);
+          continue;
+        }
+      } else if (v.kind === 'apply') await run(op);
       else {
         if (v.line) done.push(v.line);
         if (v.pr !== undefined) gotPr(v.pr);
