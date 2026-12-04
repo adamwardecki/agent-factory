@@ -1,5 +1,14 @@
 # agent-factory
 
+[![CI](https://github.com/adamwardecki/agent-factory/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/adamwardecki/agent-factory/actions/workflows/ci.yml)
+[![Pages](https://github.com/adamwardecki/agent-factory/actions/workflows/pages.yml/badge.svg?branch=main)](https://github.com/adamwardecki/agent-factory/actions/workflows/pages.yml)
+[![Status: pre-release](https://img.shields.io/badge/status-pre--release-ef5a24)](docs/validation/adoption-release.md#pending-gate-index)
+[![Node 22.18 or newer](https://img.shields.io/badge/node-%E2%89%A522.18-2a2420)](package.json)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2a2420)](LICENSE)
+[![Live demo](https://img.shields.io/badge/demo-live-ef5a24)](https://adamwardecki.github.io/agent-factory/)
+
+[![An issue moves across a hand-drawn factory floor: queued, planned, built, sent back by review, fixed and marked ready](docs/assets/factory.gif)](https://adamwardecki.github.io/agent-factory/)
+
 Turns GitHub issues labelled `agent:queued` into reviewed pull requests, with Claude Code agents running in GitHub
 Actions. A maintainer queues issues and merges PRs; agents plan, build, review and fix in between.
 

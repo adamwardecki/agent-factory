@@ -2,6 +2,7 @@
 
 import { iso } from '../iso.js';
 import { curve, dot, fill, INK, line, lines, ORANGE, orange, PAPER, pen, rgba, roundRect, softShadow, streaks, tone } from '../pencil.js';
+import { eyesClosed } from '../sim.js';
 
 // The ghosts are drawn at three quarters of their original size; the props they hold are not scaled.
 const S = 0.75;
@@ -76,22 +77,43 @@ export function ghost(kind, a, ctx2) {
   const body = silhouette(p.x, base, top);
   fill(body, rgba(INK, 0.96));
   curve(body, 1, 0.9, true);
-  for (const ex of [-7 * S, 7 * S]) {
-    const c = { x: p.x + ex + f * 3 * S, y: top + 21 * S };
-    const eye = Array.from({ length: 16 }, (_, n) => {
-      const t = (n / 16) * Math.PI * 2;
-      return { x: c.x + Math.cos(t) * 4.6 * S, y: c.y + Math.sin(t) * 6 * S };
-    });
-    fill(eye, PAPER);
-    dot({ x: c.x + f * 1.4 * S, y: c.y + 0.6 * S }, 2.1 * S, rgba(INK, 1), 0);
-  }
+  // The inspector blinks at its verdict: once when the PR is ready, three times quickly when it requests changes.
+  const closed = kind === 'inspector' && eyesClosed(pipeline.state, pipeline.timer);
+  const eyes = [-7 * S, 7 * S].map((ex) => ({ x: p.x + ex + f * 3 * S, y: top + 21 * S }));
+  for (const c of eyes) eye(c, f, 1, closed);
   if (busy) busyTicks(p.x, top, f);
 
   const hand = { x: p.x + f * 22 * S, y: base - 22 * S + bob };
   if (kind === 'dispatcher') labelTag(hand, f, busy);
   if (kind === 'planner') blueprint(hand, f, a.working);
   if (kind === 'builder') tool(a, hand, f, tick);
-  if (kind === 'inspector') magnifier(a, hand, f, p, top);
+  // The magnifier is drawn last of all, over the whole scene (drawLens).
+  if (kind === 'inspector') lensPose = { a, hand, f, p, top, at: eyes[LENS_EYE], closed };
+}
+
+let lensPose = null;
+// The inspector's magnifier and its verdict mark, from where the inspector was drawn this frame.
+export function drawLens() {
+  if (!lensPose) return;
+  const { a, hand, f, p, top, at, closed } = lensPose;
+  magnifier(a, hand, f, p, top, at, closed);
+}
+
+const PAPER_RGB = [244, 233, 214];
+
+// A paper eye on the ink body, `k` times its usual size, its pupil toward `f`. Closed, it is a paper lid line.
+function eye(c, f, k, closed) {
+  if (closed) {
+    const lid = [-4.6, -2.3, 0, 2.3, 4.6].map((u) => ({ x: c.x + u * S * k, y: c.y + (1.2 + Math.cos((u / 4.6) * (Math.PI / 2)) * 1.4) * S * k }));
+    lines(lid, 1.4 * k, 1, false, { color: PAPER_RGB, overA: false, overB: false });
+    return;
+  }
+  const white = Array.from({ length: 16 }, (_, n) => {
+    const t = (n / 16) * Math.PI * 2;
+    return { x: c.x + Math.cos(t) * 4.6 * S * k, y: c.y + Math.sin(t) * 6 * S * k };
+  });
+  fill(white, PAPER);
+  dot({ x: c.x + f * 1.4 * S * k, y: c.y + 0.6 * S * k }, 2.1 * S * k, rgba(INK, 1), 0);
 }
 
 // A rigid part drawn in its own frame: origin at `at`, rotated by `angle`, mirrored when facing left.
@@ -145,7 +167,7 @@ function blueprint(hand, f, open) {
 function hammer(hand, f, tick, swinging = true) {
   // Held near the end of the handle; swings down toward the work and back, a stroke every second or so.
   const k = swinging ? Math.sin(tick * 0.2) : 0;
-  const angle = swinging ? -1.25 + (k > 0 ? k * 1.1 : k * 0.35) : 1.1; // carried pointing down when idle
+  const angle = swinging ? -1.25 + (k > 0 ? k * 1.1 : k * 0.35) : -1.4; // held up, ready, while it waits
   const at = part(hand, angle, f);
   const handle = roundRect(at, -3, -2, 26, 2, 2, 2, 3);
   solid(handle, angle, 0.14);
@@ -201,17 +223,25 @@ function tool(a, hand, f, tick) {
   else hammer(hand, f, tick, a.tool === 'HAMMER');
 }
 
-function magnifier(a, hand, f, p, top) {
-  const m = { x: hand.x + f * 6 + (a.scanning ? a.scanOffset * 1.6 : 0), y: hand.y - 8 };
+// The eye the inspector looks through the magnifier with: 0 is its right eye, on the left of the screen.
+const LENS_EYE = 0;
+
+function magnifier(a, hand, f, p, top, at, closed) {
+  // Lifted from beside the body up to the eye while reviewing (a.lens runs 0 to 1), with a slow start and finish.
+  const t = a.lens * a.lens * (3 - 2 * a.lens);
+  const rest = { x: hand.x + f * 6, y: hand.y - 8 };
+  const m = { x: rest.x + (at.x - rest.x) * t, y: rest.y + (at.y - rest.y) * t };
   const handle = roundRect(part({ x: m.x, y: m.y }, 2.2, f), 10, -2.2, 26, 2.2, 2, 2, 3);
   solid(handle, 2.2, 0.14);
   const lens = Array.from({ length: 22 }, (_, n) => {
     const t = (n / 22) * Math.PI * 2;
     return { x: m.x + Math.cos(t) * 10, y: m.y + Math.sin(t) * 10 };
   });
-  fill(lens, 'rgba(250, 243, 230, 0.85)');
+  // Paper-white glass at the side; held to the eye it clears, and the eye shows through it, magnified.
+  fill(lens, rgba(PAPER_RGB, 0.85 - 0.65 * t));
+  if (t > 0.9) eye(m, f, 1.7, closed);
   curve(lens, 2.2, 0.95, true);
-  line({ x: m.x - 5, y: m.y - 3 }, { x: m.x - 1, y: m.y - 6 }, 1, 0.6, { single: true });
+  line({ x: m.x - 5, y: m.y - 3 }, { x: m.x - 1, y: m.y - 6 }, 1, 0.6, { single: true, color: t > 0.9 ? PAPER_RGB : INK });
   if (a.statusIcon === 'PASS') {
     line({ x: p.x - 8, y: top - 10 }, { x: p.x - 2, y: top - 4 }, 3, 0.95, { overB: false });
     line({ x: p.x - 2, y: top - 4 }, { x: p.x + 10, y: top - 18 }, 3, 0.95, { overA: false });

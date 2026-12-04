@@ -23,16 +23,17 @@ export const BELT_DROP = { x: 3.0, y: 2.1 };
 export const CLAW_DROP = 9;
 export const GRIP = 1.4; // the claw holds a sheet with its base this far above the bottom of the fingers' drop
 export const CRANE_HOVER_Z = 34;
-// The crane swings round the open floor in front of its base, never over its own shoulder. Pointing straight at
-// the viewer (45° between +x and +y) the arm is seen edge-on, so it crosses that direction stretched out on an arc
-// of radius ~4.95 (links are 2.5 each), where it reads as one straight bar. tests/ink.test.ts checks this.
-export const SWING_FRONT = [
-  { x: 3.7, y: 3.9 },
-  { x: 5.45, y: 4.55 },
-  { x: 7.9, y: 6.4 },
-  { x: 8.92, y: 5.62 },
-  { x: 9.71, y: 4.6 }
-];
+// The crane swings by turning about its column, keeping the arm's pose: the wrist goes round the shoulder on a
+// circle, through the open floor in front of the base (+y), never over the back wall. Angles are in radians from +x,
+// taken in (-π/2, 3π/2] so a swing from the bin (about 0) to the belt (about π) passes through π/2.
+export const CRANE_SWING_SPEED = 0.05; // grid units per frame along the arc
+export const CRANE_SWING_RADIUS = 2.4; // the wrist's reach while turning, short of the router beside the belt
+export function craneAngle(p) {
+  const a = Math.atan2(p.y - CRANE_SHOULDER.y, p.x - CRANE_SHOULDER.x);
+  return a <= -Math.PI / 2 ? a + 2 * Math.PI : a;
+}
+export const craneRadius = (p) => Math.hypot(p.x - CRANE_SHOULDER.x, p.y - CRANE_SHOULDER.y);
+export const onSwing = (angle, radius) => ({ x: CRANE_SHOULDER.x + Math.cos(angle) * radius, y: CRANE_SHOULDER.y + Math.sin(angle) * radius });
 
 // Position of an issue in the bin. Slot 0 is the bottom back-left; the last visible slot is the next issue out.
 export function binSlot(i) {
@@ -74,7 +75,8 @@ export const FIX_LOOP = [
 ];
 
 export const DESK = { x1: 0.94, y1: 7.2, x2: 1.64, y2: 9.8 };
-export const FURNACE = { x1: 6.3, y1: 11.7, x2: 8.5, y2: 13.9 };
+// Grown toward the viewer and the left wall, so the PR's routes behind its back-right corner stay clear of it.
+export const FURNACE = { x1: 5.3, y1: 11.7, x2: 8.5, y2: 14.9 };
 // The scanner arch stands on the last belt, clear of the corner where the line turns toward the viewer; a PR stops
 // at QA, under its scan head.
 export const SCANNER = { x: 12.8, y1: 10.6, y2: 11.29 };
@@ -83,13 +85,16 @@ export const QA = { x: 12.8, y: 10.95 };
 // Where the builder and the inspector wait (home) and stand while working. The builder works at the far edge of
 // the pad; the inspector stands to the right of the scanner arch, where the viewer sees it beside the arch rather
 // than behind it. Both are clear of the belts and the fix path (tests/ink.test.ts checks this).
-// The planner stands just behind the belt that leaves the first corner, so the belt hides its feet.
+// The planner stands on the outer side of the first corner, between it and the planning desk by the wall.
 // The router waits beside the first belt, out from in front of the crane so the crane and bin are seen when an
 // issue is lifted. It steps a little toward the belt while the crane works.
 export const ROUTER_SPOT = { home: { x: 4.0, y: 5.6 }, work: { x: 4.2, y: 5.2 } };
-export const PLANNER_SPOT = { home: { x: 4.4, y: 7.62 }, work: { x: 3.95, y: 7.62 } };
+export const PLANNER_SPOT = { home: { x: 1.95, y: 9.55 }, work: { x: 1.95, y: 9.05 } };
 export const BUILDER_SPOT = { home: { x: 7.7, y: 7.0 }, work: { x: 8.25, y: 7.4 } };
 export const INSPECTOR_SPOT = { home: { x: 14.7, y: 10.2 }, work: { x: 14.55, y: 10.75 } };
+// The user's café table in the open floor by the right wall, and the stool the user sits on, beside it on the
+// left of the screen, so the table hides none of them.
+export const CAFE = { table: { x: 12.7, y: 4.3, r: 0.36 }, seat: { x: 11.95, y: 4.65 } };
 // The tray at the end of the last belt that ready PRs drop into. Up to pileMax show as a pile, each `step` high.
 export const TRAY = { x1: 12.15, y1: 14.0, x2: 13.45, y2: 15.3, pileMax: 5, step: 2.4 };
 // The status terminal against the right wall, and the pipes that run from it along the wall.
@@ -130,10 +135,11 @@ export const ZONES = [
   },
   {
     id: 'furnace',
-    gx1: 6,
-    gy1: 11,
-    gx2: 10,
-    gy2: 15,
+    // One grid cell of floor round the furnace.
+    gx1: FURNACE.x1 - 1,
+    gy1: FURNACE.y1 - 1,
+    gx2: FURNACE.x2 + 1,
+    gy2: Math.min(GRID, FURNACE.y2 + 1),
     title: 'The agent job',
     badge: 'prepare → agent → publish',
     desc: 'Every stage is three jobs. The agent holds the Claude credential and a read-only token, and writes its output to files. A separate publish job checks those files and makes every write with GITHUB_TOKEN.'
@@ -167,5 +173,15 @@ export const ZONES = [
     title: 'Ready',
     badge: 'you merge',
     desc: 'The PR is marked ready for review. Nothing merges itself: a maintainer reads it and merges.'
+  },
+  {
+    id: 'user',
+    gx1: 11.2,
+    gy1: 2.6,
+    gx2: 14.2,
+    gy2: 5.6,
+    title: 'You',
+    badge: 'Agent Factory user',
+    desc: 'That is you. You label an issue agent:queued and go for a coffee. You come back to read and merge the reviewed pull request.'
   }
 ];

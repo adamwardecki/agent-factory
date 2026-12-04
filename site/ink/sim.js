@@ -3,7 +3,31 @@
 
 import { CHIMNEY } from './components/furnace.js';
 import { iso } from './iso.js';
-import { BELT_DROP, BIN, BUILDER_SPOT, beltAt, binSlot, CLAW_DROP, CRANE_HOVER_Z, CRANE_REST, FIX_LOOP, FURNACE, GRIP, INSPECTOR_SPOT, LAST_BELT, PAD, PLANNER_SPOT, QA, ROUTER_SPOT, SWING_FRONT, TRAY } from './layout.js';
+import {
+  BELT_DROP,
+  BIN,
+  BUILDER_SPOT,
+  beltAt,
+  binSlot,
+  CLAW_DROP,
+  CRANE_HOVER_Z,
+  CRANE_REST,
+  CRANE_SWING_RADIUS,
+  CRANE_SWING_SPEED,
+  craneAngle,
+  craneRadius,
+  FIX_LOOP,
+  FURNACE,
+  GRIP,
+  INSPECTOR_SPOT,
+  LAST_BELT,
+  onSwing,
+  PAD,
+  PLANNER_SPOT,
+  QA,
+  ROUTER_SPOT,
+  TRAY
+} from './layout.js';
 
 const initialWorld = () => ({ tick: 0, nextIssue: 107, merged: 0, bugArmed: false });
 export const world = initialWorld();
@@ -25,7 +49,7 @@ export function addIssue() {
   return true;
 }
 
-const initialCrane = () => ({ ...CRANE_REST, carrying: null, stage: 'TO_BIN', leg: 0 });
+const initialCrane = () => ({ ...CRANE_REST, carrying: null, stage: 'TO_BIN' });
 export const crane = initialCrane();
 
 function moveCrane(tx, ty, tz) {
@@ -44,14 +68,23 @@ function moveCrane(tx, ty, tz) {
   return Math.hypot(tx - crane.x, ty - crane.y) < 0.001 && Math.abs(tz - crane.z) < 0.001;
 }
 
-function swingCrane(toBin) {
-  const path = toBin ? SWING_FRONT : [...SWING_FRONT].reverse();
-  const stop = path[crane.leg];
-  if (!moveCrane(stop.x, stop.y, CRANE_HOVER_Z)) return false;
-  crane.leg++;
-  if (crane.leg < path.length) return false;
-  crane.leg = 0;
-  return true;
+// Turns the crane about its column until the wrist points at `target`. It first draws the wrist in (or out) to
+// CRANE_SWING_RADIUS, then turns keeping that reach (and so the arm's pose) and its height, clear of the router.
+// The move out to the target is left to moveCrane. True once it points there.
+function swingCrane(target) {
+  const from = craneAngle(crane);
+  const r = craneRadius(crane);
+  if (Math.abs(r - CRANE_SWING_RADIUS) > 1e-9) {
+    const p = onSwing(from, CRANE_SWING_RADIUS);
+    moveCrane(p.x, p.y, CRANE_HOVER_Z);
+    return false;
+  }
+  const to = craneAngle(target);
+  const step = CRANE_SWING_SPEED / r;
+  const a = Math.abs(to - from) <= step ? to : from + Math.sign(to - from) * step;
+  Object.assign(crane, onSwing(a, r));
+  crane.z += Math.max(-1, Math.min(1, CRANE_HOVER_Z - crane.z));
+  return a === to && crane.z === CRANE_HOVER_Z;
 }
 
 // Short ink ticks thrown off by work, and furnace smoke. Both in unzoomed screen units.
@@ -121,7 +154,7 @@ const initialAgents = () => ({
     homeGx: INSPECTOR_SPOT.home.x,
     homeGy: INSPECTOR_SPOT.home.y,
     scanning: false,
-    scanOffset: 0,
+    lens: 0, // 0: the magnifier held at the side; 1: held up to the eye
     statusIcon: null,
     facing: 1
   }
@@ -154,6 +187,18 @@ function moveAgentIso(agent, tgx, tgy, speed) {
   agent.gy += (dy / dist) * speed;
   return false;
 }
+
+// The inspector's blinks at its verdict, as [from, to) frames of the hold: one slow blink when the PR is ready,
+// three quick ones when it requests changes.
+export const BLINKS = {
+  QA_PASS_HOLD: [[10, 20]],
+  QA_FAIL_HOLD: [
+    [6, 12],
+    [18, 24],
+    [30, 36]
+  ]
+};
+export const eyesClosed = (state, timer) => (BLINKS[state] ?? []).some(([from, to]) => timer >= from && timer < to);
 
 export function update() {
   world.tick++;
@@ -189,6 +234,9 @@ export function update() {
   const plan = agents.planner;
   const build = agents.builder;
   const insp = agents.inspector;
+  // The inspector holds the magnifier up to its eye while it reviews, and through the verdict's blinks.
+  const peering = p.state === 'INSPECTING' || p.state in BLINKS;
+  insp.lens = Math.max(0, Math.min(1, insp.lens + (peering ? 0.07 : -0.07)));
 
   switch (p.state) {
     case 'DISPATCH_PICK': {
@@ -200,7 +248,7 @@ export function update() {
       const top = binSlot(Math.min(backlog.length, BIN.cap) - 1);
       switch (crane.stage) {
         case 'TO_BIN':
-          if (swingCrane(true)) crane.stage = 'GRAB_HOVER';
+          if (swingCrane(top)) crane.stage = 'GRAB_HOVER';
           break;
         case 'GRAB_HOVER':
           if (moveCrane(top.x, top.y, CRANE_HOVER_Z)) crane.stage = 'GRAB_LOWER';
@@ -217,7 +265,7 @@ export function update() {
           if (moveCrane(crane.x, crane.y, CRANE_HOVER_Z)) crane.stage = 'TO_BELT';
           break;
         case 'TO_BELT':
-          if (swingCrane(false)) crane.stage = 'DROP_HOVER';
+          if (swingCrane(BELT_DROP)) crane.stage = 'DROP_HOVER';
           break;
         case 'DROP_HOVER':
           if (moveCrane(BELT_DROP.x, BELT_DROP.y, CRANE_HOVER_Z)) crane.stage = 'DROP_LOWER';
@@ -340,7 +388,6 @@ export function update() {
     case 'INSPECTING': {
       moveAgentIso(insp, INSPECTOR_SPOT.work.x, INSPECTOR_SPOT.work.y, 0.038);
       p.qaProgress += 0.6;
-      insp.scanOffset = Math.sin(world.tick * 0.12) * 5;
 
       if (p.qaProgress >= 100) {
         insp.scanning = false;

@@ -6,20 +6,22 @@ import { binBack, binContents, binFront } from './components/bin.js';
 import { clawBottom, craneArm, craneBase } from './components/crane.js';
 import { desk } from './components/desk.js';
 import { chatter, smoke, sparks } from './components/effects.js';
-import { furnace } from './components/furnace.js';
-import { ghost } from './components/ghost.js';
+import { FURNACE_TOP, furnace } from './components/furnace.js';
+import { drawLens, ghost } from './components/ghost.js';
 import { crate, feature, folding } from './components/items.js';
 import { drawRack } from './components/rack.js';
 import { floor, grate, insetTile, planningBoard, plate, stripLight, walls } from './components/room.js';
 import { armedLight, scanBeam, scanner, scannerArch } from './components/scanner.js';
 import { terminal } from './components/terminal.js';
 import { trayBack, trayFront, trayPile } from './components/tray.js';
+import { cafe } from './components/user.js';
 import { archNear, boxHull, contactShadow, iso } from './iso.js';
 import {
   ASSEMBLY_PAD,
   BELT_TOP,
   BELTS,
   BIN,
+  CAFE,
   CORNER_2,
   CORNER_CONTROLLER,
   CRANE_BASE,
@@ -84,15 +86,14 @@ const beltParts = (i) => [
   part(70100 + 10 * i, () => beltBase(BELTS[i]), beltHull(BELTS[i]), i),
   part(70101 + 10 * i, () => beltRails(BELTS[i]), beltHull(BELTS[i]))
 ];
-// The first corner's controller and the belt leaving it, which stand in front of the planner.
-const CORNER_BELT = [part(70010, () => cornerController(CORNER_CONTROLLER), around(CORNER_CONTROLLER, 8)), ...beltParts(1)];
 const LINE = [
   ...beltParts(0),
-  ...CORNER_BELT,
+  part(70010, () => cornerController(CORNER_CONTROLLER), around(CORNER_CONTROLLER, 8)),
+  ...beltParts(1),
   part(70020, () => assemblyPad(ASSEMBLY_PAD), around(ASSEMBLY_PAD, 8)),
   ...beltParts(2),
   part(70070, () => cornerController(CORNER_2), around(CORNER_2, 8)),
-  part(70030, () => furnace(FURNACE), around(FURNACE, 40)),
+  part(70030, () => furnace(FURNACE), around(FURNACE, FURNACE_TOP + 4)),
   part(0, () => clipOutside(archNear(SCAN), drawScanner), around(SCAN, 30)),
   ...beltParts(3),
   part(0, () => clipInside(archNear(SCAN), drawScanner), around(SCAN, 30)),
@@ -103,13 +104,8 @@ const drawPart = (p) => withSeed(p.seed, p.draw);
 // Cached overlays: the parts of the scene that can be in front of something moving. Drawn once with the static
 // layer, each into its own transparent canvas; one with a `hull` gets a canvas only the size of that hull on screen.
 const beltBy = (g) => boxHull(LAST_BELT.center - 0.5, g.y1 - 1, LAST_BELT.center + 0.5, g.y2 + 1, 0, 8);
-const CORNER_BELT_HULLS = [
-  boxHull(CORNER_CONTROLLER.x1, CORNER_CONTROLLER.y1, CORNER_CONTROLLER.x2, CORNER_CONTROLLER.y2, 0, 7),
-  boxHull(BELTS[1].start, BELTS[1].center - 0.5, BELTS[1].end, BELTS[1].center + 0.5, 0, 7.2)
-];
 
 export const OVERLAYS = {
-  'corner-belt': { draw: () => clipInside(CORNER_BELT_HULLS, () => CORNER_BELT.forEach(drawPart)) },
   'scan-near': { draw: () => clipInside(archNear(SCAN), drawScanner) },
   'scan-full': {
     draw: () => {
@@ -169,16 +165,14 @@ export function drawLive(sim, opts) {
   const tick = world.tick;
 
   // The belt carrying the work scrolls, with orange chevrons, and what stands in front of it is put back from its
-  // overlay. The planner's first-corner overlay re-runs this.
+  // overlay.
   const active = sim.activeBelt();
-  const liveBelt = () => {
-    if (active < 0) return;
+  if (active >= 0) {
     const b = BELTS[active];
     // Its own seed: the number of strokes changes as it scrolls, and must not shift the wobble of what comes after.
     withSeed(70200, () => clipTo(beltClip(b), () => beltSurface(b, { active: true, offset: tick * sim.BELT_SPEED })));
     opts.overlay(`belt-${active}`);
-  };
-  liveBelt();
+  }
 
   binContents(BIN, backlog);
   // The bin's near walls go over the arm only while its claw is down inside the bin. Anywhere else the arm is above
@@ -197,28 +191,20 @@ export function drawLive(sim, opts) {
   armedLight(SCANNER, world.bugArmed);
 
   // Agents and the things on the belts, sorted by depth (gx + gy).
-  // The planner stands behind the corner belt: put the belt back over its feet straight after drawing it. Anything
-  // riding that belt is drawn after the planner, so it stays on top.
-  const plannerBehindBelt = (a) => a.gy < BELTS[1].center - 0.5 && a.gx > BELTS[1].start - 1 && a.gy > BELTS[1].center - 1.4;
   const entities = Object.entries(agents).map(([kind, a], i) => ({
     depth: a.gx + a.gy,
-    draw: () => {
-      moving(iso(a.gx, a.gy), 10 + i, () => ghost(kind, a, { tick, pipeline, craneBusy: !!crane.carrying }));
-      if (kind === 'planner' && plannerBehindBelt(a)) {
-        opts.overlay('corner-belt');
-        if (active === 1) liveBelt();
-      }
-    }
+    draw: () => moving(iso(a.gx, a.gy), 10 + i, () => ghost(kind, a, { tick, pipeline, craneBusy: !!crane.carrying }))
   }));
   if (pipeline.crateVisible && pipeline.currentIssue) {
     const c = pipeline.cratePos;
-    const onCornerBelt = c.gy > BELTS[1].center - 0.6;
-    entities.push({ depth: c.gx + c.gy + 0.05 + (onCornerBelt ? 2 : 0), draw: () => moving(iso(c.gx, c.gy), 20, () => (pipeline.state === 'FOLDING' ? folding(pipeline) : crate(pipeline))) });
+    entities.push({ depth: c.gx + c.gy + 0.05, draw: () => moving(iso(c.gx, c.gy), 20, () => (pipeline.state === 'FOLDING' ? folding(pipeline) : crate(pipeline))) });
   }
   // The pile sorts with everything else, so a PR waiting at the end of the belt is drawn behind it. A PR hopping in
   // is always drawn over it.
   const trayDepth = (TRAY.x1 + TRAY.x2) / 2 + (TRAY.y1 + TRAY.y2) / 2;
   entities.push({ depth: trayDepth, draw: () => trayPile(TRAY, world.merged) });
+  // The user's café corner sorts as one piece at the table, beside the user.
+  entities.push({ depth: CAFE.table.x + CAFE.table.y, draw: () => moving(iso(CAFE.table.x, CAFE.table.y), 40, () => cafe(CAFE, tick)) });
   if (pipeline.featureVisible) {
     const f = pipeline.featurePos;
     const depth = pipeline.state === 'DROPPING' ? trayDepth + 0.1 : f.gx + f.gy + 0.1;
@@ -249,4 +235,6 @@ export function drawLive(sim, opts) {
   chatter(pipeline.state, agents, tick);
   smoke(smokePuffs);
   sparks(particles);
+  // The inspector's magnifier goes over everything, so nothing on the floor or in the air hides it.
+  moving(iso(agents.inspector.gx, agents.inspector.gy), 30, drawLens);
 }
