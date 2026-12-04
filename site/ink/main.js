@@ -257,6 +257,7 @@ const tooltip = $('hover-tooltip');
 const header = document.querySelector('header');
 const footer = document.querySelector('footer');
 const wrapper = $('canvas-wrapper');
+const brand = document.querySelector('.brand');
 
 // The canvas fills the space between the header and the footer, so neither ever covers the floor.
 function resize() {
@@ -273,14 +274,16 @@ function resize() {
   }
   canvas.style.width = `${Math.floor(w)}px`;
   canvas.style.height = `${Math.floor(h)}px`;
-  const brandBottom = document.querySelector('.brand').getBoundingClientRect().bottom;
+  const brandBox = brand.getBoundingClientRect();
   const controlsBottom = document.querySelector('.controls').getBoundingClientRect().bottom;
-  tooltip.style.top = `${Math.max(brandBottom, controlsBottom) + 12}px`;
+  tooltip.style.top = `${Math.max(brandBox.bottom, controlsBottom) + 12}px`;
+  tooltip.style.width = `${brandBox.width}px`;
 }
 window.addEventListener('resize', resize);
-// The header and footer change height when the web fonts load or their contents wrap.
+// The header and footer change height when the web fonts load or their contents wrap, and the brand changes width.
 new ResizeObserver(resize).observe(header);
 new ResizeObserver(resize).observe(footer);
+new ResizeObserver(resize).observe(brand);
 resize();
 
 function canvasPoint(e) {
