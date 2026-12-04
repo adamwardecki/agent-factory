@@ -35,9 +35,9 @@ curl -fsSL https://raw.githubusercontent.com/adamwardecki/agent-factory/main/ins
 
 The installer needs a published release (the latest GitHub release of this repository with `agent-factory.tar.gz` and
 `agent-factory.tar.gz.sha256` attached); without one it stops with "Could not find a published release". Maintainers can
-check with `npm run check-published -- OWNER/NAME` before merging anything that depends on it. **No release has been
-published yet, so the one-line install does not work until a maintainer publishes one** (tag naming and the release label
-are undecided: see the [runbook](docs/runbook.md#publishing-a-release-maintainers)).
+check with `npm run check-published -- OWNER/NAME`. Every commit that lands on `main` and passes CI is published as a release by
+`.github/workflows/release.yml`, tagged `v<release.json version>-<short sha>`, and the newest is the one installed (see the
+[runbook](docs/runbook.md#publishing-a-release-maintainers)).
 
 The interactive wizard detects your GitHub repository, username and npm scripts, then lets you edit the defaults.
 It creates missing labels and settings, opens an installation PR, and guides you through adding the Claude token.

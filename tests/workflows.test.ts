@@ -1014,3 +1014,17 @@ test('the agent job puts the factory code back before the post steps read agent-
   assert.ok(agent.indexOf('mv .factory-src "$RUNNER_TEMP/factory-src"') > 0, 'the move out');
   assert.match(restore, /^- name: Restore the factory code for the post steps\n\s+if: always\(\)\n\s+run: \|\n\s+\[\[ -d "\$RUNNER_TEMP\/factory-src" \]\] \|\| exit 0\n\s+rm -rf \.factory-src\n\s+mv "\$RUNNER_TEMP\/factory-src" \.factory-src\n*$/, 'the last step of the agent job');
 });
+
+test('every commit on main that passes CI is published as a release install.sh can download, under a tag of its own', () => {
+  const release = read('.github/workflows/release.yml');
+  assert.match(release, /workflow_run:\n\s+workflows: \[CI\]\n\s+types: \[completed\]\n\s+branches: \[main\]/);
+  assert.match(release, /github\.event\.workflow_run\.conclusion == 'success' && github\.event\.workflow_run\.event == 'push'/);
+  assert.match(release, /github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/, 'a dispatch from another branch publishes nothing');
+  assert.match(release, /tag="v\$\{version\}-\$\{SHA:0:7\}"/, 'one tag per commit, never moved');
+  assert.match(release, /scripts\/package-release\.ts --ref "\$SHA"/);
+  assert.match(release, /agent-factory\.tar\.gz dist\/release\/agent-factory\.tar\.gz\.sha256/, 'both assets install.sh fetches');
+  assert.match(release, /--target "\$SHA"/);
+  assert.match(release, /scripts\/check-published\.ts/);
+  // Only the publish job can write, and the workflow's default is read.
+  assert.match(release, /^permissions:\n\s+contents: read/m);
+});

@@ -278,24 +278,20 @@ cannot compute the next revision, so the pause stays "variable only". Other cons
 
 ## Publishing a release (maintainers)
 
-The one-line installer and `init` need a **published release** of the factory repository; nothing in this checkout has
-published one, and this checkout does not tag or publish anything.
+Releases are published by `.github/workflows/release.yml`, for every commit that lands on `main` once CI has passed on it
+(and on a dispatch, for `main`'s head). Nobody publishes by hand.
 
-- **Build.** `npm run package-release` builds `agent-factory.tar.gz` and `agent-factory.tar.gz.sha256` from one commit
-  (only an allowlist ships; the archive is the commit's content, not the working tree's). Attach exactly those two files, under
-  those names, to a GitHub release for a tag that points at that commit.
-- **Check.** `npm run check-published -- OWNER/NAME` reads GitHub's API (changes nothing) and fails unless the latest release
-  is not a draft and has both assets, fully uploaded, downloading from where `install.sh` looks. **Publish before merging
-  `install.sh` changes to `main`**, or the README's one-liner stops working.
-- **The release label** in `release.json` (`version`, currently `1.0.0-state3.1`) is a placeholder. It is not derived from a
-  tag; the maintainer confirms it at publication.
-- **Tag naming is undefined.** The repository has no tag convention. The one thing that reads it is `doctor`: it treats a tag
-  named like the pinned release's manifest `version`, **with or without a leading `v`** (so `1.0.0-state3.1` or
-  `v1.0.0-state3.1`), as that release's tag, and errors if that tag now points at a different commit. A release process that
-  tags differently is not checked at all. The maintainer must fix a convention and state it in `CHANGELOG.md`; until then this
-  check is an assumption, not a guarantee (`docs/validation/upgrade-compatibility.md` gate 7).
-- **Before publishing**, the gates the validation notes name must pass on a designated disposable repository, with the
-  evidence recorded: at least `docs/validation/setup-verification.md` gates 1 to 8 (the `setup-verification` capability must
+- **What it publishes:** `npm run package-release` for that commit, giving `agent-factory.tar.gz` and its `.sha256`. It
+  attaches them to a GitHub release with the tag `v<release.json version>-<short sha>` (for example `v1.0.0-state3.1-9edc1de`),
+  targeting the commit. A rerun for a commit already released does nothing.
+- **Latest:** only `main`'s head is marked latest, so a slow run for an older commit never replaces a newer release. The
+  one-line installer installs the latest; `--ref <tag>` installs another. The job ends with `check-published`.
+- **Tags are never moved.** Every commit gets its own tag. `doctor`'s moved-tag check reads only a tag named exactly like the
+  manifest `version` (with or without `v`); this convention never creates one.
+- **The release label** in `release.json` (`version`) still names the protocol generation, not the build; bump it when the
+  state, contract or caller interface changes.
+- **Releases are pre-release quality.** Publishing on every merge does not mean the live gates have passed: they are still
+  run on a designated disposable repository, with the evidence recorded, and until they pass a release is for trials. At least `docs/validation/setup-verification.md` gates 1 to 8 (the `setup-verification` capability must
   not ship before then), `docs/validation/release-archive.md` gate 1, and the open decision in
   `docs/validation/environment-v2.md` gate 24. The whole list is in
   [the PENDING index](validation/adoption-release.md#pending-gate-index); the rehearsal plan is in the same file.

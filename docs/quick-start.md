@@ -20,8 +20,7 @@ install as a trial on a disposable repository.
 
 The one-line installer needs a **published release** of the factory repository (a GitHub release that has
 `agent-factory.tar.gz` and `agent-factory.tar.gz.sha256` attached). Without one it stops with "Could not find a published
-release". A maintainer can check with `npm run check-published -- OWNER/NAME`. At the time of writing no release has been
-published.
+release". A maintainer can check with `npm run check-published -- OWNER/NAME`. Every commit on `main` that passes CI is published as one (`.github/workflows/release.yml`).
 
 ## 1. Install
 
