@@ -1,0 +1,34 @@
+name: pause probe
+
+# A fixture, not a factory workflow: copy it to .github/workflows/pause-probe.yml in a designated disposable repository
+# (its default branch, so it can be dispatched), replace the two placeholders below, and follow
+# docs/validation/control-reader.md. It asks whether a workflow's own token can freshly read the FACTORY_PAUSED
+# repository variable with only these read permissions. It checks out factory code only, never target code, holds no
+# secret but the job token, and records only booleans and status codes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      reads: { description: 'How many times to read the variable', required: false, default: '4' }
+      interval_seconds: { description: 'Seconds between reads: time to change the variable', required: false, default: '20' }
+
+permissions: { contents: read, actions: read }
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Replace OWNER/agent-factory and the ref with the factory repository and the full commit SHA under test.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: 'OWNER/agent-factory', ref: 'FULL_40_CHARACTER_COMMIT_SHA', persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 24.x }
+      - name: Read FACTORY_PAUSED repeatedly
+        run: node --no-warnings scripts/probe-control.ts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # What a caller workflow would have captured when the job started: the stale value the fresh reads replace.
+          CONTEXT_PAUSED: ${{ vars.FACTORY_PAUSED }}
+          PROBE_READS: ${{ inputs.reads }}
+          PROBE_INTERVAL_SECONDS: ${{ inputs.interval_seconds }}

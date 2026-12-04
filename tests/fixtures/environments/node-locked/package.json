@@ -1,0 +1,12 @@
+{
+  "name": "node-locked",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A locked npm project whose only dependency is a tarball in the repository.",
+  "scripts": {
+    "test": "node check.js test"
+  },
+  "dependencies": {
+    "localdep": "file:vendor/localdep-1.0.0.tgz"
+  }
+}

@@ -1,0 +1,30 @@
+#!/bin/bash
+# A stand-in for the GitHub CLI, for the installer's terminal tests: it needs no network and holds no credential.
+# It answers the few commands the installer runs and keeps what it is given in $PTY_GH_DIR, where the test can read it.
+# Real gh reads a secret's value from a hidden prompt (a terminal) or from stdin (a pipe) and never prints it; this does
+# the same, so what the tests prove is that the installer does not echo, log or pass the value itself.
+dir="${PTY_GH_DIR:?}"
+mkdir -p "$dir/secrets"
+printf '%s\n' "$*" >> "$dir/gh-argv.log" # arguments only: a secret is never one
+case "$1 $2" in
+  "auth status") exit 0 ;;
+  "auth token") echo fake-token-not-a-credential; exit 0 ;;
+  "secret set")
+    name="$3"
+    if [ -t 0 ]; then
+      saved=$(stty -g)
+      stty -echo
+      printf '? Paste your secret: ' >&2
+      IFS= read -r value
+      stty "$saved"
+      printf '\n' >&2
+    else
+      value=$(cat)
+    fi
+    printf '%s' "$value" > "$dir/secrets/$name"
+    echo "Set Actions secret $name" >&2
+    exit 0 ;;
+esac
+if [ "$1" = api ]; then echo "${PTY_LOGIN:-alice}"; exit 0; fi
+echo "fake gh: not supported: $*" >&2
+exit 1

@@ -28,6 +28,9 @@ export type ContextInput = {
   edits: ReadonlyMap<string, Edit>;
   mayNote: (login: string) => boolean; // the queue role; prepare.ts looks every author and editor up first
   commands: Commands;
+  // Where the configured commands run (configuration version 2 environment.workingDirectory): '.' is the repository root. Its
+  // components are plain names (repo-config.ts validWorkingDirectory), so it is safe to show inside a command.
+  workingDirectory?: string;
   commits: Commits;
   prSkill: string | null;
 };
@@ -37,15 +40,18 @@ export function noteCandidates(i: Pick<ContextInput, 'reviews' | 'prComments' | 
   return [...said(i.reviews), ...said(i.prComments), ...said(i.prConversation).filter((c) => parseCommand(c.body) === null)];
 }
 
-function checks(c: Commands, stage: ContextInput['stage']): string {
+function checks(c: Commands, stage: ContextInput['stage'], dir = '.'): string {
   if (stage === 'review') return 'You run no commands. The factory ran the checks below on this commit before you started, and they passed.';
+  // The factory runs them in the configured directory, so the agent does too: one `cd` into it, in the same command.
+  const at = (cmd: string) => (dir === '.' ? cmd : `cd ${dir} && ${cmd}`);
   const lines = [
-    `- Tests: \`${c.test}\``,
-    ...(c.lint ? [`- Lint: \`${c.lint}\``] : []),
-    ...(c.typecheck ? [`- Typecheck: \`${c.typecheck}\``] : []),
-    ...(c.testFile ? [`- One test file: \`${c.testFile} <file>\``] : []),
+    `- Tests: \`${at(c.test)}\``,
+    ...(c.lint ? [`- Lint: \`${at(c.lint)}\``] : []),
+    ...(c.typecheck ? [`- Typecheck: \`${at(c.typecheck)}\``] : []),
+    ...(c.testFile ? [`- One test file: \`${at(`${c.testFile} <file>`)}\`${dir === '.' ? '' : ` (the file path relative to \`${dir}\`)`}`] : []),
   ];
-  return `Run these exactly as written. They are the only commands you may run besides git, and the factory runs the same ones on your commits afterwards.\n\n${lines.join('\n')}`;
+  const where = dir === '.' ? '' : ` They run in \`${dir}\`, as the factory runs them; keep the \`cd\` in the same command, and run git from the repository root.`;
+  return `Run these exactly as written. They are the only commands you may run besides git, and the factory runs the same ones on your commits afterwards.${where}\n\n${lines.join('\n')}`;
 }
 
 function commits(c: Commits): string {
@@ -62,7 +68,7 @@ export function buildContext(i: ContextInput): string {
   const parts = [`# Factory context: issue #${i.issue}`, `Branch: \`${branchFor(i.issue)}\``];
   if (i.state.pr) parts.push(`PR: #${i.state.pr}`);
   parts.push('## Brief', canonical(brief.body));
-  parts.push('## Checks', checks(i.commands, i.stage));
+  parts.push('## Checks', checks(i.commands, i.stage, i.workingDirectory));
   parts.push('## Commits', commits(i.commits));
   if (i.stage === 'build' && i.prSkill) {
     parts.push('## PR conventions', `Read the skill at \`${i.prSkill}\` and follow its conventions for the PR title and body. Skip any step that installs tools, pushes, opens the PR or watches CI: the factory does those.`);

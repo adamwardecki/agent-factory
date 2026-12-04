@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { RUNNER_FOR, type Stage } from '../router/config.ts';
+import { MAX_RUNS, MAX_WAITS, RETRY_AFTER_MS, RUNNER_FOR, type Stage } from '../router/config.ts';
 import {
   type Action,
   type Ctx,
@@ -10,14 +10,17 @@ import {
   type PullSnapshot,
   type RunSnapshot,
   settle,
+  stopOnly,
   sweep,
 } from '../router/decide.ts';
-import type { FactoryState } from '../router/markers.ts';
+import { conclusionOf, type FailureCode, failureOf, type RunIdentity } from '../router/failure.ts';
+import { type FactoryState, renderState } from '../router/markers.ts';
 
 const NOW = new Date('2026-11-09T12:00:00Z');
 const SINCE = '2026-11-09T11:00:00.000Z';
 // The attempt every helper state, run, brief, PR footer and review carries unless a test says otherwise.
 const A = 'a1';
+const PROTOCOL = { factorySha: 'c'.repeat(40), outputVersion: 2, stateVersion: 3 } as const;
 const ctx: Ctx = {
   now: NOW,
   risky: ['plugin/hooks/**', 'factory/**', 'AGENTS.md', '.claude/**'],
@@ -27,6 +30,7 @@ const ctx: Ctx = {
   fallbackReviewer: 'adamwardecki',
   defaultBranch: 'main',
   reserved: 0,
+  protocol: PROTOCOL,
 };
 const HEAD = 'sha-1';
 const AFTER_VERIFY: readonly Stage[] = ['in-review', 'fixing', 'ready', 'awaiting-approval', 'blocked', 'waiting'];
@@ -157,12 +161,19 @@ test('runs for another stage or attempt, still going, cancelled or already seen 
   assert.deepEqual(finished(seen, run('build')), []);
 });
 
-test('a run of the current attempt that was cancelled counts as failed: a job that hits its timeout looks like that', () => {
-  const a = finished(snap(st('building'), { pr: pr() }), run('build', 'cancelled'));
-  assert.equal(saves(a)[0]?.attempts, 1);
-  assert.ok(saves(a)[0]?.failedAt);
-  const v = finished(snap(st('ci', { pr: 51, gatedSha: HEAD }), { pr: pr() }), run('verify', 'cancelled'));
-  assert.equal(saves(v)[0]?.attempts, 1);
+test('a run of the current attempt that was cancelled blocks for a person: it spends no attempt and starts no fix', () => {
+  // A cancellation (a person, `pause --cancel-active`, or a job that ran out of time) says nothing about the code.
+  const a = finished(snap(st('building', { attempts: 1 }), { pr: pr() }), run('build', 'cancelled'));
+  assert.equal(saves(a)[0]?.stage, 'blocked');
+  assert.equal(saves(a)[0]?.blockedFor, 'cancelled');
+  assert.equal(saves(a)[0]?.blockedFrom, 'building');
+  assert.equal(saves(a)[0]?.attempts, 0, 'blocking resets the count, as every block does; it never adds to it');
+  assert.equal(saves(a)[0]?.failedAt, undefined);
+  assert.match(comments(a)[0] ?? '', /cancelled/);
+  const v = finished(snap(st('ci', { pr: 51, gatedSha: HEAD, round: 1 }), { pr: pr() }), run('verify', 'cancelled'));
+  assert.deepEqual([saves(v)[0]?.stage, saves(v)[0]?.round, saves(v)[0]?.blockedFor], ['blocked', 1, 'cancelled']);
+  // /retry runs the stage again.
+  assert.deepEqual(stages(cmd(snap(st('blocked', { blockedFrom: 'ci', blockedFor: 'cancelled', pr: 51 }), { pr: pr() }), 'retry')), ['ci']);
 });
 
 test('a refused credential blocks the issue at once and says to renew the token', () => {
@@ -188,6 +199,26 @@ test('a usage limit waits for the retry without spending an attempt, even on the
     assert.equal(saves(a)[0]?.runs.length, 1, 'the run is recorded, so it is not judged again');
     assert.deepEqual(comments(a), []);
   }
+});
+
+test('a publish that stopped spends no attempt, and after resume the sweep starts the stage again with the same count', () => {
+  for (const [stage, workflow] of [['planning', 'plan'], ['building', 'build'], ['fixing', 'fix']] as const) {
+    const a = finished(snap(st(stage, { pr: 51, headSha: 'sha-0', attempts: 1 }), { pr: pr() }), run(workflow, 'stopped'));
+    assert.deepEqual(stages(a), [stage], stage);
+    assert.equal(saves(a)[0]?.attempts, 1, 'no attempt spent, even on the last one');
+    assert.equal(saves(a)[0]?.failedAt, NOW.toISOString());
+    assert.equal(saves(a)[0]?.runs.length, 1, 'the run is recorded, so it is not judged again');
+    assert.deepEqual(comments(a), []);
+  }
+  // Resume, an hour later: the sweep dispatches the stage again, and the count is the one it had.
+  const saved = saves(finished(snap(st('building', { attempts: 1 })), run('build', 'stopped')))[0];
+  assert.ok(saved);
+  const later = new Date(NOW.getTime() + 61 * 60 * 1000);
+  const retried = sweep([snap(saved)], { ...ctx, now: later });
+  assert.deepEqual(dispatches(retried), ['build']);
+  assert.equal(saves(retried)[0]?.attempts, 1);
+  // A failed run, by contrast, spends one.
+  assert.equal(saves(finished(snap(st('building', { attempts: 0 })), run('build', 'failure')))[0]?.attempts, 1);
 });
 
 test('a build that opened a signed PR goes to verify on its head', () => {
@@ -1149,4 +1180,410 @@ test('an issue whose state a newer release wrote still takes its slot, so the ca
   assert.deepEqual(next([busy, queued], { ...withActive(2), reserved: 1 }), []);
   assert.deepEqual(savedStages(next([busy, queued], { ...withActive(3), reserved: 1 })), ['3:planning']);
   assert.deepEqual(savedStages(next([queued], { ...withActive(1), reserved: 0 })), ['3:planning']);
+});
+
+// Pause: only an authorized /stop is processed. Everything the factory would otherwise start stays unwritten.
+const stopAt = (at: string, actor = 'adamwardecki') => ({ at, actor });
+const LATER = '2026-11-09T11:30:00Z';
+
+test('while paused, a /stop persists the blocked state and cancels, and nothing dispatches', () => {
+  const s = snap(st('building'), { lastStop: stopAt(LATER) });
+  const a = stopOnly([s], ctx);
+  assert.deepEqual(stages(a), ['blocked']);
+  assert.equal(saves(a)[0]?.blockedFor, 'stop');
+  assert.deepEqual(a.flatMap((x) => (x.kind === 'cancel' ? [x.workflow] : [])), ['build']);
+  assert.deepEqual(dispatches(a), []);
+  assert.ok(a.every((x) => x.kind === 'save' || x.kind === 'cancel' || x.kind === 'comment'));
+});
+
+test('while paused, /approve, /retry, queueing and run reports start and write nothing', () => {
+  const approval = snap(st('awaiting-approval', { approvalFor: 'plan', brief: 1 }), { lastCommand: { command: 'approve', at: LATER, actor: 'adamwardecki' } });
+  const blocked = snap(st('blocked', { blockedFrom: 'building', blockedFor: 'stop' }), { lastCommand: { command: 'retry', at: LATER, actor: 'adamwardecki' } });
+  const queued = { ...snap(st('queued')), number: 9, labels: ['agent:queued'], queuedBy: { login: 'adamwardecki', at: LATER } };
+  const running = snap(st('building'), { lastRun: run('build') });
+  assert.deepEqual(stopOnly([approval, blocked, queued, running], ctx), []);
+  for (const ev of [
+    { kind: 'command', issue: 7, command: 'approve', actor: 'adamwardecki' },
+    { kind: 'command', issue: 7, command: 'retry', actor: 'adamwardecki' },
+    { kind: 'queued', issue: 9, actor: 'adamwardecki' },
+    { kind: 'run-finished', issue: 7, run: run('build') },
+    { kind: 'changes-requested', issue: 7, actor: 'adamwardecki' },
+    { kind: 'pr-closed', issue: 7, pr: 51 },
+  ] as const) {
+    assert.deepEqual(stopOnly([approval, blocked, queued, running], ctx, ev), [], ev.kind);
+  }
+});
+
+test('while paused, a /stop event is processed even before the snapshot shows its comment', () => {
+  const a = stopOnly([snap(st('building'))], ctx, { kind: 'command', issue: 7, command: 'stop', actor: 'adamwardecki' });
+  assert.deepEqual(stages(a), ['blocked']);
+  assert.deepEqual(dispatches(a), []);
+});
+
+test('while paused, a stop whose comment was missed is reconciled by the sweep, whatever command came after it', () => {
+  const s = snap(st('awaiting-approval', { approvalFor: 'plan', brief: 1 }), { lastStop: stopAt(LATER), lastCommand: { command: 'approve', at: '2026-11-09T11:40:00Z', actor: 'adamwardecki' } });
+  assert.deepEqual(stages(stopOnly([s], ctx)), ['blocked']);
+});
+
+test('a stop from before the stage began, from someone without the role, or on a settled issue changes nothing', () => {
+  const old = snap(st('building'), { lastStop: stopAt('2026-11-09T10:10:00Z') });
+  const stranger = snap(st('building'), { lastStop: stopAt(LATER, 'someone') });
+  const done = snap(st('done'), { lastStop: stopAt(LATER) });
+  const blocked = snap(st('blocked', { blockedFrom: 'ci' }), { lastStop: stopAt(LATER) });
+  const none = snap(null, { lastStop: stopAt(LATER) });
+  assert.deepEqual(stopOnly([old, stranger, done, blocked, none], ctx), []);
+  assert.deepEqual(stopOnly([stranger], ctx, { kind: 'command', issue: 7, command: 'stop', actor: 'someone' }), []);
+});
+
+test('outside a pause the sweep also stops first when a missed /stop is followed by another command', () => {
+  const s = snap(st('awaiting-approval', { approvalFor: 'plan', brief: 1 }), { lastStop: stopAt(LATER), lastCommand: { command: 'approve', at: '2026-11-09T11:40:00Z', actor: 'adamwardecki' } });
+  const a = sweep([s], ctx);
+  assert.deepEqual(stages(a), ['blocked']);
+  assert.deepEqual(dispatches(a), []);
+});
+
+// ---- failure classification: what a finished run's failure does to the issue --------------------------------------------
+
+const ID: RunIdentity = { attempt: A, runId: 9, runAttempt: 1, sourceSha: 'c'.repeat(40) };
+// A finished run that failed for `code`, as runSnapshot builds it: the failure and the conclusion derive from one diagnosis.
+function failedRun(workflow: RunSnapshot['workflow'], code: FailureCode, failedStep = '', extra: Partial<RunSnapshot> = {}): RunSnapshot {
+  const d = { code, failedStep };
+  return run(workflow, conclusionOf(workflow, d), { identity: ID, failure: failureOf(workflow, d, ID), ...extra });
+}
+const VERIFYING = () => snap(st('ci', { pr: 51, gatedSha: HEAD, round: 1, attempts: 0 }), { pr: pr() });
+
+test('install failure blocks without fix', () => {
+  const previous = st('ci', { pr: 51, gatedSha: HEAD, round: 1 });
+  const a = finished(snap(previous, { pr: pr() }), failedRun('verify', 'install', 'Install'));
+  const saved = saves(a)[0];
+  assert.equal(saved?.stage, 'blocked');
+  assert.equal(saved?.round, previous.round);
+  assert.equal(saved?.blockedFor, 'environment');
+  assert.equal(saved?.blockedFrom, 'ci');
+  assert.equal(saved?.failure?.code, 'install');
+  assert.equal(saved?.failure?.failedStep, 'Install');
+  assert.deepEqual(dispatches(a), [], 'the fixer is not started');
+  assert.equal(saved?.fixReason, undefined);
+  assert.match(comments(a)[0] ?? '', /Dependency installation failed/);
+  assert.match(comments(a)[0] ?? '', /no fix round was spent/i);
+  assert.match(comments(a)[0] ?? '', /https:\/\/example\.test\/runs\//, 'the run link');
+});
+
+test('a dependency change blocks as environment from verify and from fix, and spends neither a fix round nor an attempt', () => {
+  const verifyA = finished(snap(st('ci', { pr: 51, gatedSha: HEAD, round: 1 }), { pr: pr() }), failedRun('verify', 'dependency-policy', 'Dependency change rejected'));
+  const fixA = finished(snap(st('fixing', { pr: 51, gatedSha: HEAD, round: 2, attempts: 1, fixReason: 'ci' }), { pr: pr() }), failedRun('fix', 'dependency-policy', 'Dependency change rejected'));
+  for (const [what, a, round, attempts] of [['verify', verifyA, 1, 0], ['fix', fixA, 2, 1]] as const) {
+    const saved = saves(a)[0];
+    assert.equal(saved?.stage, 'blocked', what);
+    assert.equal(saved?.blockedFor, 'environment', what);
+    assert.equal(saved?.round, round, `${what}: no fix round spent`);
+    assert.ok((saved?.attempts ?? 99) <= attempts, `${what}: no attempt spent`);
+    assert.equal(saved?.waits, undefined, `${what}: nothing to wait for`);
+    assert.deepEqual(dispatches(a), [], `${what}: the fixer is not started`);
+    assert.equal(saved?.failure?.code, 'dependency-policy', what);
+    assert.match(comments(a)[0] ?? '', /does not change dependencies/, what);
+    assert.match(comments(a)[0] ?? '', /no fix round was spent/i, what);
+    assert.match(comments(a)[0] ?? '', /https:\/\/example\.test\/runs\//, what);
+  }
+});
+
+test('test failure enters fixing', () => {
+  const a = finished(VERIFYING(), failedRun('verify', 'tests-failed', 'Test'));
+  const saved = saves(a)[0];
+  assert.deepEqual(stages(a), ['fixing']);
+  assert.equal(saved?.fixReason, 'ci');
+  assert.equal(saved?.round, 2);
+  assert.deepEqual(dispatches(a), ['fix']);
+  assert.equal(saved?.failure, undefined, 'the failure belongs to the stage it stopped; the fixer starts clean');
+  assert.equal(saved?.ciRun, 'https://example.test/runs/verify-failure', 'the fixer reads this run\'s log');
+  assert.equal(saved?.latestResult?.status, 'failed');
+  assert.equal(saved?.latestResult?.code, 'tests-failed');
+  for (const code of ['typecheck-failed', 'lint-failed'] as const) assert.deepEqual(stages(finished(VERIFYING(), failedRun('verify', code))), ['fixing'], code);
+});
+
+test('only the repo\'s own checks enter a fix round: every other failure of verify leaves the round alone', () => {
+  const codes: FailureCode[] = ['install', 'sandbox-install', 'runtime-setup', 'caller-interface', 'step-failed', 'no-result', 'cancelled', 'runner-setup', 'prepare-refused', 'usage-limit'];
+  for (const code of codes) {
+    const a = finished(VERIFYING(), failedRun('verify', code));
+    for (const s of saves(a)) {
+      assert.equal(s.round, 1, `${code}: no fix round spent`);
+      assert.notEqual(s.stage, 'fixing', code);
+    }
+    assert.deepEqual(dispatches(a).filter((w) => w === 'fix'), [], code);
+  }
+});
+
+test('repeated same run attempt changes no counters', () => {
+  const r = failedRun('build', 'output-contract', 'Output failed its contract');
+  const first = saves(finished(snap(st('building')), r))[0];
+  assert.equal(first?.attempts, 1);
+  assert.deepEqual(first?.runs, [r.url]);
+  // The report arrives again, from the same run (a replay, or the sweep reading it after the report did).
+  assert.deepEqual(finished(snap(first ?? null), r), []);
+  assert.deepEqual(finished(snap(first ?? null), { ...r, identity: { ...ID, runAttempt: 2 } }), [], 'a rerun of the same run has the same url');
+  // So does every other outcome.
+  for (const code of ['install', 'cancelled', 'usage-limit', 'publish-stopped', 'step-failed', 'credential-refused'] as const) {
+    const w = failedRun('plan', code);
+    const once = saves(finished(snap(st('planning')), w))[0];
+    assert.ok(once, code);
+    assert.deepEqual(finished(snap(once), w), [], code);
+  }
+});
+
+test('output-contract and infrastructure failures retry the producer, spend an attempt and never a fix round', () => {
+  for (const code of ['output-contract', 'runner-setup', 'head-moved'] as const) {
+    const a = finished(snap(st('building', { attempts: 0, round: 1 }), { pr: pr() }), failedRun('build', code));
+    assert.deepEqual(stages(a), ['building'], code);
+    assert.equal(saves(a)[0]?.attempts, 1, code);
+    assert.equal(saves(a)[0]?.round, 1, code);
+    assert.equal(saves(a)[0]?.failedAt, NOW.toISOString(), `${code}: retried after the usual delay`);
+    assert.equal(saves(a)[0]?.failure?.code, code);
+    assert.deepEqual(comments(a), []);
+    // The last allowed attempt blocks instead; the limit is the existing one.
+    const last = finished(snap(st('building', { attempts: 1 }), { pr: pr() }), failedRun('build', code));
+    assert.equal(saves(last)[0]?.stage, 'blocked');
+    assert.equal(saves(last)[0]?.blockedFor, 'attempts');
+  }
+  // An output that fails its contract never advances the issue, whatever else is in the repo.
+  const contract = finished(snap(st('planning'), { brief: { id: 900, touches: [], at: NOW.toISOString(), attempt: A }, labels: ['ready-for-agent'] }), failedRun('plan', 'output-contract'));
+  assert.deepEqual(stages(contract), ['planning']);
+});
+
+test('an environment failure of an agent stage blocks with the failed step, spending nothing', () => {
+  for (const [stage, workflow, code] of [['planning', 'plan', 'agent-setup'], ['building', 'build', 'runtime-setup'], ['fixing', 'fix', 'caller-interface']] as const) {
+    const a = finished(snap(st(stage, { pr: 51, headSha: 'sha-0', attempts: 1, round: 2 }), { pr: pr() }), failedRun(workflow, code));
+    assert.deepEqual(stages(a), ['blocked'], code);
+    assert.equal(saves(a)[0]?.blockedFor, 'environment');
+    assert.equal(saves(a)[0]?.round, 2, 'no fix round');
+    assert.equal(saves(a)[0]?.fixReason, undefined);
+  }
+  const upgrade = finished(snap(st('building'), { pr: pr() }), failedRun('build', 'caller-interface'));
+  assert.match(comments(upgrade)[0] ?? '', /Re-render the caller workflows/);
+});
+
+test('a failed step the factory cannot name is retried within maxAttempts, never by the fixer, and the last attempt blocks with the run link', () => {
+  for (const code of ['step-failed', 'agent-failed', 'publish-failed'] as const) {
+    const a = finished(snap(st('building', { attempts: 0 }), { pr: pr() }), failedRun('build', code, 'Some step'));
+    assert.deepEqual(stages(a), ['building'], code);
+    assert.equal(saves(a)[0]?.attempts, 1, code);
+    assert.equal(saves(a)[0]?.failure?.code, code, 'the failure is kept for the status line');
+    assert.deepEqual(dispatches(a), [], 'the sweep runs it again after the delay');
+    const last = finished(snap(st('building', { attempts: 1 }), { pr: pr() }), failedRun('build', code, 'Some step'));
+    assert.deepEqual(stages(last), ['blocked'], code);
+    assert.equal(saves(last)[0]?.blockedFor, 'attempts');
+    assert.match(comments(last)[0] ?? '', /\/retry/);
+    assert.match(comments(last)[0] ?? '', /https:\/\/example\.test\/runs\//, 'the last attempt links the run');
+    assert.match(comments(last)[0] ?? '', /Failed step: Some step\./);
+  }
+  const v = finished(VERIFYING(), failedRun('verify', 'step-failed', 'Checkout'));
+  assert.deepEqual(stages(v), ['ci']);
+  assert.deepEqual(dispatches(v), [], 'a broken checkout is not red checks: the fixer does not run');
+});
+
+test('a head that is only behind a dependency change goes to the rebase fixer, spending no attempt or round, within maxRebases', () => {
+  for (const [from, wf] of [[VERIFYING(), 'verify'], [snap(st('fixing', { pr: 51, gatedSha: HEAD, round: 1, attempts: 0, fixReason: 'ci' }), { pr: pr() }), 'fix']] as const) {
+    const a = finished(from, failedRun(wf, 'dependency-stale', 'Branch is behind a dependency change'));
+    assert.deepEqual(stages(a), ['fixing'], wf);
+    assert.equal(saves(a)[0]?.fixReason, 'rebase', wf);
+    assert.equal(saves(a)[0]?.rebases, 1, wf);
+    assert.equal(saves(a)[0]?.attempts, 0, wf);
+    assert.equal(saves(a)[0]?.round, 1, `${wf}: no fix round`);
+    assert.deepEqual(dispatches(a), ['fix'], wf);
+  }
+  const capped = finished(snap(st('ci', { pr: 51, gatedSha: HEAD, round: 1, attempts: 0, rebases: 2 }), { pr: pr() }), failedRun('verify', 'dependency-stale'));
+  assert.equal(saves(capped)[0]?.blockedFor, 'rebases');
+});
+
+test('a run with no result blocks as unclassified with the run link and never starts the fixer', () => {
+  const a = finished(snap(st('building', { attempts: 0 }), { pr: pr() }), failedRun('build', 'no-result'));
+  assert.deepEqual(stages(a), ['blocked']);
+  assert.equal(saves(a)[0]?.blockedFor, 'unclassified');
+  assert.equal(saves(a)[0]?.attempts, 0);
+  assert.match(comments(a)[0] ?? '', /https:\/\/example\.test\/runs\//);
+  assert.match(comments(a)[0] ?? '', /\/retry/);
+  assert.deepEqual(stages(finished(VERIFYING(), failedRun('verify', 'no-result'))), ['blocked']);
+});
+
+test('a refused credential, a usage limit and a stopped publish route as they always did, from their failure', () => {
+  const cred = finished(snap(st('building'), { pr: pr() }), failedRun('build', 'credential-refused'));
+  assert.equal(saves(cred)[0]?.blockedFor, 'credential');
+  assert.match(comments(cred)[0] ?? '', /claude setup-token/);
+  for (const code of ['usage-limit', 'publish-stopped', 'prepare-refused'] as const) {
+    const a = finished(snap(st('building', { pr: 51, headSha: 'sha-0', attempts: 1 }), { pr: pr() }), failedRun('build', code));
+    assert.deepEqual(stages(a), ['building'], code);
+    assert.equal(saves(a)[0]?.attempts, 1, `${code}: no attempt spent, even on the last one`);
+    assert.equal(saves(a)[0]?.failedAt, NOW.toISOString());
+    assert.equal(saves(a)[0]?.failure?.code, code);
+    assert.deepEqual(comments(a), []);
+    const sweepAt = (ms: number) => sweep([snap(saves(a)[0] ?? null, { pr: pr() })], { ...ctx, now: new Date(NOW.getTime() + ms) });
+    assert.deepEqual(dispatches(sweepAt(RETRY_AFTER_MS - 1)), [], `${code}: not before the delay`);
+    const later = sweepAt(RETRY_AFTER_MS);
+    assert.deepEqual(dispatches(later), ['build'], `${code}: the sweep starts it again after the delay`);
+    assert.equal(saves(later)[0]?.attempts, 1);
+    assert.equal(saves(later)[0]?.failure, undefined, 'a new attempt starts without the old failure');
+  }
+});
+
+// One wait of a running stage, then the sweep that starts it again `RETRY_AFTER_MS` later: the state as that sweep leaves it.
+function waitOnce(state: FactoryState, code: FailureCode, n: number): { saved: FactoryState | undefined; actions: Action[] } {
+  const id: RunIdentity = { ...ID, attempt: state.attempt ?? A, runId: n };
+  const w = state.stage === 'ci' ? 'verify' : 'build';
+  const r = run(w, 'stopped', { attempt: state.attempt ?? A, url: `https://example.test/runs/wait-${n}`, identity: id, failure: failureOf(w, { code, failedStep: '' }, id) });
+  const actions = finished(snap(state, { pr: pr() }), r);
+  return { saved: saves(actions)[0], actions };
+}
+
+test('a wait is counted and bounded: after MAX_WAITS the issue blocks with a reason instead of waiting for ever', () => {
+  for (const code of ['usage-limit', 'publish-stopped', 'prepare-refused'] as const) {
+    let state: FactoryState = st('building', { pr: 51, headSha: 'sha-0' });
+    let now = NOW;
+    for (let i = 1; i <= MAX_WAITS; i++) {
+      const { saved } = waitOnce(state, code, i);
+      assert.equal(saved?.stage, 'building', `${code} wait ${i}`);
+      assert.equal(saved?.waits, i, `${code}: counted`);
+      assert.equal(saved?.attempts, 0, 'no attempt spent');
+      assert.ok((saved?.runs.length ?? 0) <= MAX_RUNS, `${code}: the run list stays bounded (${saved?.runs.length})`);
+      now = new Date(now.getTime() + RETRY_AFTER_MS);
+      const retry = sweep([snap(saved ?? null, { pr: pr() })], { ...ctx, now });
+      state = saves(retry)[0] ?? state;
+      assert.equal(state.waits, i, `${code}: the count survives the new attempt`);
+      assert.deepEqual(dispatches(retry), ['build']);
+    }
+    // The next one is one wait too many.
+    const over = waitOnce(state, code, MAX_WAITS + 1);
+    assert.deepEqual(stages(over.actions), ['blocked'], code);
+    assert.equal(saves(over.actions)[0]?.blockedFor, 'waits');
+    assert.equal(saves(over.actions)[0]?.attempts, 0);
+    assert.match(comments(over.actions)[0] ?? '', new RegExp(`${MAX_WAITS} times`));
+    assert.match(comments(over.actions)[0] ?? '', /https:\/\/example\.test\/runs\/wait-/);
+    assert.match(comments(over.actions)[0] ?? '', /\/retry/);
+    // /retry starts the stage again with a fresh count.
+    const again = cmd(snap(saves(over.actions)[0] ?? null, { pr: pr() }), 'retry');
+    assert.deepEqual(stages(again), ['building']);
+    assert.equal(saves(again)[0]?.waits, undefined);
+  }
+});
+
+test('a stage that passes after waiting starts the next one with no waits, and nothing of the wait is left to read', () => {
+  const waiting = waitOnce(st('building', { pr: 51 }), 'usage-limit', 1).saved;
+  const next = st('building', { ...waiting, attempt: A });
+  const passed = saves(finished(snap(next, { pr: pr() }), run('build', 'success', { identity: ID, url: 'https://example.test/runs/ok' })))[0];
+  assert.equal(passed?.waits, undefined);
+  // The next stage runs a workflow, so its state carries the attempt's protocol (state 3); the wait added nothing.
+  assert.match(renderState(passed ?? next), /"v":3,/);
+  assert.equal(passed?.protocol?.outputVersion, 2);
+});
+
+test('a refused prepare caused by a caller pin mismatch is a configuration error: it blocks as environment and says how to fix it', () => {
+  const a = finished(snap(st('building', { attempts: 1 }), { pr: pr() }), failedRun('build', 'pin-mismatch', 'Prepare refused to start'));
+  assert.deepEqual(stages(a), ['blocked']);
+  assert.equal(saves(a)[0]?.blockedFor, 'environment');
+  assert.equal(saves(a)[0]?.waits, undefined, 'nothing to wait for');
+  assert.match(comments(a)[0] ?? '', /pin the same factory commit/);
+  assert.match(comments(a)[0] ?? '', /upgrade/);
+  assert.match(comments(a)[0] ?? '', /https:\/\/example\.test\/runs\//);
+});
+
+test('a run stopped by pause --cancel-active, a refused prepare and a stopped publish never reach the fixer or the attempt count', () => {
+  for (const [w, stage] of [['plan', 'planning'], ['build', 'building'], ['fix', 'fixing'], ['verify', 'ci']] as const) {
+    for (const code of ['prepare-refused', 'publish-stopped', 'cancelled'] as const) {
+      if (code === 'publish-stopped' && w === 'verify') continue;
+      const a = finished(snap(st(stage, { pr: 51, headSha: 'sha-0', gatedSha: HEAD, attempts: 1, round: 2 }), { pr: pr() }), failedRun(w, code));
+      for (const s of saves(a)) {
+        assert.ok(s.attempts <= 1, `${w}/${code}`);
+        assert.equal(s.round, 2, `${w}/${code}`);
+        assert.ok(s.stage === stage || s.stage === 'blocked', `${w}/${code}`);
+      }
+    }
+  }
+});
+
+test('the latest result is the latest run that did not pass, and a pass clears it', () => {
+  const failed = saves(finished(snap(st('building')), failedRun('build', 'output-contract')))[0];
+  assert.deepEqual(failed?.latestResult, { stage: 'build', status: 'failed', at: '2026-11-09T11:30:00Z', url: 'https://example.test/runs/build-failure', code: 'output-contract' });
+  assert.match(renderState(failed ?? st('building')), /"v":2,/, 'a failure is what version 2 is for');
+  assert.equal(saves(finished(snap(st('building')), failedRun('build', 'cancelled')))[0]?.latestResult?.status, 'cancelled');
+  assert.equal(saves(finished(snap(st('building')), failedRun('build', 'usage-limit')))[0]?.latestResult?.status, 'failed');
+  // The retry passes: nothing of the earlier failure is left. The next stage's state is version 3 for its attempt's protocol alone.
+  const retried = saves(finished(snap(failed ? { ...failed, runs: [] } : null, { pr: pr() }), run('build', 'success', { identity: ID })))[0];
+  assert.equal(retried?.stage, 'ci');
+  assert.equal(retried?.latestResult, undefined);
+  assert.equal(retried?.failure, undefined);
+  assert.match(renderState(retried ?? st('building')), /"v":3,/);
+  // A pass that was never preceded by a failure adds nothing either.
+  const clean = saves(finished(snap(st('building'), { pr: pr() }), run('build', 'success', { identity: ID })))[0];
+  assert.match(renderState(clean ?? st('building')), /"v":3,/);
+  // Without the protocol the same states are version 1, which is what the fields themselves need.
+  const { protocol: _bound, ...plain } = clean ?? st('building');
+  assert.match(renderState(plain), /"v":1,/);
+  // A snapshot built by hand, without GitHub's identity for the run, leaves the state as it was.
+  assert.equal(saves(finished(snap(st('building')), { ...failedRun('build', 'output-contract'), identity: undefined }))[0]?.latestResult, undefined);
+});
+
+test('a failure object that does not belong to this run, or a success that carries one, never passes', () => {
+  const other = failedRun('build', 'install', '', {});
+  const wrongAttempt = { ...other, failure: other.failure && { ...other.failure, attempt: 'someone-else' } };
+  assert.deepEqual(stages(finished(snap(st('building'), { pr: pr() }), wrongAttempt)), ['blocked']);
+  assert.equal(saves(finished(snap(st('building'), { pr: pr() }), wrongAttempt))[0]?.blockedFor, 'unclassified');
+  const wrongStage = { ...other, failure: other.failure && { ...other.failure, stage: 'plan' as const } };
+  assert.equal(saves(finished(snap(st('building'), { pr: pr() }), wrongStage))[0]?.blockedFor, 'unclassified');
+  // 'success' with a failure attached is a contradiction, and a contradiction is not a success.
+  const mixed = run('build', 'success', { identity: ID, failure: failureOf('build', { code: 'no-result', failedStep: '' }, ID) });
+  assert.deepEqual(stages(finished(snap(st('building'), { pr: pr() }), mixed)), ['blocked']);
+});
+
+test('/retry after an environment, cancelled or unclassified block runs the stage that stopped, and the failure goes', () => {
+  for (const blockedFor of ['environment', 'cancelled', 'unclassified'] as const) {
+    const blocked = finished(snap(st('building'), { pr: pr() }), failedRun('build', blockedFor === 'environment' ? 'agent-setup' : blockedFor === 'cancelled' ? 'cancelled' : 'no-result'));
+    const b = saves(blocked)[0];
+    assert.equal(b?.blockedFor, blockedFor);
+    assert.ok(b?.failure, 'the block keeps the failure for the status line');
+    const again = cmd(snap(b ?? null, { pr: pr() }), 'retry');
+    assert.deepEqual(stages(again), ['building'], blockedFor);
+    assert.equal(saves(again)[0]?.failure, undefined);
+    assert.equal(saves(again)[0]?.blockedFor, undefined);
+    assert.deepEqual(dispatches(again), ['build']);
+  }
+  // From verify it is verify that runs again, not the fixer.
+  const v = saves(finished(VERIFYING(), failedRun('verify', 'install')))[0];
+  assert.deepEqual(dispatches(cmd(snap(v ?? null, { pr: pr() }), 'retry')), ['verify']);
+});
+
+test('an attempt is entered under the protocol of the release that starts it; a stage that holds no attempt holds no protocol', () => {
+  const queued = decideEvent({ kind: 'queued', issue: 7, actor: 'adamwardecki' }, snap(null), ctx);
+  assert.equal(saves(queued)[0]?.protocol, undefined, 'queued runs no workflow, so it has no attempt to bind');
+  const started = next([snap(saves(queued)[0] ?? null)], ctx);
+  const planning = saves(started).find((s) => s.stage === 'planning');
+  assert.ok(planning?.attempt);
+  assert.deepEqual(planning.protocol, PROTOCOL);
+  assert.notEqual(planning.protocol, ctx.protocol, 'the state holds its own copy');
+  // Every stage that runs a workflow gets one, every other stage none.
+  for (const stage of ['building', 'fixing', 'in-review', 'ci'] as const) {
+    const to = decideEvent({ kind: 'command', issue: 7, command: 'retry', actor: 'adamwardecki' }, snap(st('blocked', { blockedFrom: stage, blockedFor: 'stuck', pr: 51 }), { pr: pr() }), ctx);
+    const entered = saves(to).find((s) => s.attempt !== undefined);
+    assert.ok(entered, `${stage} is entered`);
+    assert.deepEqual(entered.protocol, PROTOCOL, entered.stage);
+  }
+  const blocked = saves(decideEvent({ kind: 'command', issue: 7, command: 'stop', actor: 'adamwardecki' }, snap(st('building', { protocol: PROTOCOL })), ctx)).at(-1);
+  assert.equal(blocked?.stage, 'blocked');
+  assert.equal(blocked?.protocol, undefined, 'a block holds no attempt, so no protocol');
+});
+
+test('a retry of the same attempt keeps its protocol, and a parked issue loses it with its attempt', () => {
+  const old = { factorySha: 'd'.repeat(40), outputVersion: 2, stateVersion: 3 } as const;
+  const stuck = st('planning', { protocol: old, since: new Date(NOW.getTime() - 20 * 60 * 1000).toISOString() });
+  const redispatch = sweep([snap(stuck)], ctx);
+  assert.deepEqual(dispatches(redispatch), ['plan'], 'the same attempt is dispatched again');
+  assert.equal(saves(redispatch).length, 0, 'and its state, protocol included, is left as it was');
+  // No slot: the issue waits with no attempt, so with no protocol; the next entry gets the then-current one.
+  const full = withActive(1);
+  const parked = saves(next([snap(st('queued'), { labels: [] }), at(8, snap(st('building', { protocol: PROTOCOL })))], full));
+  for (const s of parked) assert.equal(s.stage === 'waiting' ? s.protocol : undefined, undefined);
+});
+
+test('an attempt is never started under an unknown release: entering a workflow stage without a protocol is refused, a stop is not', () => {
+  const unknown: Ctx = { ...ctx, protocol: null };
+  assert.throws(() => next([snap(st('queued', { attempt: undefined }))], unknown), /no protocol/);
+  const stopped = decideEvent({ kind: 'command', issue: 7, command: 'stop', actor: 'adamwardecki' }, snap(st('building', { protocol: PROTOCOL })), unknown);
+  assert.equal(saves(stopped).at(-1)?.stage, 'blocked', 'a stop needs no protocol');
 });

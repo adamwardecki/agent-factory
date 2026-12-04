@@ -1,0 +1,2 @@
+# A wheel that lives in the repository: the integration test points pip at the wheelhouse, so nothing is fetched.
+localdep==1.0 --hash=sha256:62527e5daceb494432693da3570d15fd1fa7b9511ab16cb4cd62104c9de380ef

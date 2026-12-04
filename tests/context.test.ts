@@ -84,3 +84,17 @@ test('verify, review and fix need the gated head; plan and build run on the defa
   assert.throws(() => gatedHead({ ...state, gatedSha: undefined }, 'review'), /no PR head recorded/);
   assert.throws(() => gatedHead({ ...state, gatedSha: 'main' }, 'verify'), /not a commit SHA/);
 });
+
+test('a configured working directory is where the context tells build and fix to run the checks, in one command each', () => {
+  const at = (workingDirectory?: string) => buildContext({ ...base, stage: 'fix', ...(workingDirectory === undefined ? {} : { workingDirectory }) });
+  for (const root of [at(), at('.')]) {
+    assert.match(root, /- Tests: `make test`/);
+    assert.doesNotMatch(root, /cd /, 'nothing extra at the repository root');
+  }
+  const text = at('packages/app');
+  assert.match(text, /- Tests: `cd packages\/app && make test`/);
+  assert.match(text, /- Lint: `cd packages\/app && make lint`/);
+  assert.match(text, /- One test file: `cd packages\/app && pytest <file>` \(the file path relative to `packages\/app`\)/);
+  assert.match(text, /run git from the repository root/);
+  assert.doesNotMatch(buildContext({ ...base, stage: 'review', workingDirectory: 'packages/app' }), /cd packages/, 'the reviewer runs nothing');
+});

@@ -28,13 +28,55 @@ jobs:
         with: { persist-credentials: false }
       - uses: docker://rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 # 1.7.12
         with:
-          args: -color -ignore unexpected.key..queue. -ignore property..workflow_(sha|repository)..is.not.defined .github/workflows/ci.yml .github/workflows/router.yml .github/workflows/stage.yml .github/workflows/verify.yml .github/workflows/pages.yml
+          args: -color -ignore unexpected.key..queue. -ignore property..workflow_(sha|repository)..is.not.defined .github/workflows/ci.yml .github/workflows/router.yml .github/workflows/stage.yml .github/workflows/verify.yml .github/workflows/pages.yml .github/workflows/control.yml .github/workflows/setup.yml
+  # The installer on a real pseudo-terminal (Python's standard library), with a fake gh and git and no network. The job
+  # exists so that "the harness could not run" is a red build: FACTORY_PTY_REQUIRED turns the test's usual skip into a failure.
+  installer-pty:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      FACTORY_PTY_REQUIRED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      - run: python3 -I -c 'import os, pty, select, termios; print("pty ok")'
+      - run: node --no-warnings --test tests/installer-pty.test.ts
+  sandbox:
+    # The environment contracts through the real sandbox (bubblewrap on Linux): the fixtures in tests/fixtures/environments are
+    # installed and checked in the sandbox, and the hostile ones try to read the parent's secrets and to change the protected setup
+    # copy. Elsewhere those tests are skipped with their reason, and a skip is not sandbox validation: FACTORY_SANDBOX_REQUIRED turns
+    # the same condition into a failure here, so a runner that cannot run bubblewrap is a red build and never a green one. The
+    # sandbox is provisioned by the action the verify, setup and agent jobs use.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FACTORY_SANDBOX_REQUIRED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install the sandbox
+        timeout-minutes: 5
+        uses: ./actions/environment
+      - name: Run a command in a namespace
+        run: bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --unshare-pid --unshare-ipc --unshare-uts --die-with-parent --clearenv true
+      - run: node --no-warnings --test tests/environment-integration.test.ts
   test:
     strategy:
       fail-fast: false
       matrix:
         node: ['22.18', 24.x]
     runs-on: ubuntu-latest
+    env:
+      FACTORY_PTY_REQUIRED: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -43,3 +85,19 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+  # macOS ships Bash 3.2, which cannot parse everything Bash 5 can; install.sh is piped into whatever `bash` the user has.
+  # FACTORY_PTY_REQUIRED makes a harness that cannot run a failure here, not a skip.
+  installer-macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      FACTORY_PTY_REQUIRED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      - run: /bin/bash --version | head -n 1
+      - run: python3 -I -c 'import os, pty, select, termios; print("pty ok")'
+      - run: node --no-warnings --test tests/install.test.ts tests/installer-pty.test.ts

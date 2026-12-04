@@ -6,6 +6,14 @@ inputs:
   attempt: { required: true }
   signing-key: { required: true }
   paused: { required: false, default: '' }
+  control-issue: { required: false, default: '' }
+  # The commit of the reusable workflow that is running (job.workflow_sha), given by the workflow, never by the agent job.
+  factory-sha: { required: true }
+  # The output contract the attempt was started under, and the commit that ran its prepare job: both are prepare's outputs, which come from
+  # the attempt's signed state. Never an input from the artifact or the agent job. The publisher also reads the state itself and refuses
+  # a run whose protocol is not the one it names (router/mutations.ts).
+  output-version: { required: true }
+  prepared-sha: { required: true }
   agent-result: { required: true }
   default-branch: { required: true }
   base-sha: { required: true }
@@ -13,6 +21,20 @@ inputs:
   gated-sha: { required: false, default: '' }
   pr: { required: false, default: '' }
   fix-reason: { required: false, default: '' }
+  # The normalized environment prepare derived from the default branch (build and fix): the dependency policy for the bundle's
+  # commits reads its install command and version from here, not from a second reading of the config.
+  environment: { required: false, default: '' }
+outputs:
+  # 'true' when the publish stopped before its writes were done (a pause, a /stop, a newer attempt). The workflow then fails
+  # a named step so the router reads the run as stopped, not as a failed attempt; no report is sent for it.
+  stopped:
+    description: 'true when the publish stopped'
+    value: ${{ steps.publish.outputs.stopped }}
+  # 'true' when the agent's output did not meet the stage's contract and nothing was written. The workflow then fails a named
+  # step, so the router reads an output-contract failure from the jobs API, and no report is sent for it.
+  contract-failed:
+    description: 'true when the output failed its contract'
+    value: ${{ steps.publish.outputs.contract-failed }}
 runs:
   using: composite
   steps:
@@ -31,6 +53,10 @@ runs:
         GITHUB_TOKEN: ${{ github.token }}
         FACTORY_SIGNING_KEY: ${{ inputs.signing-key }}
         FACTORY_PAUSED: ${{ inputs.paused }}
+        FACTORY_CONTROL_ISSUE: ${{ inputs.control-issue }}
+        FACTORY_SHA: ${{ inputs.factory-sha }}
+        PREPARED_SHA: ${{ inputs.prepared-sha }}
+        OUTPUT_VERSION: ${{ inputs.output-version }}
         OUT_DIR: ${{ github.workspace }}/factory-out
         REPO_DIR: ${{ github.workspace }}/target
         STAGE: ${{ inputs.stage }}
@@ -42,9 +68,12 @@ runs:
         GATED_SHA: ${{ inputs.gated-sha }}
         PR: ${{ inputs.pr }}
         FIX_REASON: ${{ inputs.fix-reason }}
+        ENVIRONMENT: ${{ inputs.environment }}
       run: node --no-warnings .factory-src/router/publish.ts
-    # Always report, so the router hears about failures as well as successes without waiting for the sweep.
-    - if: always()
+    # Always report, so the router hears about failures as well as successes without waiting for the sweep. Not for a
+    # publish that stopped (read from its failed STOPPED_STEP when the run ends) or for an output that failed its contract
+    # (read from its failed contract step): the sweep picks both up.
+    - if: ${{ always() && steps.publish.outputs.stopped != 'true' && steps.publish.outputs.contract-failed != 'true' }}
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}

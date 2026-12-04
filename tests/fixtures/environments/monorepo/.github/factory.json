@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "roles": { "queue": ["alice"] },
+  "environment": {
+    "workingDirectory": "packages/app",
+    "runtimes": { "node": "24.x" },
+    "packageManager": { "name": "npm", "version": "@NPM_VERSION@" },
+    "setup": ["scripts/setup.sh"],
+    "commands": {
+      "install": "npm ci --offline --no-audit --no-fund",
+      "typecheck": "node check.js typecheck",
+      "lint": "node check.js lint",
+      "test": "npm test"
+    }
+  }
+}

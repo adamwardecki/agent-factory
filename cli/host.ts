@@ -14,7 +14,35 @@ export type Host = {
   setSecret: (name: string, value: string) => Promise<void>;
   // The classic token scopes GitHub reports for the token; null when it reports none (a fine-grained token).
   scopes: () => Promise<string[] | null>;
+  // The zip of an Actions artifact of the target repo, at most MAX_ARTIFACT_BYTES.
+  downloadArtifact: (id: number) => Promise<Uint8Array>;
 };
+
+export const MAX_ARTIFACT_BYTES = 1024 * 1024;
+// The whole download, redirect included, must finish within this.
+export const DOWNLOAD_TIMEOUT_MS = 30_000;
+
+// The body of a response, refusing to hold more than `max` bytes: the declared length is checked first, and the stream is
+// cancelled as soon as what has arrived passes the cap, whatever the headers said.
+export async function readCapped(res: Response, max: number, what: string): Promise<Uint8Array> {
+  const declared = Number(res.headers.get('content-length') ?? '0');
+  if (declared > max) throw new Error(`${what} is larger than ${max} bytes`);
+  if (!res.body) throw new Error(`${what} came back without a body`);
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const reader = res.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) {
+      await reader.cancel();
+      throw new Error(`${what} is larger than ${max} bytes`);
+    }
+    chunks.push(value);
+  }
+  return new Uint8Array(Buffer.concat(chunks));
+}
 
 const REPO = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 
@@ -39,6 +67,15 @@ export function realHost(repo: string, factoryRepo: string): Host {
     setSecret: async (name, value) => {
       const r = spawnSync('gh', ['secret', 'set', name, '--repo', repo, '--app', 'actions'], { input: value, encoding: 'utf8' });
       if (r.status !== 0) throw new Error(`gh secret set ${name} failed: ${(r.stderr || r.stdout).trim()}`);
+    },
+    downloadArtifact: async (id) => {
+      // The API answers 302 with a signed URL on another host. The token goes to the API only, never to that host.
+      const api = await fetch(`https://api.github.com/repos/${repo}/actions/artifacts/${id}/zip`, { headers: { authorization: `Bearer ${token}`, 'x-github-api-version': '2022-11-28' }, redirect: 'manual', signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+      const location = api.headers.get('location');
+      if (api.status !== 302 || !location?.startsWith('https://')) throw new Error(`GitHub did not redirect the download of artifact ${id} (status ${api.status})`);
+      const res = await fetch(location, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+      if (!res.ok) throw new Error(`downloading artifact ${id} failed with ${res.status}`);
+      return readCapped(res, MAX_ARTIFACT_BYTES, `artifact ${id}`);
     },
     scopes: async () => {
       const res = await fetch('https://api.github.com/user', { headers: { authorization: `Bearer ${token}`, 'x-github-api-version': '2022-11-28' } });

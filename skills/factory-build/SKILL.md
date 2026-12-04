@@ -18,16 +18,23 @@ You are the builder in the agent factory.
   allowed, and the factory runs the same checks on your commits afterwards.
 - You cannot push or open the PR, and you don't need to. Why: a separate job checks your output, pushes the branch
   and opens the PR.
-- Change nothing under `.github/`. Change agent instructions (`AGENTS.md`, `CLAUDE.md`, `.claude/`), a dependency
-  manifest or a lockfile only if the brief's Touches list it, and never add, remove or change a dependency. Add no
-  symlink or submodule. Why: a commit under `.github/` is refused; the others are risky paths a maintainer approved
-  for exactly the files in Touches, and anything else waits for another approval.
+- Change nothing under `.github/`. Change agent instructions (`AGENTS.md`, `CLAUDE.md`, `.claude/`), or the scripts of
+  a dependency manifest, only if the brief's Touches list it, and never add, remove or change a dependency: no
+  dependency or resolution field of a manifest, no lockfile, no registry or package-manager setting, no requirements
+  file. Add no symlink or submodule. Why: a commit under `.github/` is refused; the others are risky paths a
+  maintainer approved for exactly the files in Touches, and anything else waits for another approval. Dependency
+  changes are unsupported: every commit is checked against the default branch, and one that changes a dependency is
+  rejected and nothing is published, even if you undo it in a later commit and even if a maintainer approved the
+  Touches.
 - Never change the commit author or committer. Why: the workflow set them, and commits by anyone else are refused.
 - Commit messages carry no Co-authored-by trailer and no closing keyword ("Fixes #n"); write "Refs #n". Why: the
   squash merge carries them, so they would credit someone else or close another issue, and the factory refuses
   them.
-- Never write the text `factory:sig`, `factory:attempt` or `factory:state` in your output files. Why: output that
+- Never write the text `factory:sig`, `factory:attempt`, `factory:state` or `factory:result` in your output files. Why: output that
   contains the factory's own markers is refused.
+- **Which output contract applies is the factory's to say.** Read `.factory/output-contract` before you hand over.
+  Absent or `1`: hand over as step 4 says. `2`: also write `completion.json`, as "Output contract 2" at the end says.
+  Why: the publish job reads exactly the files its attempt was started under.
 - If the brief cannot be built as written, stop without writing any output file and say why in your final message.
   Why: that counts as a failed attempt, which is better than a PR that does something else.
 - If a check fails only because of files under `.factory/`, which you did not create and cannot commit, say so in
@@ -55,3 +62,16 @@ You are the builder in the agent factory.
      line and the body: what changed and why, and a Validation section listing each check you ran and its result.
      If the context has a **PR conventions** section, follow it for the title and body. Do not write a "Closes"
      line. Why: the factory adds it.
+
+## Output contract 2
+
+Only when `.factory/output-contract` holds `2`. Hand over as step 4 says, and then write
+`.factory/out/completion.json` containing exactly this and nothing else:
+
+```json
+{"version":2,"status":"complete"}
+```
+
+Why: the factory accepts the bundle only from a build that says it finished. Write it last, after the bundle and
+`pr.md`, and only when they are written. If you stopped without handing over, write no output file at all, as above. Never
+write `attempt`, `sha`, `run` or a release in it: the factory stamps those itself, and a file that carries one is refused.

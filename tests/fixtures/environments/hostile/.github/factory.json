@@ -1,0 +1,9 @@
+{
+  "version": 2,
+  "roles": { "queue": ["alice"] },
+  "environment": {
+    "workingDirectory": ".",
+    "setup": ["scripts/hostile-setup.sh"],
+    "commands": { "test": "bash hostile.sh @TEMP@ @PID@ @SOCK@" }
+  }
+}

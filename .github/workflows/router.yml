@@ -1,6 +1,7 @@
 name: factory router
 
-# The router, called by the target repo's factory-router.yml on every trigger. Caller interface 1.
+# The router, called by the target repo's factory-router.yml on every trigger. Caller interface 1. Paused, it still
+# processes an authorized /stop; every write is behind a guard that re-reads the signed control record.
 
 on:
   workflow_call:
@@ -8,6 +9,7 @@ on:
       interface: { type: number, required: true }
       dry_run: { type: string, required: false, default: '1' }
       paused: { type: string, required: false, default: '' }
+      control_issue: { type: string, required: false, default: '' }
     secrets:
       FACTORY_SIGNING_KEY: { required: true }
 
@@ -49,4 +51,8 @@ jobs:
           FACTORY_SIGNING_KEY: ${{ secrets.FACTORY_SIGNING_KEY }}
           FACTORY_DRY_RUN: ${{ inputs.dry_run }}
           FACTORY_PAUSED: ${{ inputs.paused }}
+          # The control issue as the caller captured it (a workflow cannot read variables through the API), and the commit
+          # of this reusable workflow, which every installed caller must pin.
+          FACTORY_CONTROL_ISSUE: ${{ inputs.control_issue }}
+          FACTORY_SHA: ${{ job.workflow_sha }}
           FACTORY_AUTH_MODE: oauth_token

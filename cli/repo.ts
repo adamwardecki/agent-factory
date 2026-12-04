@@ -1,15 +1,21 @@
 // Reads and writes on the target repo that more than one command needs: labels, variables, secrets, the callers'
 // pin, the issues in flight, and the pull request every file change goes through.
 
-import { LABEL_PREFIX, ROUTER_WORKFLOW_FILE, STAGE_WORKFLOW_FILE, STAGES, stageLabel, TRIAGE_READY, TRIAGE_STOP } from '../router/config.ts';
+import { type CallerPin, CallerSyntaxError, readCallerPins } from '../router/caller-pins.ts';
+import { LABEL_PREFIX, STAGES, stageLabel, TRIAGE_READY, TRIAGE_STOP } from '../router/config.ts';
 import { defaultBranch, type Gh, GitHubError, openIssuesWithLabel, paged, readRepoFile } from '../router/github.ts';
 import { dig, num, rows, str } from '../router/json.ts';
+import { type ReleaseManifest, readReleaseManifest } from '../router/release-manifest.ts';
+import { CALLERS } from '../scripts/render-callers.ts';
 
 // Every label the factory sets: a stage label for each stage but done (done carries none), and the planner's three.
 export const FACTORY_LABELS: readonly string[] = [...STAGES.filter((s) => s !== 'done').map(stageLabel), TRIAGE_READY, ...TRIAGE_STOP];
-export const CALLER_PATHS = [ROUTER_WORKFLOW_FILE, STAGE_WORKFLOW_FILE].map((f) => `.github/workflows/${f}`);
+// Every installed caller, the router's first.
+export const CALLER_PATHS = CALLERS.map((f) => `.github/workflows/${f}`);
 export const SIGNING_SECRET = 'FACTORY_SIGNING_KEY';
 export const CLAUDE_SECRET = 'CLAUDE_CODE_OAUTH_TOKEN';
+// The branch init opens its pull request from.
+export const INSTALL_BRANCH = 'factory/install';
 
 const notFound = (err: unknown) => err instanceof GitHubError && err.status === 404;
 
@@ -44,6 +50,17 @@ export async function secretNames(gh: Gh): Promise<string[]> {
   return rows(dig(await gh.call('GET', `/repos/${gh.repo}/actions/secrets?per_page=100`), 'secrets')).map((s) => str(dig(s, 'name')));
 }
 
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+
+// Whether an Actions secret exists and when GitHub says it last changed, from the CLI's own credential (a workflow's token
+// cannot read this). The time is null when GitHub does not give one in the form this reads: never a guess.
+export async function secretInfo(gh: Gh, name: string): Promise<{ present: boolean; updatedAt: string | null }> {
+  const hit = rows(dig(await gh.call('GET', `/repos/${gh.repo}/actions/secrets?per_page=100`), 'secrets')).find((s) => str(dig(s, 'name')) === name);
+  if (hit === undefined) return { present: false, updatedAt: null };
+  const at = str(dig(hit, 'updated_at'));
+  return { present: true, updatedAt: ISO_UTC.test(at) ? at : null };
+}
+
 // An Actions variable's value; null when it isn't set.
 export async function getVariable(gh: Gh, name: string): Promise<string | null> {
   try {
@@ -63,6 +80,18 @@ export async function setVariable(gh: Gh, name: string, value: string): Promise<
   }
 }
 
+// Creates a variable only if there is none: true when it was created, false when it already exists (409, or 422 for a
+// name that is taken). Never overwrites.
+export async function createVariable(gh: Gh, name: string, value: string): Promise<boolean> {
+  try {
+    await gh.call('POST', `/repos/${gh.repo}/actions/variables`, { name, value });
+    return true;
+  } catch (err) {
+    if (err instanceof GitHubError && (err.status === 409 || err.status === 422)) return false;
+    throw err;
+  }
+}
+
 export async function deleteVariable(gh: Gh, name: string): Promise<void> {
   try {
     await gh.call('DELETE', `/repos/${gh.repo}/actions/variables/${name}`);
@@ -79,14 +108,66 @@ export async function issuesInFlight(gh: Gh): Promise<number[]> {
   return [...out].sort((a, b) => a - b);
 }
 
-// What a rendered caller pins. Read as text: the CLI has no YAML parser, so this matches the lines the templates write.
+// What a rendered caller pins. Read as text: the CLI has no YAML parser, so this matches the lines the templates write, and
+// refuses (never skips) every other way a `uses:` could be written.
+
+// The reusable workflows the factory ships, which callers reference.
+export const FACTORY_WORKFLOWS: readonly string[] = ['router.yml', 'stage.yml', 'verify.yml', 'control.yml', 'setup.yml'];
+
+export type { CallerPin };
+export { CallerSyntaxError, readCallerPins };
+
+// The `interface:` input of every job of a caller, in file order.
+export const callerInterfaces = (text: string): number[] => [...text.matchAll(/^[ \t]+interface:[ \t]+(\d+)[ \t]*$/gm)].map((m) => Number(m[1]));
+
 export type Pin = { factoryRepo: string; sha: string; interface: number | null; cron: string | null };
+// The one pin a caller carries, for the code that moves or compares whole callers: null unless every reference is readable and they
+// all name the same repository and commit (a caller that disagrees with itself has no single pin; doctor says which lines).
 export function parsePin(text: string): Pin | null {
-  const uses = /uses: ([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)\/\.github\/workflows\/[a-z-]+\.yml@([0-9a-f]{40})/.exec(text);
-  if (!uses?.[1] || !uses[2]) return null;
-  const iface = /^\s+interface: (\d+)\s*$/m.exec(text);
+  let pins: CallerPin[];
+  try {
+    pins = readCallerPins(text);
+  } catch (err) {
+    if (err instanceof CallerSyntaxError) return null;
+    throw err;
+  }
+  const first = pins[0];
+  if (!first || pins.some((p) => p.sha !== first.sha || p.repository !== first.repository)) return null;
+  const interfaces = [...new Set(callerInterfaces(text))];
   const cron = /^\s+- cron: '([^']+)'\s*$/m.exec(text);
-  return { factoryRepo: uses[1], sha: uses[2], interface: iface?.[1] ? Number(iface[1]) : null, cron: cron?.[1] ?? null };
+  return { factoryRepo: first.repository, sha: first.sha, interface: interfaces.length === 1 ? (interfaces[0] ?? null) : null, cron: cron?.[1] ?? null };
+}
+
+// Every caller file on a ref: its text, every reference it carries, and why it cannot be read (null text is a file that is not there).
+export type CallerRead = { path: string; text: string | null; pins: CallerPin[]; problem: string | null };
+export async function readCallers(gh: Gh, ref: string): Promise<CallerRead[]> {
+  const out: CallerRead[] = [];
+  for (const path of CALLER_PATHS) {
+    const text = await readRepoFile(gh, path, ref);
+    if (text === null) {
+      out.push({ path, text, pins: [], problem: null });
+      continue;
+    }
+    try {
+      out.push({ path, text, pins: readCallerPins(text), problem: null });
+    } catch (err) {
+      if (!(err instanceof CallerSyntaxError)) throw err;
+      out.push({ path, text, pins: [], problem: err.message });
+    }
+  }
+  return out;
+}
+
+// The open pull requests the upgrade command opened (their branch is `factory/upgrade-<sha7>`), as [number, branch].
+export const UPGRADE_BRANCH_PREFIX = 'factory/upgrade-';
+export async function openUpgradePulls(gh: Gh): Promise<{ pr: number; branch: string }[]> {
+  const out: { pr: number; branch: string }[] = [];
+  for (const p of await paged(gh, `/repos/${gh.repo}/pulls?state=open`)) {
+    const branch = str(dig(p, 'head', 'ref'));
+    const pr = num(dig(p, 'number'));
+    if (pr !== null && branch.startsWith(UPGRADE_BRANCH_PREFIX) && str(dig(p, 'head', 'repo', 'full_name')) === gh.repo) out.push({ pr, branch });
+  }
+  return out;
 }
 
 // The interface and state versions of a factory release, read from the release itself.
@@ -98,6 +179,13 @@ export async function releaseVersions(factory: Gh, sha: string): Promise<{ inter
   return { interface: iface?.[1] ? Number(iface[1]) : 1, state: state?.[1] ? Number(state[1]) : 1 };
 }
 
+// A release's manifest, or null for one from before releases had them. A manifest that is there but invalid throws
+// ReleaseManifestError: nothing is assumed about a release whose own description cannot be read.
+export async function releaseManifest(factory: Gh, sha: string): Promise<ReleaseManifest | null> {
+  const text = await readRepoFile(factory, 'release.json', sha);
+  return text === null ? null : readReleaseManifest(text);
+}
+
 export async function commitExists(factory: Gh, sha: string): Promise<boolean> {
   try {
     await factory.call('GET', `/repos/${factory.repo}/commits/${sha}`);
@@ -106,6 +194,30 @@ export async function commitExists(factory: Gh, sha: string): Promise<boolean> {
     if (err instanceof GitHubError && (err.status === 404 || err.status === 422)) return false;
     throw err;
   }
+}
+
+const FULL_SHA = /^[0-9a-f]{40}$/;
+// A ref worth sending to GitHub: a tag, branch or SHA. No leading dash, no `..`, no empty segment, none of git's
+// revision syntax (`~`, `^`, `:`, `@{`), nothing that is not plain text.
+const REF = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?:\/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)*$/;
+export const isUsableRef = (ref: string): boolean => REF.test(ref) && !ref.includes('..') && ref.length <= 200;
+
+// The one full commit SHA a SHA, tag or branch of the factory repo means right now. GitHub does the resolving (peeling
+// an annotated tag to its commit), and the answer is trusted only when it is a full SHA, and, for a full SHA that was
+// asked for, the same one.
+export async function resolveCommit(factory: Gh, ref: string): Promise<string> {
+  if (!isUsableRef(ref)) throw new Error(`${JSON.stringify(ref)} is not a usable release ref; use a release tag, a branch or a full commit SHA`);
+  let answer: unknown;
+  try {
+    answer = await factory.call('GET', `/repos/${factory.repo}/commits/${ref.split('/').map(encodeURIComponent).join('/')}`);
+  } catch (err) {
+    if (err instanceof GitHubError && (err.status === 404 || err.status === 422)) throw new Error(`${ref} is not a commit, tag or branch of ${factory.repo}`);
+    throw err;
+  }
+  const sha = dig(answer, 'sha');
+  if (typeof sha !== 'string' || !FULL_SHA.test(sha)) throw new Error(`GitHub did not answer with a full commit SHA for ${ref} in ${factory.repo}`);
+  if (FULL_SHA.test(ref) && sha !== ref) throw new Error(`${ref} resolved to a different commit (${sha}) in ${factory.repo}`);
+  return sha;
 }
 
 export type FileChange = { path: string; content: string };
@@ -155,4 +267,34 @@ export async function proposeFiles(gh: Gh, branch: string, files: readonly FileC
   const pr = num(dig(await gh.call('POST', `/repos/${gh.repo}/pulls`, { title, body, head: branch, base }), 'number'));
   if (pr === null) throw new Error('GitHub did not return the new pull request number');
   return { pr, created: true };
+}
+
+// ---- what applying an installation needs: refs outside the branches, a file with its blob, a PR's files -----------------
+
+// The object a ref points at, by its full name (`refs/factory/install-lock`); null when there is no such ref.
+export async function refTarget(gh: Gh, ref: string): Promise<string | null> {
+  try {
+    return str(dig(await gh.call('GET', `/repos/${gh.repo}/git/ref/${ref.replace(/^refs\//, '')}`), 'object', 'sha')) || null;
+  } catch (err) {
+    if (notFound(err)) return null;
+    throw err;
+  }
+}
+
+// A file on a ref with its blob sha, which is what a later write of it can be conditional on; null when it is absent.
+export async function readFileWithSha(gh: Gh, path: string, ref: string): Promise<{ content: string; sha: string } | null> {
+  try {
+    const r = await gh.call('GET', `/repos/${gh.repo}/contents/${path}?ref=${encodeURIComponent(ref)}`);
+    return { content: Buffer.from(str(dig(r, 'content')), 'base64').toString('utf8'), sha: str(dig(r, 'sha')) };
+  } catch (err) {
+    if (notFound(err)) return null;
+    throw err;
+  }
+}
+
+// What an open pull request is: its state, the branch it is from, and the paths it changes.
+export async function pullRequestFacts(gh: Gh, pr: number): Promise<{ open: boolean; branch: string; files: string[] }> {
+  const p = await gh.call('GET', `/repos/${gh.repo}/pulls/${pr}`);
+  const files = (await paged(gh, `/repos/${gh.repo}/pulls/${pr}/files`)).map((f) => str(dig(f, 'filename')));
+  return { open: str(dig(p, 'state')) === 'open', branch: str(dig(p, 'head', 'ref')), files };
 }

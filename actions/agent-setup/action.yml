@@ -2,13 +2,21 @@ name: factory agent setup
 description: Inputs, toolchain, skills and sandbox for the agent job. Runs on the default branch's checkout, before the switch to the PR branch.
 inputs:
   stage: { required: true }
-  install: { required: false, default: '' }
+  # The normalized environment prepare derived from the default branch's factory.json (JSON), its digest and the baseline commit the
+  # setup scripts are copied from. The install is the environment's, run by the factory's own script, never a string from here.
+  environment: { required: false, default: '' }
+  environment-digest: { required: false, default: '' }
+  base-sha: { required: false, default: '' }
   scrub: { required: false, default: '' }
 runs:
   using: composite
   steps:
-    - if: inputs.stage != 'plan'
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+    # What a repository committed under .factory/ is not the factory's: the inputs directory and the contract file are removed before
+    # prepare's are put there, whatever they are (a file, a link, a directory).
+    - shell: bash
+      run: rm -rf .factory/in .factory/output-contract
+    # Every stage, the planner included: the artifact always holds prepare's output-contract.
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: factory-in
         path: .factory/in
@@ -25,6 +33,12 @@ runs:
         mkdir -p .factory/out ~/.claude/skills
         cp -r .factory-src/skills/factory-* ~/.claude/skills/
         if [[ -f .factory/in/context.md ]]; then cp .factory/in/context.md .factory/context.md; fi
+        # Which output contract the agent writes: prepare's value for the attempt, nothing the checkout holds. The file is recreated, so a
+        # link or a directory a repository committed there is never written through, and only 1 or 2 is ever accepted.
+        contract=$(cat .factory/in/output-contract)
+        [[ "$contract" == 1 || "$contract" == 2 ]] || { echo "::error::prepare released no output contract for this attempt"; exit 1; }
+        rm -rf .factory/output-contract
+        printf '%s\n' "$contract" > .factory/output-contract
         repo=$(jq -r .repo .factory-src/skills.lock.json); ref=$(jq -r .ref .factory-src/skills.lock.json)
         git clone --quiet "https://github.com/$repo" "$RUNNER_TEMP/mp-skills"
         git -C "$RUNNER_TEMP/mp-skills" checkout --quiet "$ref"
@@ -33,19 +47,19 @@ runs:
         cp -r "$RUNNER_TEMP/mp-skills/skills/engineering" .factory/mp
     # setup-node and setup-python run in the job before this action: they have post steps, and the runner reads a
     # composite action's file again for those, after the job has moved this directory out of the workspace.
-    - if: inputs.install != ''
+    # The planner and the reviewer run no repository command. A build and a fix install on the default branch's checkout, in the
+    # configured directory: the setup scripts copied from the baseline commit, the pinned package manager, then the install command.
+    # It is the same install the verifier runs, without the sandbox, as it always was: the default branch's own code, with nothing
+    # but the job's environment. FACTORY_NODE is the factory's Node, set by the job before the repository's runtime replaced it.
+    - if: inputs.stage == 'build' || inputs.stage == 'fix'
       shell: bash
       env:
-        INSTALL: ${{ inputs.install }}
-      # From factory.json on the default branch, on the default branch's lockfile: the PR branch's is never installed.
-      run: bash -c "$INSTALL"
+        ENVIRONMENT: ${{ inputs.environment }}
+        ENVIRONMENT_DIGEST: ${{ inputs.environment-digest }}
+        BASELINE_SHA: ${{ inputs.base-sha }}
+      run: '"$FACTORY_NODE" --no-warnings .factory-src/scripts/run-environment.ts agent-install'
+    # The env scrub runs agent subprocesses under bubblewrap, with socat: the shared environment action installs both.
     - if: inputs.scrub == '1'
-      shell: bash
-      # The env scrub runs agent subprocesses under bubblewrap, with socat. The 26.04 image ships bubblewrap but not
-      # socat, so install only what is missing, and never start with `apt-get update`: it hung for minutes on mirror
-      # DNS failures (phase 0, check 3). Newer Ubuntu blocks the unprivileged user namespaces bubblewrap needs.
-      # A composite step can't take timeout-minutes, so the install carries its own timeout.
-      run: |
-        missing=""; for p in bubblewrap socat; do command -v "${p/bubblewrap/bwrap}" >/dev/null || missing="$missing $p"; done
-        if [ -n "$missing" ]; then sudo DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y --no-install-recommends $missing; fi
-        if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+      uses: ./.factory-src/actions/environment
+      with:
+        socat: '1'

@@ -4,33 +4,31 @@
 // the run it names is this repo's stage run for that stage, issue and attempt. A forged "success" still can't move
 // an issue on: decide.ts then checks the stage's real output (a signed brief, PR or review).
 
-import { CREDENTIAL_STEP, LIMIT_STEP, parseRunTitle, type RunWorkflow } from './config.ts';
+import { parseRunTitle, type RunWorkflow } from './config.ts';
 import type { RunSnapshot } from './decide.ts';
 import type { Report } from './events.ts';
+import { classifyFailure, conclusionOf, diagnose, findJob, type RunIdentity } from './failure.ts';
 import type { Job } from './github.ts';
-import { dig, isStageRun, str } from './json.ts';
+import { dig, isStageRun, num, str } from './json.ts';
 
-// A job of the reusable workflow shows up as "<caller job> / <job>".
-const job = (jobs: readonly Job[], name: string) => jobs.find((j) => j.name === name || j.name.endsWith(` / ${name}`));
+// The run's result for decide.ts, a function of its jobs (failure.ts): for an agent stage 'success' needs prepare, agent
+// and publish to have succeeded. For verify, 'success' and 'failure' are the result of the repo's checks; anything else
+// means the run broke before they could tell. The last job is still running when it reports, so its own word stands in
+// for its conclusion.
+export const conclude = (workflow: RunWorkflow, jobs: readonly Job[], reported?: 'success' | 'failure'): string => conclusionOf(workflow, diagnose(workflow, jobs, reported));
 
-// The run's result for decide.ts. For an agent stage, 'success' needs prepare, agent and publish to have succeeded.
-// For verify, 'success' and 'failure' are the result of the repo's checks; anything else means the run broke before
-// they could tell. The last job is still running when it reports, so its own word stands in for its conclusion.
-export function conclude(workflow: RunWorkflow, jobs: readonly Job[], reported?: 'success' | 'failure'): string {
-  if (jobs.some((j) => j.conclusion === 'cancelled')) return 'cancelled';
-  // The agent job's credential step fails only when Claude refused the credential before its first model call.
-  const failedStep = (name: string) => workflow !== 'verify' && job(jobs, 'agent')?.steps?.some((s) => s.name === name && s.conclusion === 'failure');
-  if (failedStep(CREDENTIAL_STEP)) return 'credential';
-  if (failedStep(LIMIT_STEP)) return 'usage-limit';
-  const ok = (name: string) => job(jobs, name)?.conclusion === 'success';
-  if (workflow === 'verify') {
-    if (!ok('prepare')) return 'startup_failure';
-    const c = job(jobs, 'verify')?.conclusion;
-    return c === 'success' || c === 'failure' ? c : 'startup_failure';
-  }
-  const publish = job(jobs, 'publish');
-  const published = publish?.conclusion === 'success' || (publish !== undefined && publish.conclusion === null && reported === 'success');
-  return ok('prepare') && ok('agent') && published ? 'success' : 'failure';
+// Who this run is, from GitHub's own record of it: the run's id and attempt number and the commit it was dispatched on.
+// The attempt is the one its title names, which the caller has already matched to the issue's.
+function identityOf(run: unknown, attempt: string | null): RunIdentity {
+  const runId = num(dig(run, 'id'));
+  const runAttempt = num(dig(run, 'run_attempt'));
+  const sha = str(dig(run, 'head_sha'));
+  return {
+    attempt: attempt ?? '',
+    runId: runId !== null && Number.isInteger(runId) && runId > 0 ? runId : 0,
+    runAttempt: runAttempt !== null && Number.isInteger(runAttempt) && runAttempt > 0 ? runAttempt : 1,
+    sourceSha: /^[0-9a-f]{40}$/.test(sha) ? sha : '',
+  };
 }
 
 // null when the run is not a stage run of this repo. completedAt is null while the run is going, unless its last
@@ -44,10 +42,12 @@ export function runSnapshot(run: unknown, jobs: readonly Job[], repo: string, no
   // dispatch one, and an early forged "failure" must not burn an attempt of a run that is still going.
   const last = title.workflow === 'verify' ? 'report' : 'publish';
   const others = jobs.filter((j) => j.name !== last && !j.name.endsWith(` / ${last}`));
-  const reporter = job(jobs, last);
+  const reporter = findJob(jobs, last);
   const reportable = reported !== undefined && reporter?.status === 'in_progress' && others.length > 0 && others.every((j) => j.status === 'completed');
   // Jobs can all be finished a moment before the run itself reads completed.
   const finished = done || reportable || (reporter?.status === 'completed' && jobs.every((j) => j.status === 'completed'));
+  const identity = identityOf(run, title.attempt);
+  const failure = finished ? classifyFailure(title.workflow, jobs, identity, reported) : null;
   return {
     issue: title.issue,
     workflow: title.workflow,
@@ -55,6 +55,8 @@ export function runSnapshot(run: unknown, jobs: readonly Job[], repo: string, no
     conclusion: finished ? conclude(title.workflow, jobs, reported) : null,
     url: str(dig(run, 'html_url')),
     completedAt: done ? str(dig(run, 'updated_at')) || now.toISOString() : finished ? now.toISOString() : null,
+    identity,
+    ...(failure ? { failure } : {}),
   };
 }
 

@@ -14,6 +14,7 @@ on:
       issue: { type: string, required: true }
       attempt: { type: string, required: true }
       paused: { type: string, required: false, default: '' }
+      control_issue: { type: string, required: false, default: '' }
     secrets:
       FACTORY_SIGNING_KEY: { required: true }
       CLAUDE_CODE_OAUTH_TOKEN: { required: true }
@@ -25,6 +26,8 @@ jobs:
     permissions: { contents: read, issues: read, pull-requests: read, actions: read }
     outputs:
       attempt: ${{ steps.prep.outputs.attempt }}
+      output-version: ${{ steps.prep.outputs.output-version }}
+      prepared-sha: ${{ steps.prep.outputs.prepared-sha }}
       default-branch: ${{ steps.prep.outputs.default-branch }}
       base-sha: ${{ steps.prep.outputs.base-sha }}
       branch-sha: ${{ steps.prep.outputs.branch-sha }}
@@ -38,13 +41,21 @@ jobs:
       max-turns: ${{ steps.prep.outputs.max-turns }}
       allowed-tools: ${{ steps.prep.outputs.allowed-tools }}
       scrub: ${{ steps.prep.outputs.scrub }}
+      environment: ${{ steps.prep.outputs.environment }}
+      environment-digest: ${{ steps.prep.outputs.environment-digest }}
     steps:
       - name: Check the caller interface
         env: { INTERFACE: '${{ inputs.interface }}' }
         run: '[[ "$INTERFACE" == "1" ]] || { echo "::error::This agent-factory release speaks caller interface 1, not $INTERFACE. Re-render the caller workflows for the release you pin."; exit 1; }'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', path: .factory-src, persist-credentials: false }
-      - id: prep
+      # The fixer runs the PR head's code, so prepare compares that head's dependency inputs with the baseline before it releases
+      # anything (router/dependencies.ts). It only reads this clone: nothing is run from it, and no credential stays behind.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ inputs.stage == 'fix' }}
+        with: { path: target, fetch-depth: 0, persist-credentials: false }
+      - name: Prepare the attempt
+        id: prep
         uses: ./.factory-src/actions/prepare
         with:
           stage: ${{ inputs.stage }}
@@ -52,6 +63,43 @@ jobs:
           attempt: ${{ inputs.attempt }}
           signing-key: ${{ secrets.FACTORY_SIGNING_KEY }}
           auth-mode: oauth_token
+          # Refuse before the agent starts when paused; the publish job's guard is the one that decides.
+          paused: ${{ inputs.paused }}
+          control-issue: ${{ inputs.control_issue }}
+          factory-sha: ${{ job.workflow_sha }}
+      # Prepare refused to start (a pause, a moved pin, an attempt that is no longer current): the job fails here, so agent
+      # and publish never run and the router reads the run as stopped (router/failure.ts) and spends no attempt. The name
+      # is a contract (FAILURE_STEPS.refused).
+      - name: Prepare refused to start
+        if: ${{ steps.prep.outputs.refused == 'true' }}
+        run: |
+          echo "::notice::The run refused to start (paused, stopped or superseded); no attempt is spent."
+          exit 1
+      # An installed caller pins another factory commit than the one running, or the attempt was started by another release or
+      # under an output contract this one does not read (router/protocol.ts): a configuration error that resuming does not
+      # cure. The router blocks the issue as an environment failure (router/failure.ts). The name is a contract
+      # (FAILURE_STEPS.pinMismatch).
+      - name: Installed callers do not match this release
+        if: ${{ steps.prep.outputs.pin-mismatch == 'true' }}
+        run: |
+          echo "::error::An installed caller workflow pins a different factory commit than this release, or this attempt belongs to another release. Re-render the callers together (upgrade)."
+          exit 1
+      # The dependency policy rejected the PR head, or a version-2 install that is not frozen: nothing of the branch ran and no
+      # input was released. A person must resolve it, so the router blocks the issue as environment, spending no fix round. The name
+      # is a contract (FAILURE_STEPS.dependencyChange).
+      - name: Dependency change rejected
+        if: ${{ steps.prep.outputs.dependency-change == 'true' }}
+        run: |
+          echo "::error::The factory does not change dependencies, so this stage did not start. See the dependency policy message above."
+          exit 1
+      # The PR head changed no dependency input, but the default branch changed one after the head forked: nothing of the branch ran.
+      # A rebase cures it, so the router sends the issue to the rebase fixer (within maxRebases). The name is a contract
+      # (FAILURE_STEPS.dependencyStale).
+      - name: Branch is behind a dependency change
+        if: ${{ steps.prep.outputs.dependency-stale == 'true' }}
+        run: |
+          echo "::error::The default branch changed a dependency input after this branch forked, so the head was not run. The factory rebases it next."
+          exit 1
 
   agent:
     needs: prepare
@@ -65,20 +113,36 @@ jobs:
         with: { ref: '${{ needs.prepare.outputs.base-sha }}', fetch-depth: 0, persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', path: .factory-src, persist-credentials: false }
+      # The factory's own scripts are TypeScript, which needs a newer Node than a repository may configure (or any, for a Python
+      # repository): this Node runs the environment script, and the repository's runtime is set up after it. The names are a
+      # contract (FAILURE_STEPS.factoryRuntime and locateRuntime).
+      - name: Set up the factory runtime
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - name: Locate the factory runtime
+        run: echo "FACTORY_NODE=$(command -v node)" >> "$GITHUB_ENV"
       # Here, not in agent-setup: both have post steps, and agent-setup's directory leaves the workspace below.
       # No caches: a cache saved here would be in the default branch's scope, which the repo's other workflows restore.
-      - if: needs.prepare.outputs.node != ''
+      - name: Set up Node
+        if: needs.prepare.outputs.node != ''
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ needs.prepare.outputs.node }}
-      - if: needs.prepare.outputs.python != ''
+          package-manager-cache: false
+      - name: Set up Python
+        if: needs.prepare.outputs.python != ''
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ needs.prepare.outputs.python }}
-      - uses: ./.factory-src/actions/agent-setup
+      - name: Set up the agent environment
+        uses: ./.factory-src/actions/agent-setup
         with:
           stage: ${{ inputs.stage }}
-          install: ${{ needs.prepare.outputs.install }}
+          environment: ${{ needs.prepare.outputs.environment }}
+          environment-digest: ${{ needs.prepare.outputs.environment-digest }}
+          base-sha: ${{ needs.prepare.outputs.base-sha }}
           scrub: ${{ needs.prepare.outputs.scrub }}
       # The factory's code leaves the workspace before the agent starts: the repo's lint must not trip over it, and
       # the agent has no business reading it.
@@ -91,9 +155,10 @@ jobs:
           [[ "$GATED" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no gated head for this stage"; exit 1; }
           [[ "$(git rev-parse "origin/factory/issue-$ISSUE")" == "$GATED" ]] || { echo "::error::the PR head is not the head the router checked"; exit 1; }
           git switch -q -C "factory/issue-$ISSUE" "$GATED"
-      - id: claude
+      - name: Run the agent
+        id: claude
         uses: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed # v1.0.271
-        env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '${{ needs.prepare.outputs.scrub }}' }
+        env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '${{ needs.prepare.outputs.scrub }}', CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: '1' }
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
@@ -109,8 +174,11 @@ jobs:
           # The action puts the job's token in Claude's environment for gh. Only the planner uses gh; in the other
           # stages the token is emptied, so the repo's tests, which have network, never see it.
           # Folded: a plain YAML value can't hold ': '.
+          # CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR (set in the step's env and here) puts each Bash command back in the workspace
+          # root, so a `cd` into the configured working directory (context.md) cannot move where later commands, git or the
+          # .factory/out files land.
           settings: >-
-            ${{ inputs.stage == 'plan' && '{"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": false}' || '{"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": false, "env": {"GITHUB_TOKEN": "", "GH_TOKEN": ""}}' }}
+            ${{ inputs.stage == 'plan' && '{"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": false, "env": {"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"}}' || '{"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": false, "env": {"GITHUB_TOKEN": "", "GH_TOKEN": "", "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"}}' }}
           plugin_marketplaces: ${{ runner.temp }}/mp-skills
           plugins: mattpocock-skills@mattpocock
       # Claude refused the credential before its first model call (an expired subscription token). The router reads
@@ -123,7 +191,7 @@ jobs:
         run: |
           f="${EXECUTION_FILE:-$RUNNER_TEMP/claude-execution-output.json}"
           [[ -f "$f" ]] || exit 0
-          if jq -e '[.[] | select(.type == "result")] | last | select(.is_error == true and (.total_cost_usd // 0) == 0) | ((.result // "") + " " + ((.errors // []) | map(tostring) | join(" "))) | test("failed to authenticate|authentication_error|invalid bearer|oauth access token"; "i")' "$f" >/dev/null; then
+          if jq -e '[.[] | select(.type == "result")] | last | select(.is_error == true and (.total_cost_usd // 0) == 0) | (.api_error_status == 401) or (((.result // "") + " " + ((.errors // []) | map(tostring) | join(" "))) | test("failed to authenticate|authentication_error|invalid bearer|oauth access token|not logged in"; "i"))' "$f" >/dev/null; then
             echo "::error::Claude refused the credential. Renew it: claude setup-token, then gh secret set CLAUDE_CODE_OAUTH_TOKEN."
             exit 1
           fi
@@ -142,6 +210,15 @@ jobs:
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: factory-out, path: .factory/out, retention-days: 1, include-hidden-files: true }
+      # The runner reads agent-setup's action.yml again for its post step (it holds nested actions), after every step above,
+      # from the workspace path it was started from. Without this the job fails there (the directory was moved out), and
+      # worse, the runner would read whatever the agent left at that path. Put the factory's own copy back, replacing it.
+      - name: Restore the factory code for the post steps
+        if: always()
+        run: |
+          [[ -d "$RUNNER_TEMP/factory-src" ]] || exit 0
+          rm -rf .factory-src
+          mv "$RUNNER_TEMP/factory-src" .factory-src
 
   publish:
     needs: [prepare, agent]
@@ -155,13 +232,20 @@ jobs:
       # The clone the bundle is imported into and pushed from. Nothing in it is ever run or checked out again.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { path: target, fetch-depth: 0 }
-      - uses: ./.factory-src/actions/publish
+      - name: Publish the stage output
+        id: publish
+        uses: ./.factory-src/actions/publish
         with:
           stage: ${{ inputs.stage }}
           issue: ${{ inputs.issue }}
           attempt: ${{ needs.prepare.outputs.attempt }}
           signing-key: ${{ secrets.FACTORY_SIGNING_KEY }}
           paused: ${{ inputs.paused }}
+          control-issue: ${{ inputs.control_issue }}
+          factory-sha: ${{ job.workflow_sha }}
+          # The protocol comes from prepare's outputs, which come from the attempt's signed state: never from the artifact.
+          output-version: ${{ needs.prepare.outputs.output-version }}
+          prepared-sha: ${{ needs.prepare.outputs.prepared-sha }}
           agent-result: ${{ needs.agent.result }}
           default-branch: ${{ needs.prepare.outputs.default-branch }}
           base-sha: ${{ needs.prepare.outputs.base-sha }}
@@ -169,3 +253,20 @@ jobs:
           gated-sha: ${{ needs.prepare.outputs.gated-sha }}
           pr: ${{ needs.prepare.outputs.pr }}
           fix-reason: ${{ needs.prepare.outputs.fix-reason }}
+          environment: ${{ needs.prepare.outputs.environment }}
+      # A publish that stopped (a pause, a /stop, a newer attempt) did nothing wrong: this step fails so that the router
+      # reads the run as stopped (router/report.ts) and spends no attempt. The name is a contract (STOPPED_STEP).
+      - name: Publish stopped before it finished
+        if: ${{ !cancelled() && steps.publish.outputs.stopped == 'true' }}
+        run: |
+          echo "::notice::The publish stopped before it finished writing (paused, stopped or superseded); no attempt is spent."
+          exit 1
+      # The agent's output did not meet the stage's contract and nothing was published: the job fails here, which the router
+      # reads as an output-contract failure (retry the producer within its attempts, never a fix round). The action sends no
+      # report for it, as it sends none for a stopped publish; the sweep reads the finished run. The name is a contract
+      # (FAILURE_STEPS.contract).
+      - name: Output failed its contract
+        if: ${{ !cancelled() && steps.publish.outputs.contract-failed == 'true' }}
+        run: |
+          echo "::error::The agent's output did not meet the stage's contract; nothing was published. The attempt is retried within its limit."
+          exit 1

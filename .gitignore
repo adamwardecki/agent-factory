@@ -3,3 +3,4 @@ node_modules/
 .factory-src/
 .superpowers/
 .DS_Store
+dist/

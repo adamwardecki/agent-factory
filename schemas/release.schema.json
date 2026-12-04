@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent factory release manifest (release.json)",
+  "description": "What a factory release says about itself: the contract the installer, upgrade and doctor read before they move a repository to it. This schema is the shape; router/release-manifest.ts is the whole contract and also requires that stateWriteVersion is one of stateReadVersions (a release reads what it writes), which JSON Schema cannot express. Unknown fields and unknown manifest versions are errors, never ignored.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["manifestVersion", "version", "minimumNode", "configVersions", "callerInterface", "stateReadVersions", "stateWriteVersion", "outputVersions", "capabilities", "callers"],
+  "properties": {
+    "manifestVersion": { "const": 1, "description": "The version of this manifest format." },
+    "version": { "type": "string", "pattern": "^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$", "description": "The release label, such as 1.0.0-bridge.1." },
+    "minimumNode": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$", "description": "The oldest Node.js that runs this release's CLI, as major.minor.patch." },
+    "configVersions": { "$ref": "#/$defs/versions", "description": "The .github/factory.json versions the router accepts." },
+    "callerInterface": { "$ref": "#/$defs/version", "description": "The caller workflows' interface (inputs and secrets) the release speaks." },
+    "stateReadVersions": { "$ref": "#/$defs/versions", "description": "The signed state versions the release reads." },
+    "stateWriteVersion": { "$ref": "#/$defs/version", "description": "The signed state version the release writes; always one of stateReadVersions." },
+    "outputVersions": { "$ref": "#/$defs/versions", "description": "The stage output contract versions the publish job accepts." },
+    "capabilities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+      "description": "Named behaviours an upgrade or a doctor check may require."
+    },
+    "callers": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^factory-[a-z]+(?:-[a-z]+)*\\.yml$" },
+      "description": "The caller workflow files the installer writes into a repository."
+    }
+  },
+  "$defs": {
+    "version": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "versions": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/version" } }
+  }
+}

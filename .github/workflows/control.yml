@@ -1,0 +1,64 @@
+name: factory control
+
+# The control workflow, called by the target repo's factory-control.yml, which is started by hand or by `factory pause`
+# and `factory resume`. Caller interface 1. It is the only writer of the signed control record (router/control-record.ts):
+# init creates the control issue and the first record, pause and resume append the next one, status only reads. A
+# workflow's own token cannot read the FACTORY_PAUSED variable, so pause lives in that record instead, and every guard
+# reads it fresh (docs/superpowers/specs/2026-12-02-signed-control-record-design.md).
+#
+# Factory code only: no target checkout, no model, no Claude credential. Who may run it is decided in
+# router/control-main.ts from this run's metadata (a workflow_dispatch on the default branch, attempt 1, actor and
+# triggering actor both holding a role in factory.json on the default branch), never from an input. The one input that
+# matters, the control issue's number, comes from the caller's vars, which a dispatch cannot set.
+
+on:
+  workflow_call:
+    inputs:
+      interface: { type: number, required: true }
+      mode: { type: string, required: true }
+      control_issue: { type: string, required: false, default: '' }
+      # The CLI's name for one dispatch (it is also in the caller's run name). Optional: a run started by hand has none.
+      nonce: { type: string, required: false, default: '' }
+    secrets:
+      FACTORY_SIGNING_KEY: { required: true }
+
+jobs:
+  control:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One writer at a time per repo, so two requests can never share a revision. queue: max keeps every waiting run (up
+    # to 100) instead of replacing the pending one: a pause must not be dropped because a newer request arrived.
+    # actionlint doesn't know the key yet.
+    concurrency: { group: 'factory-control-${{ github.repository }}', cancel-in-progress: false, queue: max }
+    # issues: write only to create the control issue and append its records; contents: read for factory.json and the PR
+    # branches; actions: read to list the active stage runs for a status report. Nothing else, and no repository write.
+    permissions: { contents: read, actions: read, issues: write }
+    steps:
+      - name: Check the caller interface
+        env: { INTERFACE: '${{ inputs.interface }}' }
+        run: '[[ "$INTERFACE" == "1" ]] || { echo "::error::This agent-factory release speaks caller interface 1, not $INTERFACE. Re-render the caller workflows for the release you pin."; exit 1; }'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 24.x }
+      - name: Run the control request
+        run: node --no-warnings router/control-main.ts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_SIGNING_KEY: ${{ secrets.FACTORY_SIGNING_KEY }}
+          FACTORY_CONTROL_MODE: ${{ inputs.mode }}
+          FACTORY_CONTROL_ISSUE: ${{ inputs.control_issue }}
+          FACTORY_NONCE: ${{ inputs.nonce }}
+          FACTORY_SHA: ${{ job.workflow_sha }}
+          FACTORY_REPORT_DIR: ${{ runner.temp }}/factory-control-report
+          FACTORY_EVENT_NAME: ${{ github.event_name }}
+          FACTORY_REF: ${{ github.ref }}
+          FACTORY_RUN_ATTEMPT: ${{ github.run_attempt }}
+          FACTORY_ACTOR: ${{ github.actor }}
+          FACTORY_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          FACTORY_AUTH_MODE: oauth_token
+      # What the CLI reads: a request that succeeded leaves a report (router/control-report.ts); one that failed leaves
+      # none. A job summary has no REST endpoint, so the report is an artifact of this run, which the CLI checks against
+      # the run's own metadata (workflow path, ref, attempt, actor, title nonce) before it believes a word of it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: factory-control-report, path: '${{ runner.temp }}/factory-control-report/control-report.json', retention-days: 1, if-no-files-found: error }

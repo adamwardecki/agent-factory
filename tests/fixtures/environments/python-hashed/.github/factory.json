@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "roles": { "queue": ["alice"] },
+  "environment": {
+    "workingDirectory": ".",
+    "runtimes": { "python": "3.12" },
+    "packageManager": { "name": "pip", "version": "@PIP_VERSION@" },
+    "setup": ["scripts/setup.sh"],
+    "commands": {
+      "install": "python3 -m pip install --require-hashes --no-cache-dir --disable-pip-version-check -r requirements.txt",
+      "typecheck": "python3 check.py typecheck",
+      "lint": "python3 check.py lint",
+      "test": "python3 check.py test"
+    }
+  }
+}

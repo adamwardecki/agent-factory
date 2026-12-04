@@ -47,6 +47,45 @@ export function parseRunTitle(title: string): { workflow: RunWorkflow; issue: nu
 export const CREDENTIAL_STEP = 'Claude refused the credential';
 // The step after it, which fails only when the subscription's usage window had run out before the first model call.
 export const LIMIT_STEP = 'Claude hit the usage limit';
+// The publish job's step that fails only when the publish stopped before its writes were done (a pause, a /stop, a newer
+// attempt): the factory doing what it was told, not a failed attempt. Like the two above, the router reads it from the
+// jobs API, which a dispatched report can't fake.
+export const STOPPED_STEP = 'Publish stopped before it finished';
+// The rest of the steps the router classifies a failed run by (router/failure.ts). The names are a contract between the
+// reusable workflows and the router: the jobs API lists a composite action as one step under the name given here, and
+// a step it does not know is an unclassified failure, which blocks. tests/workflows.test.ts holds both sides to them.
+export const FAILURE_STEPS = {
+  callerInterface: 'Check the caller interface',
+  prepare: 'Prepare the attempt',
+  // Fails only when prepare refused to start (a pause, a moved pin, an attempt that is no longer current): no attempt is spent.
+  refused: 'Prepare refused to start',
+  // Fails only when an installed caller pins another factory commit than the one running: a configuration error that a
+  // resume does not cure, so it blocks as environment instead of waiting.
+  pinMismatch: 'Installed callers do not match this release',
+  // Fails only when the dependency policy rejected the PR head, or a version-2 install that is not frozen (router/dependencies.ts):
+  // nothing of the branch ran, and no resume cures it, so it blocks as environment without spending a fix round.
+  dependencyChange: 'Dependency change rejected',
+  // Fails only when the PR head changed no dependency input itself but the default branch did after it forked: the router
+  // sends the issue to the rebase fixer (within maxRebases), spending no fix round.
+  dependencyStale: 'Branch is behind a dependency change',
+  setupNode: 'Set up Node',
+  setupPython: 'Set up Python',
+  agentSetup: 'Set up the agent environment',
+  headCheck: 'Switch to the PR head the router checked',
+  agent: 'Run the agent',
+  publish: 'Publish the stage output',
+  // Fails only when the agent's output did not meet the stage's contract; nothing was written.
+  contract: 'Output failed its contract',
+  // The two steps that put a Node able to run the factory's own TypeScript on the job's PATH, before the repository's
+  // runtime is set up (verify.yml and setup.yml's environment job). Both fail only for a runtime reason.
+  factoryRuntime: 'Set up the factory runtime',
+  locateRuntime: 'Locate the factory runtime',
+  sandbox: 'Install the sandbox',
+  install: 'Install',
+  typecheck: 'Typecheck',
+  lint: 'Lint',
+  test: 'Test',
+} as const;
 
 export const LABEL_PREFIX = 'agent:';
 export const stageLabel = (s: Stage) => `${LABEL_PREFIX}${s}`;
@@ -65,14 +104,22 @@ export const RETRY_AFTER_MS = 60 * 60 * 1000;
 // A stage whose run has not shown up this long after it was entered is dispatched again.
 export const DISPATCH_RETRY_AFTER_MS = 10 * 60 * 1000;
 export const STUCK_AFTER_MS = 90 * 60 * 1000;
+// A stage that has waited this many times in a row (a usage limit, a stopped publish, a refused prepare: each spends no
+// attempt) blocks with a reason instead of waiting for ever. At RETRY_AFTER_MS apiece that is a day.
+export const MAX_WAITS = 24;
+// The run links a state keeps: a run is read only for the current attempt, so older links are only for people.
+export const MAX_RUNS = 20;
 
 // The version of the caller workflows' interface: the inputs and secrets they pass. The reusable workflows refuse
 // any other, and `upgrade` reads it from a release to tell whether the callers can move there in one step.
 export const CALLER_INTERFACE = 1;
 
-// The version of the state comment's hidden data. A release reads this version and the one before it, and writes this
-// one, so an upgrade never strands an issue in flight.
-export const STATE_VERSION = 1;
+// The newest version of the state comment's hidden data. A release reads every version up to it: a state is written with the
+// lowest version that can hold what it says (markers.ts versionFor), so a state of an issue that is going well is still version 1,
+// one that shows a failure or a wait is version 2, and one that carries an attempt's protocol (router/protocol.ts) is version 3. A
+// bridge release reads 1; a release that writes 2 reads 1 and 2; this one reads 1, 2 and 3. `upgrade` reads this line from a
+// release, so keep its exact shape.
+export const STATE_VERSION = 3;
 
 // FACTORY_DRY_RUN: anything but exactly "0" is a dry run, so a typo fails safe. FACTORY_PAUSED: anything but unset,
 // empty or exactly "0" is paused, for the same reason.

@@ -1,0 +1,36 @@
+name: control record probe
+
+# A fixture, not a factory workflow: copy it to .github/workflows/control-record-probe.yml in a designated disposable
+# repository (its default branch, so it can be dispatched), replace the two placeholders below, and follow
+# docs/validation/control-record.md (live gates 3 to 5). It reads the signed control record repeatedly with only issue
+# read access, so an operator can append records between reads. It checks out factory code only, never target code, and
+# logs only revisions, comment ids, flags and request counts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      reads: { description: 'How many times to read the control record', required: false, default: '4' }
+      interval_seconds: { description: 'Seconds between reads: time to write a record', required: false, default: '20' }
+
+permissions: { contents: read, issues: read }
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Replace OWNER/agent-factory and the ref with the factory repository and the full commit SHA under test.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: 'OWNER/agent-factory', ref: 'FULL_40_CHARACTER_COMMIT_SHA', persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 24.x }
+      - name: Read the control record repeatedly
+        run: node --no-warnings scripts/probe-control-record.ts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_SIGNING_KEY: ${{ secrets.FACTORY_SIGNING_KEY }}
+          # What a job would have captured when it started: the static control issue number, and the stale pause value.
+          FACTORY_CONTROL_ISSUE: ${{ vars.FACTORY_CONTROL_ISSUE }}
+          CONTEXT_PAUSED: ${{ vars.FACTORY_PAUSED }}
+          PROBE_READS: ${{ inputs.reads }}
+          PROBE_INTERVAL_SECONDS: ${{ inputs.interval_seconds }}

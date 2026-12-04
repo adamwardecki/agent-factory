@@ -7,6 +7,8 @@
   "scripts": {
     "test": "node --no-warnings --test tests/*.test.ts",
     "factory": "node --no-warnings cli/factory.ts",
+    "package-release": "node --no-warnings scripts/package-release.ts",
+    "check-published": "node --no-warnings scripts/check-published.ts",
     "site": "vite site",
     "site:preview": "vite preview site",
     "typecheck": "tsc",

@@ -1,0 +1,4 @@
+#!/bin/bash
+# The terminal tests never generate a token; reaching this is a bug in the test.
+echo "fake claude: not supported: $*" >&2
+exit 1

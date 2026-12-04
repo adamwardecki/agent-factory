@@ -4,7 +4,7 @@ name: factory verify
 # the repo's configured commands on the PR head the diff gate checked, and nothing else of the repo's. The verify job
 # has a read-only token, no secrets and no caches, and runs every command through scripts/sandboxed.sh. The repo's
 # own CI, which may hold secrets, is not started here: it waits for a maintainer on the PR.
-# Caller interface 1.
+# Caller interface 1. Inputs are only ever added, and only as optional, within one interface version.
 
 on:
   workflow_call:
@@ -12,6 +12,10 @@ on:
       interface: { type: number, required: true }
       issue: { type: string, required: true }
       attempt: { type: string, required: true }
+      # The caller's vars.FACTORY_PAUSED and vars.FACTORY_CONTROL_ISSUE (a workflow token cannot read variables), so prepare
+      # refuses while the factory is paused, as the agent stages do. A caller rendered before they existed passes neither.
+      paused: { type: string, required: false, default: '' }
+      control_issue: { type: string, required: false, default: '' }
     secrets:
       FACTORY_SIGNING_KEY: { required: true }
 
@@ -22,20 +26,24 @@ jobs:
     permissions: { contents: read, issues: read, pull-requests: read, actions: read }
     outputs:
       attempt: ${{ steps.prep.outputs.attempt }}
+      base-sha: ${{ steps.prep.outputs.base-sha }}
       gated-sha: ${{ steps.prep.outputs.gated-sha }}
       node: ${{ steps.prep.outputs.node }}
       python: ${{ steps.prep.outputs.python }}
-      install: ${{ steps.prep.outputs.install }}
-      typecheck: ${{ steps.prep.outputs.typecheck }}
-      lint: ${{ steps.prep.outputs.lint }}
-      test: ${{ steps.prep.outputs.test }}
+      environment: ${{ steps.prep.outputs.environment }}
+      environment-digest: ${{ steps.prep.outputs.environment-digest }}
     steps:
       - name: Check the caller interface
         env: { INTERFACE: '${{ inputs.interface }}' }
         run: '[[ "$INTERFACE" == "1" ]] || { echo "::error::This agent-factory release speaks caller interface 1, not $INTERFACE. Re-render the caller workflows for the release you pin."; exit 1; }'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', path: .factory-src, persist-credentials: false }
-      - id: prep
+      # Verify installs and runs the PR head's code, so prepare compares that head's dependency inputs with the baseline before it
+      # releases anything (router/dependencies.ts). It only reads this clone: nothing is run from it, and no credential stays behind.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: target, fetch-depth: 0, persist-credentials: false }
+      - name: Prepare the attempt
+        id: prep
         uses: ./.factory-src/actions/prepare
         with:
           stage: verify
@@ -43,6 +51,42 @@ jobs:
           attempt: ${{ inputs.attempt }}
           signing-key: ${{ secrets.FACTORY_SIGNING_KEY }}
           auth-mode: oauth_token
+          # The running commit: prepare refuses an attempt that another release started, or whose contract this one does not read
+          # (router/protocol.ts), and an installed caller that pins another commit. It also refuses while the factory is paused:
+          # verify runs the PR head's code, which is work, so a pause stops it at prepare like any other stage.
+          paused: ${{ inputs.paused }}
+          control-issue: ${{ inputs.control_issue }}
+          factory-sha: ${{ job.workflow_sha }}
+      # Prepare refused to start (paused, or this attempt is no longer the issue's current one): the job fails here, so verify never
+      # runs and the router reads the run as stopped (router/failure.ts). The name is a contract (FAILURE_STEPS.refused).
+      - name: Prepare refused to start
+        if: ${{ steps.prep.outputs.refused == 'true' }}
+        run: |
+          echo "::notice::The run refused to start (paused, stopped or superseded); no attempt is spent."
+          exit 1
+      # An installed caller pins another factory commit than the one running, or the attempt was started by another release or under a
+      # contract this one does not read: a configuration error that resuming does not cure, so the router blocks the issue as an
+      # environment failure (router/failure.ts). The name is a contract (FAILURE_STEPS.pinMismatch).
+      - name: Installed callers do not match this release
+        if: ${{ steps.prep.outputs.pin-mismatch == 'true' }}
+        run: |
+          echo "::error::An installed caller workflow pins a different factory commit than this release, or this attempt belongs to another release. Re-render the callers together (upgrade)."
+          exit 1
+      # The dependency policy rejected the PR head: no repository command ran. A person must resolve it, so the router blocks the
+      # issue as environment, spending no fix round. The name is a contract (FAILURE_STEPS.dependencyChange).
+      - name: Dependency change rejected
+        if: ${{ steps.prep.outputs.dependency-change == 'true' }}
+        run: |
+          echo "::error::The factory does not change dependencies, so the PR head was not run. See the dependency policy message above."
+          exit 1
+      # The PR head changed no dependency input, but the default branch changed one after the head forked: nothing of the branch ran.
+      # A rebase cures it, so the router sends the issue to the rebase fixer (within maxRebases). The name is a contract
+      # (FAILURE_STEPS.dependencyStale).
+      - name: Branch is behind a dependency change
+        if: ${{ steps.prep.outputs.dependency-stale == 'true' }}
+        run: |
+          echo "::error::The default branch changed a dependency input after this branch forked, so the head was not run. The factory rebases it next."
+          exit 1
 
   verify:
     needs: prepare
@@ -50,43 +94,59 @@ jobs:
     timeout-minutes: 30
     permissions: { contents: read }
     steps:
-      # The factory's script goes to the runner's temp directory, which the sandbox hides: the branch's code can
-      # neither read it nor replace it between two commands.
+      # The factory's own scripts are TypeScript, which needs a newer Node than a repository may configure (or any, for a
+      # Python repository). This Node runs them; the repository's runtime is set up after it and is the one its commands see.
+      - name: Set up the factory runtime
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      # The sandbox clears its command's environment, so repository code never sees this.
+      - name: Locate the factory runtime
+        run: echo "FACTORY_NODE=$(command -v node)" >> "$GITHUB_ENV"
+      # The factory's scripts go to the runner's temp directory, which the sandbox hides: the branch's code can
+      # neither read them nor replace them between two commands. The shared action runs first, while they are still here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', path: .factory-src, persist-credentials: false }
+      - name: Install the sandbox
+        timeout-minutes: 5
+        uses: ./.factory-src/actions/environment
       - run: mv .factory-src "$RUNNER_TEMP/factory-src"
+      # Full history: the install step copies the setup scripts out of the baseline commit (prepare's base-sha, the default branch's
+      # head), and this checkout holds no credential afterwards, so the commit has to come with it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: '${{ needs.prepare.outputs.gated-sha }}', persist-credentials: false }
-      - if: needs.prepare.outputs.node != ''
+        with: { ref: '${{ needs.prepare.outputs.gated-sha }}', fetch-depth: 0, persist-credentials: false }
+      # Runtimes come from the normalized environment prepare derived from the default branch's factory.json. They stay
+      # steps of the job, under these names: setup-node and setup-python have post steps, which a composite action can't have.
+      - name: Set up Node
+        if: needs.prepare.outputs.node != ''
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ needs.prepare.outputs.node }}
-      - if: needs.prepare.outputs.python != ''
+          # No cache: one saved after the branch's code ran would be restored by the default branch's own workflows.
+          package-manager-cache: false
+      - name: Set up Python
+        if: needs.prepare.outputs.python != ''
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ needs.prepare.outputs.python }}
-      # The hosted image ships bubblewrap. apt is the fallback for one that doesn't, and never starts with
-      # `apt-get update`: on the 26.04 image it hung for minutes on mirror DNS failures (phase 0, check 3).
-      - name: Install the sandbox
-        timeout-minutes: 5
-        run: |
-          command -v bwrap >/dev/null || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap
-          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+      # One job step per check, named as the router reads them. Each runs the factory's script for that one step, which
+      # takes the command from the environment (never from this file), runs it in the sandbox and passes on its exit status.
+      # A check that is not configured is skipped by the script.
+      # The first repository command of the job: it copies the setup scripts out of the baseline commit, provisions the pinned
+      # package manager, and then runs the scripts and the install in the configured directory.
       - name: Install
-        if: needs.prepare.outputs.install != ''
-        env: { CMD: '${{ needs.prepare.outputs.install }}' }
-        run: '"$RUNNER_TEMP/factory-src/scripts/sandboxed.sh" "$CMD"'
+        env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}', BASELINE_SHA: '${{ needs.prepare.outputs.base-sha }}' }
+        run: '"$FACTORY_NODE" --no-warnings "$RUNNER_TEMP/factory-src/scripts/run-environment.ts" install'
       - name: Typecheck
-        if: needs.prepare.outputs.typecheck != ''
-        env: { CMD: '${{ needs.prepare.outputs.typecheck }}' }
-        run: '"$RUNNER_TEMP/factory-src/scripts/sandboxed.sh" "$CMD"'
+        env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}' }
+        run: '"$FACTORY_NODE" --no-warnings "$RUNNER_TEMP/factory-src/scripts/run-environment.ts" typecheck'
       - name: Lint
-        if: needs.prepare.outputs.lint != ''
-        env: { CMD: '${{ needs.prepare.outputs.lint }}' }
-        run: '"$RUNNER_TEMP/factory-src/scripts/sandboxed.sh" "$CMD"'
+        env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}' }
+        run: '"$FACTORY_NODE" --no-warnings "$RUNNER_TEMP/factory-src/scripts/run-environment.ts" lint'
       - name: Test
-        env: { CMD: '${{ needs.prepare.outputs.test }}' }
-        run: '"$RUNNER_TEMP/factory-src/scripts/sandboxed.sh" "$CMD"'
+        env: { ENVIRONMENT: '${{ needs.prepare.outputs.environment }}', ENVIRONMENT_DIGEST: '${{ needs.prepare.outputs.environment-digest }}' }
+        run: '"$FACTORY_NODE" --no-warnings "$RUNNER_TEMP/factory-src/scripts/run-environment.ts" test'
 
   report:
     needs: [prepare, verify]

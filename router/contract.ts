@@ -4,6 +4,8 @@
 
 import { execFileSync } from 'node:child_process';
 import { BOT_EMAIL, BOT_NAME, TRIAGE_READY, TRIAGE_STOP } from './config.ts';
+import { checkDependencyPolicy } from './dependencies.ts';
+import type { Environment } from './environment.ts';
 import { BRIEF_MARKER, FORBIDDEN_MARKERS, parseBriefTouches, parseReview } from './markers.ts';
 import { oneOf } from './util.ts';
 
@@ -85,8 +87,12 @@ export function splitPr(text: string): { title: string; body: string } {
 }
 
 export type Git = (args: string[]) => string;
-// No hooks, whatever the clone's config says: the publish job runs factory code only.
-export const gitIn = (cwd: string): Git => (args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+// No hooks, whatever the clone's config says: the publish job runs factory code only. No replacement refs either: they are the repository's
+// own (a ref under refs/replace/ makes git read another object for an id), and what is read here must be the commit's own objects.
+// A blob or a tree listing can be larger than the default 1 MiB of buffer (a lockfile, a monorepo's file list); a bound is still
+// needed so that a hostile repository cannot exhaust the job's memory.
+const MAX_GIT_OUTPUT = 128 * 1024 * 1024;
+export const gitIn = (cwd: string): Git => (args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: MAX_GIT_OUTPUT, env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' } }).trim();
 
 const SHA = /^[0-9a-f]{40}$/;
 const IDENT = `${BOT_NAME} <${BOT_EMAIL}>`;
@@ -97,7 +103,11 @@ export const INCOMING = 'refs/factory/incoming';
 // `carried` is the old head of the branch in a rebase round: a rebase keeps each commit's author and message, so
 // commits whose author and message the old head already had (a maintainer's "Commit suggestion", say) are not the
 // agent's and are not held to the agent's rules. Their committer is still the bot, since the rebase made it so.
-export function checkBundle(git: Git, bundle: string, base: string, opts: { carried?: string | null } = {}): { tip: string } {
+// `dependencies` is the dependency policy (router/dependencies.ts): every commit of the bundle is held to it against `baseline`,
+// the default branch's head when the stage started, and never against its parent, so a dependency that one commit adds and the next
+// removes is still refused.
+export type BundleOptions = { carried?: string | null; dependencies?: { baseline: string; environment: Environment } };
+export function checkBundle(git: Git, bundle: string, base: string, opts: BundleOptions = {}): { tip: string } {
   const ok = (args: string[]) => {
     try {
       git(args);
@@ -125,6 +135,12 @@ export function checkBundle(git: Git, bundle: string, base: string, opts: { carr
     // A symlink can make a harmless path point at a risky one, and the diff gate compares paths.
     if (mode === '120000') throw new ContractError(`a commit adds or changes the symlink ${path}; that needs a human`);
     if (mode === '160000') throw new ContractError(`a commit adds or changes the submodule ${path}; that needs a human`);
+  }
+  if (opts.dependencies) {
+    for (const commit of git(['rev-list', '--reverse', range]).split('\n').filter((c) => c !== '')) {
+      const verdict = checkDependencyPolicy(git, opts.dependencies.baseline, commit, opts.dependencies.environment);
+      if (!verdict.ok) throw new ContractError(`commit ${commit.slice(0, 12)} changes dependencies, which the factory does not do: ${verdict.reason}`);
+    }
   }
   // Commit messages end up in the squash-merge message: a closing keyword would close someone else's issue when the
   // PR merges, and a Co-authored-by trailer would credit someone who did not write it. They can't be rewritten (that

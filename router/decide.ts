@@ -8,6 +8,8 @@ import {
   attemptId,
   branchFor,
   DISPATCH_RETRY_AFTER_MS,
+  MAX_RUNS,
+  MAX_WAITS,
   RETRY_AFTER_MS,
   RUNNER_FOR,
   type RunWorkflow,
@@ -17,8 +19,10 @@ import {
   TRIAGE_READY,
   TRIAGE_STOP,
 } from './config.ts';
+import { type LatestResult, RECOVERY_TEXT, type Route, type RunIdentity, routeOf, type StageFailure } from './failure.ts';
 import { coveredBy, riskyFiles, riskyTouches } from './globs.ts';
 import type { AfterApproval, BlockReason, Command, FactoryState, FixReason } from './markers.ts';
+import type { AttemptProtocol } from './protocol.ts';
 import type { Limits } from './repo-config.ts';
 import { oneOf } from './util.ts';
 
@@ -41,10 +45,14 @@ export type RunSnapshot = {
   // For an agent stage: 'success' only if prepare, agent and publish all succeeded. For verify: 'success' or 'failure'
   // is the result of the checks; anything else means the run broke before it could tell. 'credential': the agent
   // job's credential step says Claude refused the credential. 'usage-limit': its next step says the subscription's
-  // usage window had run out.
+  // usage window had run out. 'stopped': the factory refused or stopped itself (a pause, a /stop, a newer attempt).
+  // 'cancelled': the run was cancelled. failure says more about any of these but success; it is what decide.ts routes
+  // on when it is there (router/failure.ts).
   conclusion: string | null;
   url: string;
   completedAt: string | null; // null while the run is still going
+  identity?: RunIdentity; // which GitHub run this is; present on runs read from GitHub
+  failure?: StageFailure;
 };
 export type IssueSnapshot = {
   number: number;
@@ -56,6 +64,8 @@ export type IssueSnapshot = {
   pr: PullSnapshot | null;
   review: { blocking: number; at: string; sha: string | null; attempt: string | null } | null; // latest signed review
   lastCommand: { command: Command; at: string; actor: string } | null; // the latest slash command from someone with its role
+  // The latest /stop from someone with the role, whatever came after it: a later /approve or /retry must not hide it.
+  lastStop?: { at: string; actor: string } | null;
   lastChangesRequested: { at: string; actor: string } | null; // the latest changes-requested review from the queue role
   lastRun: RunSnapshot | null; // the current attempt's run, if it exists
 };
@@ -70,6 +80,9 @@ export type Ctx = {
   defaultBranch: string;
   // Active issues the router can't see, because a newer release wrote their state. They still hold a slot.
   reserved: number;
+  // What a stage entered now runs under (router/protocol.ts): the release that is running and the contract it writes. Null when the
+  // running commit is unknown: no attempt starts then (main.ts holds the router to a stop), and entering one is a bug.
+  protocol: AttemptProtocol | null;
 };
 
 export type FactoryEvent =
@@ -89,7 +102,7 @@ export type Action =
 
 // GitHub's timestamps are whole seconds and since has milliseconds, so a comment from the same second the stage
 // began would otherwise read as older than it.
-const notBefore = (at: string, since: string) => Date.parse(at) >= Math.floor(Date.parse(since) / 1000) * 1000;
+export const notBefore = (at: string, since: string) => Date.parse(at) >= Math.floor(Date.parse(since) / 1000) * 1000;
 
 const mayCommand = (cmd: Command, actor: string, ctx: Ctx) => COMMAND_ROLES[cmd].some((r) => ctx.can(r, actor));
 
@@ -101,8 +114,13 @@ export function initialState(stage: Stage, now: Date): FactoryState {
 // Every entry into a stage with a workflow gets a new attempt id; a stage without one has none.
 function enter(issue: number, prev: FactoryState, stage: Stage, ctx: Ctx, patch: Partial<FactoryState> = {}): Action[] {
   const workflow = RUNNER_FOR[stage];
+  if (workflow && !ctx.protocol) throw new Error(`stage ${stage} was entered with no protocol: an attempt is never started under an unknown release`);
   const attempt = workflow ? attemptId(ctx.now) : undefined;
-  const state: FactoryState = { ...prev, attempts: 0, failedAt: undefined, resume: undefined, ...patch, stage, since: ctx.now.toISOString(), attempt };
+  // The failure belongs to the stage it stopped; only a block that keeps it says so in its patch.
+  // Entering a stage starts its count of waits again, unless the sweep's retry of a waiting stage carries it over.
+  const { failure: _stopped, waits: _waited, ...kept } = prev;
+  // The protocol belongs to the attempt: a stage that runs a workflow starts it under this release's, and any other holds none.
+  const state: FactoryState = { ...kept, attempts: 0, failedAt: undefined, resume: undefined, ...patch, stage, since: ctx.now.toISOString(), attempt, protocol: workflow && ctx.protocol ? { ...ctx.protocol } : undefined };
   const actions: Action[] = [{ kind: 'save', issue, state }];
   // A fresh plan must not inherit the last plan's triage outcome.
   if (stage === 'planning') actions.push({ kind: 'unlabel', issue, labels: [TRIAGE_READY, ...TRIAGE_STOP] });
@@ -145,7 +163,7 @@ function block(issue: number, prev: FactoryState, reason: string, blockedFor: Bl
   const blockedFrom = prev.stage === 'blocked' ? prev.blockedFrom : prev.stage;
   return [
     // A waiting issue keeps what it was waiting to run, so /retry can put it back in the queue (enter() clears it).
-    ...enter(issue, prev, 'blocked', ctx, { blockedFrom, blockedFor, resume: prev.resume }),
+    ...enter(issue, prev, 'blocked', ctx, { blockedFrom, blockedFor, resume: prev.resume, ...(prev.failure ? { failure: prev.failure } : {}) }),
     ...cancelRun(issue, prev),
     { kind: 'comment', issue, body: `Factory stopped at **${blockedFrom}**: ${reason}\n\nFix the cause, then comment \`/retry\`.` },
   ];
@@ -256,43 +274,121 @@ function askApproval(issue: number, prev: FactoryState, approvalFor: 'plan' | 'd
   ];
 }
 
+// What a finished run means for the issue. The failure the run carries decides when it has one (failure.ts: read from the
+// jobs, never from a report); a run built without one (a snapshot made by hand) falls back to its conclusion. A failure
+// that is not about this stage, issue attempt or workflow is a contradiction, and a contradiction blocks.
+type Outcome = Route | 'passed' | 'legacy';
+function outcomeOf(run: RunSnapshot, st: FactoryState): Outcome {
+  const f = run.failure;
+  if (f) return f.attempt === st.attempt && f.stage === run.workflow ? routeOf(f) : 'unclassified';
+  switch (run.conclusion) {
+    case 'success':
+      return 'passed';
+    case 'credential':
+      return 'authentication';
+    case 'usage-limit':
+    case 'stopped':
+      return 'wait';
+    case 'cancelled':
+      return 'cancelled';
+    case 'failure':
+      return run.workflow === 'verify' ? 'tests' : 'legacy';
+    default:
+      return 'legacy';
+  }
+}
+
+// The result of a run that did not pass, for the status line. Only runs read from GitHub have an identity to record.
+function resultOf(run: RunSnapshot, outcome: Outcome, ctx: Ctx): LatestResult {
+  const status = run.failure?.status ?? (outcome === 'cancelled' || outcome === 'wait' ? 'cancelled' : 'failed');
+  return { stage: run.workflow, status, at: run.completedAt ?? ctx.now.toISOString(), url: run.url, ...(run.failure ? { code: run.failure.code } : {}) };
+}
+
 function runFinished(issue: number, st: FactoryState, snap: IssueSnapshot, run: RunSnapshot, ctx: Ctx): Action[] {
   const expected = RUNNER_FOR[st.stage];
   if (!expected || run.workflow !== expected || !run.completedAt || st.runs.includes(run.url)) return [];
   // Only the attempt the state names counts. A run from an earlier entry into the stage is stale, however late it ends.
   if (!st.attempt || run.attempt !== st.attempt) return [];
   // Only a run the router cancelled itself is cancelled by anyone else's hand, and those belong to attempts it has
-  // already left (dropped above). A job that hits its timeout also reads as cancelled; that is a failed attempt.
+  // already left (dropped above). A run cancelled by a person, a pause or its own timeout is a cancellation: see unsuccessful.
   if (run.conclusion === 'skipped') return [];
-  const seen: FactoryState = { ...st, runs: [...st.runs, run.url] };
-  if (expected === 'verify') return verified(issue, seen, snap, run, ctx);
-  // Retrying can't help until someone renews the credential, so the issue stops now and says how, once.
-  if (run.conclusion === 'credential') return block(issue, seen, CREDENTIAL_REFUSED, 'credential', ctx);
-  // The subscription's window ran out before Claude did anything. That isn't the stage failing: the sweep tries
-  // again after the usual delay, and no attempt is spent (sandbox trial: two runs in one 5-hour window would
-  // otherwise have blocked the issue).
-  if (run.conclusion === 'usage-limit') return [{ kind: 'save', issue, state: { ...seen, failedAt: ctx.now.toISOString() } }];
-  if (run.conclusion !== 'success') return fail(issue, seen, `the ${expected} run ended with "${run.conclusion}"`, ctx);
-  switch (expected) {
-    case 'plan':
-      return planned(issue, seen, snap, ctx);
-    case 'build':
-      return built(issue, seen, snap, ctx);
-    case 'review':
-      return reviewed(issue, seen, snap, ctx);
-    case 'fix':
-      return fixed(issue, seen, snap, ctx);
+  const outcome = outcomeOf(run, st);
+  // The failure belongs to the run that failed. The latest result is the latest run that did NOT pass: a pass clears it, so a
+  // state of an issue that is going well holds neither and is still written as version 1 (markers.ts versionFor).
+  const { failure: _old, ...rest } = st;
+  const { latestResult: _passed, ...cleared } = rest;
+  const seen: FactoryState = {
+    ...(outcome === 'passed' ? cleared : rest),
+    runs: [...st.runs, run.url].slice(-MAX_RUNS),
+    ...(run.identity && outcome !== 'passed' ? { latestResult: resultOf(run, outcome, ctx) } : {}),
+    ...(run.failure && outcome !== 'passed' ? { failure: run.failure } : {}),
+  };
+  if (outcome === 'passed') {
+    if (expected === 'verify') return verified(issue, seen, snap, run, outcome, ctx);
+    switch (expected) {
+      case 'plan':
+        return planned(issue, seen, snap, ctx);
+      case 'build':
+        return built(issue, seen, snap, ctx);
+      case 'review':
+        return reviewed(issue, seen, snap, ctx);
+      case 'fix':
+        return fixed(issue, seen, snap, ctx);
+    }
+  }
+  if (expected === 'verify' && outcome === 'tests') return verified(issue, seen, snap, run, outcome, ctx);
+  return unsuccessful(issue, seen, snap, run, outcome, expected, ctx);
+}
+
+// A run that did not pass, other than red checks. What each outcome does:
+//   authentication  blocks at once and says how to renew the credential: retrying can't help until someone does.
+//   wait            a usage limit, a publish that stopped, a prepare that refused (a pause, a /stop, a newer attempt):
+//                   the factory did nothing wrong. No attempt is spent; the sweep runs the stage again after the usual delay.
+//   retry           the producer's output broke its contract, the runner failed, or a factory step failed for a reason
+//                   it cannot name: the stage runs again and one attempt is spent; the last allowed attempt blocks with
+//                   the run link. Never a fix round.
+//   rebase          the head changed no dependency input but the default branch did after it forked: the rebase fixer
+//                   runs (within maxRebases), spending no attempt and no fix round.
+//   environment, cancelled, unclassified  block with the run link: a person has to look. Nothing is spent. Unclassified
+//                   is a run with no result, or a failure that names another attempt or stage.
+function unsuccessful(issue: number, seen: FactoryState, snap: IssueSnapshot, run: RunSnapshot, outcome: Outcome, expected: RunWorkflow, ctx: Ctx): Action[] {
+  const f = run.failure;
+  const why = (lead: string) => `${lead} Run: ${run.url}`;
+  switch (outcome) {
+    case 'authentication':
+      return block(issue, seen, CREDENTIAL_REFUSED, 'credential', ctx);
+    case 'wait': {
+      // A wait spends no attempt, so it needs a limit of its own: a subscription that stays exhausted, or a refusal that
+      // never lifts, would otherwise be retried every RETRY_AFTER_MS for ever.
+      const waits = (seen.waits ?? 0) + 1;
+      if (waits > MAX_WAITS) return block(issue, seen, why(`the ${expected} stage has waited ${MAX_WAITS} times in a row without a run getting through (${f?.summary ?? 'a usage limit, a stop or a refusal'}).`), 'waits', ctx);
+      return [{ kind: 'save', issue, state: { ...seen, waits, failedAt: ctx.now.toISOString() } }];
+    }
+    case 'cancelled':
+      return block(issue, seen, why(`the ${expected} run was cancelled before it finished, so nothing it did counts.`), 'cancelled', ctx);
+    case 'environment':
+      return block(issue, seen, why(`${f?.summary ?? 'Setup failed.'}${f?.failedStep ? ` Failed step: ${f.failedStep}.` : ''} ${f ? RECOVERY_TEXT[f.recoveryAction] : ''}`.trim()), 'environment', ctx);
+    case 'retry':
+      // The reason only shows if this was the last allowed attempt; then the block names the step and links the run.
+      return fail(issue, seen, why(`${f?.summary ?? `the ${expected} run ended with "${run.conclusion}"`}${f?.failedStep ? ` Failed step: ${f.failedStep}.` : ''}`), ctx);
+    case 'rebase':
+      // Nothing of the branch ran; the rebase fixer brings it onto the default branch's dependencies, within maxRebases.
+      return toFix(issue, seen, snap, 'rebase', ctx);
+    case 'legacy':
+      return fail(issue, seen, `the ${expected} run ended with "${run.conclusion}"`, ctx);
+    default:
+      return block(issue, seen, why(`${f?.summary ?? `the ${expected} run ended with "${run.conclusion}" and nothing explains why.`}${f?.failedStep ? ` Failed step: ${f.failedStep}.` : ''}`), 'unclassified', ctx);
   }
 }
 
 // Verify ran the repo's checks on gatedSha. Green: that commit is verified, on to review. Red: to the fixer, which
-// reads the failed log from this run (a run picked later by branch name could be anyone's). Anything else: the run
-// broke before the checks could tell, which is a failed attempt, not a fix round.
-function verified(issue: number, st: FactoryState, snap: IssueSnapshot, run: RunSnapshot, ctx: Ctx): Action[] {
+// reads the failed log from this run (a run picked later by branch name could be anyone's). Only a failed typecheck,
+// lint or test step of the checks counts as red (failure.ts); anything else broke before the checks could tell, and
+// is a block or a retry, never a fix round.
+function verified(issue: number, st: FactoryState, snap: IssueSnapshot, run: RunSnapshot, outcome: Outcome, ctx: Ctx): Action[] {
   const ci: FactoryState = { ...st, ciRun: run.url };
-  if (run.conclusion === 'success') return onward(issue, { ...ci, verifiedSha: st.gatedSha }, snap, 'review', ctx);
-  if (run.conclusion === 'failure') return toFix(issue, ci, snap, 'ci', ctx);
-  return fail(issue, st, `the verify run ended with "${run.conclusion}" before its checks finished`, ctx);
+  if (outcome === 'passed') return onward(issue, { ...ci, verifiedSha: st.gatedSha }, snap, 'review', ctx);
+  return toFix(issue, ci, snap, 'ci', ctx);
 }
 
 function planned(issue: number, st: FactoryState, snap: IssueSnapshot, ctx: Ctx): Action[] {
@@ -405,7 +501,7 @@ function park(actions: readonly Action[]): Action[] {
   return actions.flatMap((a, i): Action[] => {
     if (a.kind === 'dispatch') return [];
     if (a.kind !== 'save' || i !== last) return [a];
-    return [{ ...a, state: { ...a.state, stage: 'waiting', resume: RUNNER_FOR[a.state.stage], attempt: undefined } }];
+    return [{ ...a, state: { ...a.state, stage: 'waiting', resume: RUNNER_FOR[a.state.stage], attempt: undefined, protocol: undefined } }];
   });
 }
 
@@ -498,6 +594,30 @@ export function next(snaps: readonly IssueSnapshot[], ctx: Ctx, eventActions: re
   return startNext(snaps, eventActions, ctx);
 }
 
+// The stop an issue is owed: its newest authorized /stop came after the current stage began and nothing has blocked
+// the issue since.
+function stopFor(snap: IssueSnapshot, ctx: Ctx): Action[] {
+  const st = snap.state;
+  const stop = snap.lastStop;
+  if (!st || !stop || !notBefore(stop.at, st.since) || !mayCommand('stop', stop.actor, ctx)) return [];
+  return command(snap.number, st, snap, 'stop', ctx);
+}
+
+// What a paused factory may do: only an authorized /stop, from the event that carried it or from a comment no event
+// delivered. No dispatch, no approval, no retry, no queueing, no run report: each of those is work.
+export function stopOnly(snaps: readonly IssueSnapshot[], ctx: Ctx, ev?: FactoryEvent): Action[] {
+  const out: Action[] = [];
+  let handled: number | null = null;
+  if (ev?.kind === 'command' && ev.command === 'stop') {
+    const snap = snaps.find((s) => s.number === ev.issue);
+    const acted = snap ? decideEvent(ev, snap, ctx) : [];
+    if (acted.length > 0) handled = ev.issue;
+    out.push(...acted);
+  }
+  for (const s of snaps) if (s.number !== handled) out.push(...stopFor(s, ctx));
+  return out;
+}
+
 // The sweep. Recovers what the event path can miss (the router's concurrency group can drop pending runs), retries
 // failed stages, blocks stuck ones, then fills free slots.
 export function sweep(snaps: readonly IssueSnapshot[], ctx: Ctx): Action[] {
@@ -531,6 +651,10 @@ function sweepOne(snap: IssueSnapshot, ctx: Ctx): Action[] {
   if (snap.pr && !snap.pr.open && st.stage !== 'done' && snap.pr.number === st.pr) return [...enter(snap.number, st, 'done', ctx), ...cancelRun(snap.number, st)];
   // snapshot.ts already keeps only commands from someone with the role; checked again so a loader change cannot open
   // this up.
+  // A /stop that no event delivered comes first, whatever command followed it: the event path blocks for good, so this
+  // does too.
+  const stopped = stopFor(snap, ctx);
+  if (stopped.length > 0) return stopped;
   const cmd = snap.lastCommand;
   // An /approve must come strictly after the request it answers: whole-second timestamps would otherwise let one
   // written just before the request count as an answer to it.
@@ -557,12 +681,12 @@ function sweepOne(snap: IssueSnapshot, ctx: Ctx): Action[] {
     if (st.stage === 'fixing') {
       // headSha stays the head the fixer was first dispatched on: if the failed run pushed, the retry has "pushed".
       const gate = diffGate(snap.number, st, snap, 'fix', ctx);
-      return gate ?? enter(snap.number, st, 'fixing', ctx, { attempts: st.attempts, gatedSha: snap.pr?.headSha });
+      return gate ?? enter(snap.number, st, 'fixing', ctx, { attempts: st.attempts, waits: st.waits, gatedSha: snap.pr?.headSha });
     }
     const to = st.stage === 'ci' ? 'verify' : st.stage === 'in-review' ? 'review' : null;
     // The failed-attempt count belongs to the stage that failed: if the head moved, the retry is a different stage.
-    const retried = to ? onward(snap.number, st, snap, to, ctx, { attempts: st.attempts }) : enter(snap.number, st, st.stage, ctx, { attempts: st.attempts });
-    return retried.map((a) => (a.kind === 'save' && a.state.stage !== st.stage ? { ...a, state: { ...a.state, attempts: 0 } } : a));
+    const retried = to ? onward(snap.number, st, snap, to, ctx, { attempts: st.attempts, waits: st.waits }) : enter(snap.number, st, st.stage, ctx, { attempts: st.attempts, waits: st.waits });
+    return retried.map((a) => (a.kind === 'save' && a.state.stage !== st.stage ? { ...a, state: { ...a.state, attempts: 0, waits: undefined } } : a));
   }
   if (snap.lastRun) {
     const acted = runFinished(snap.number, st, snap, snap.lastRun, ctx);
