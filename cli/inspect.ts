@@ -11,6 +11,7 @@ import { branchHead, defaultBranch, readRepoFile } from '../router/github.ts';
 import { dig, str } from '../router/json.ts';
 import { isRecord } from '../router/util.ts';
 import { type Finding, hasErrors, INSTALL_BRANCH, preflight } from './doctor.ts';
+import { type EventPolicy, readEventPolicy } from './event-policy.ts';
 import type { Host } from './host.ts';
 import { CALLER_PATHS, getVariable, labelNames, openPullFrom, secretNames } from './repo.ts';
 
@@ -58,6 +59,7 @@ export type RepositoryInspection = {
   installPr: number | null;
   files: Record<string, FileState>; // the callers, the config and .gitignore, by path
   settings: RepositorySettings | null; // null: the access findings stopped the inspection first
+  eventPolicy: EventPolicy; // whether the router's events are allowed (a public repository needs a policy)
   project: ProjectFacts;
 };
 
@@ -76,7 +78,7 @@ export async function inspectRepository(h: Host): Promise<RepositoryInspection> 
   // What can fail before anything exists stops the inspection: without admin access the settings endpoints answer 403.
   const access = await preflight(h);
   const base = await defaultBranch(h.gh);
-  const empty: RepositoryInspection = { repo: h.gh.repo, defaultBranch: base, defaultSha: '', access, installBranch: INSTALL_BRANCH, installPr: null, files: {}, settings: null, project: { lockfiles: [], packageJson: null } };
+  const empty: RepositoryInspection = { repo: h.gh.repo, defaultBranch: base, defaultSha: '', access, installBranch: INSTALL_BRANCH, installPr: null, files: {}, settings: null, eventPolicy: { state: 'not-needed' }, project: { lockfiles: [], packageJson: null } };
   if (hasErrors(access)) return empty;
   const head = await branchHead(h.gh, base);
   if (head === null) throw new Error(`the default branch ${base} of ${h.gh.repo} has no commits to install onto`);
@@ -100,5 +102,5 @@ export async function inspectRepository(h: Host): Promise<RepositoryInspection> 
 
   const lockfiles: string[] = [];
   for (const name of LOCKFILE_NAMES) if ((await readRepoFile(h.gh, name, head)) !== null) lockfiles.push(name);
-  return { ...empty, defaultSha: head, installPr, files, settings, project: { lockfiles, packageJson: packageFacts(await readRepoFile(h.gh, 'package.json', head)) } };
+  return { ...empty, defaultSha: head, installPr, files, settings, eventPolicy: await readEventPolicy(h.gh), project: { lockfiles, packageJson: packageFacts(await readRepoFile(h.gh, 'package.json', head)) } };
 }

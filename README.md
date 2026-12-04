@@ -176,8 +176,9 @@ Before a first trial:
 - The repo's own required checks run on a factory PR only after a maintainer approves the workflow runs. Once
   approved, they count for the branch's rules.
 - On a public repository, GitHub blocks `pull_request_target` by default, so the router learns of a merged factory PR only at
-  the next sweep. Allow it with an Actions policy on `.github/workflows/factory-router.yml` that lists all six of the router's
-  events (`docs/design.md`, "Adoption: agent-factory itself").
+  the next sweep. `init` and the wizard create an Actions event policy for `.github/workflows/factory-router.yml` that allows
+  all six of the router's events; when GitHub refuses it, they print the steps to add it by hand, and `doctor` warns while it is
+  missing (`docs/design.md`, "Adoption: agent-factory itself").
 - A test that starts Chrome needs `--no-sandbox` when `CI` is set: Chrome's own sandbox can't start inside the
   factory's.
 - Agents can't add a dependency: the factory installs from the default branch's lockfile.

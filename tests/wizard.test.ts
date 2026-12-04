@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { LOCK_REF } from '../cli/apply-install.ts';
 import { runWizard, type WizardOptions } from '../cli/wizard.ts';
 import type { WizardUI } from '../cli/wizard-ui.ts';
+import { GitHubError } from '../router/github.ts';
 import { factoryWith, installed, PIN } from './cli-fixtures.ts';
 import { fake, fakeRepo } from './fake-github.ts';
 import { setupWorld } from './setup-world.ts';
@@ -372,4 +373,17 @@ test('cancelling the second confirmation says that what was done is kept', async
   assert.match(text(u.lines), /may have already changed/);
   assert.ok(f.writes.length > 0);
   assert.equal(f.repo.refs.has(LOCK_REF), false);
+});
+
+test('on a public repository the wizard creates the router\'s event policy, or prints how to when GitHub refuses', async () => {
+  const made = fake(fakeRepo({ visibility: 'public' }), factoryWith());
+  const u = ui();
+  await runWizard(options(), u.api, () => made.host);
+  assert.match(u.lines.join('\n'), /created the Actions event policy "factory-router events"/);
+  const refused = fake(fakeRepo({ visibility: 'public' }), factoryWith());
+  const call = refused.host.gh.call;
+  refused.host.gh.call = async (m, p, b) => (m === 'POST' && p.endsWith('/actions/policies') ? Promise.reject(new GitHubError('POST policies: 403', 403)) : call(m, p, b));
+  const v = ui();
+  await runWizard(options(), v.api, () => refused.host);
+  assert.match(v.lines.join('\n'), /GitHub refused the event policy.*settings\/actions/);
 });

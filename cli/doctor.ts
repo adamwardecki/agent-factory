@@ -10,6 +10,7 @@ import { type ReleaseManifest, ReleaseManifestError } from '../router/release-ma
 import { parseRepoConfig } from '../router/repo-config.ts';
 import { CONTROL_CALLER, SETUP_CALLER } from '../scripts/render-callers.ts';
 import { assessCompatibility, configProblem, evaluatePolicy, installedProblems, releaseAt, thirdPartyActions } from './compatibility.ts';
+import { manualPolicySteps, policyProblem, readEventPolicy } from './event-policy.ts';
 import type { Host } from './host.ts';
 import {
   aiSecretRead,
@@ -339,6 +340,13 @@ async function contract(h: Host, base: string, reads: CallerRead[], options: Doc
   } else if (aiSecret !== LEGACY_AI_SECRET && secrets.has(LEGACY_AI_SECRET)) {
     out.push({ level: 'info', check: 'secrets', message: `${LEGACY_AI_SECRET} is no longer read by the installed callers (they read ${aiSecret}); delete it: \`gh secret delete ${LEGACY_AI_SECRET} --repo ${h.gh.repo}\`` });
   }
+
+  // A public repository needs an event policy for the router's pull_request_target; without it the router's run for a merged
+  // factory PR ends startup_failure and the issue finishes only at the next sweep. Not an error: everything else still works.
+  const policy = await readEventPolicy(h.gh);
+  const problem = policyProblem(policy);
+  if (problem) out.push({ level: 'warning', check: 'event policy', message: `${problem}. init creates the policy; or by hand: ${manualPolicySteps(h.gh.repo).join(' ')}` });
+  if (policy.state === 'unreadable') out.push({ level: 'info', check: 'event policy', message: `the Actions event policies could not be read (${policy.why}); on a public repository, check that one allows the router's pull_request_target` });
   return out;
 }
 

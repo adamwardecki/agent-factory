@@ -37,6 +37,9 @@ your login and your npm scripts, shows the plan, and on your confirmation:
 
 - creates the missing `agent:*` and triage labels, sets `FACTORY_DRY_RUN` to `1` (dry run) if it is unset, generates the
   `FACTORY_SIGNING_KEY` secret, and turns on "Actions may create pull requests";
+- on a public repository, creates the Actions event policy `factory-router events`, which allows the router's events
+  (GitHub blocks `pull_request_target` on public repositories by default). If GitHub refuses it, the installation goes on
+  and the wizard prints the steps to add it under Settings > Actions > Policies;
 - opens **one installation pull request** from `factory/install` with four caller workflows
   (`factory-router.yml`, `factory-stage.yml`, `factory-control.yml`, `factory-setup.yml`), a first
   `.github/factory.json` if you have none, and a `.factory/` line in `.gitignore`. Every caller pins the full commit SHA the

@@ -926,7 +926,9 @@ control issue #6 (record rev 1, verified by the control workflow).
   and allowing all six of its events: the rule is an allowlist, so `pull_request_target` alone would block the rest.
   A probe PR closed unmerged then gave a `skipped` router run, and a dispatched sweep and a label still ran it.
   `job-tracker-mcp` (public, no policy) last ran it `skipped` on 2026-12-02 and has closed no PR since, so whether it
-  is blocked there is not yet known. Neither `doctor` nor `init` checks or creates the policy yet.
+  is blocked there is not yet known (on 2026-12-04 it had no such policy). Since then `init` and the wizard create the
+  policy on a public repo (`cli/event-policy.ts`), print the manual steps when GitHub refuses it, and `doctor` warns while it
+  is missing.
 - **An upgrade nag:** after any merge, `init` and `doctor` say the callers pin an older commit than the clone's `HEAD`
   and suggest `upgrade`. Here that is expected: the pin moves only when the maintainer chooses.
 
@@ -941,8 +943,9 @@ The bullets below that mention `oidc` mode or parallel issues describe the defer
 subscription credential, the agent-stage install that is not sandboxed) are in [security](security.md) and the README.
 
 - **Public repos need an Actions event policy for the router:** GitHub blocks `pull_request_target` on public repos by
-  default (seen here on 2026-12-04), so a merged factory PR finishes only at the next sweep. Allow it with a repository policy
-  scoped to `factory-router.yml` that lists all of the router's events (see "Adoption: agent-factory itself").
+  default (seen here on 2026-12-04), so a merged factory PR finishes only at the next sweep. `init` creates a repository
+  policy scoped to `factory-router.yml` that lists all of the router's events, or prints how to add it when GitHub refuses
+  (see "Adoption: agent-factory itself").
 - **Chrome in tests needs `--no-sandbox`:** Chrome's own sandbox can't start inside bubblewrap, which both
   the verify sandbox and the agent job's env scrub use. A test that starts Chrome has to pass `--no-sandbox` when
   `CI` is set (both set it), as `job-tracker-mcp`'s guard test does.
