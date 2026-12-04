@@ -1,9 +1,9 @@
 // The things that ride the line: issue sheets, and the pull request being built and reviewed.
 
 import { block, iso, onFloor } from '../iso.js';
-import { curve, dot, fill, line, orange, PAPER, roundRect, tone } from '../pencil.js';
+import { curve, dot, line, orange, PAPER, roundRect, tone } from '../pencil.js';
 
-// An issue: a sheet of paper with a couple of lines of text and an orange tag on one corner.
+// An issue: a sheet of paper with a couple of lines of text.
 export function issueSheet(gx, gy, gz) {
   const hx = 0.34;
   const hy = 0.24;
@@ -11,7 +11,6 @@ export function issueSheet(gx, gy, gz) {
   const top = onFloor(gz + 0.8);
   line(top(gx - hx + 0.1, gy - 0.06), top(gx + hx - 0.16, gy - 0.06), 0.5, 0.6, { single: true });
   line(top(gx - hx + 0.1, gy + 0.06), top(gx + hx - 0.3, gy + 0.06), 0.5, 0.6, { single: true });
-  fill([top(gx + hx - 0.16, gy - hy), top(gx + hx, gy - hy), top(gx + hx, gy - hy + 0.16)], orange());
 }
 
 // The issue on the line, with the planner's blueprint pinned across one corner once it has one.

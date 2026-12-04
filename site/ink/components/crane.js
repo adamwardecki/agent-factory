@@ -32,6 +32,7 @@ import { curve, fill, line, PAPER, softShadow, tone } from '../pencil.js';
 import { issueSheet } from './items.js';
 
 const LINK = 2.5; // each link's length, in grid units
+const UPPER_OFFSET = 0.19; // the upper arm sits this far along the joint axis from the forearm, side by side
 
 function louvres(face, u1, u2, z1, z2, n) {
   const panel = faceRect(face, u1, z1, u2, z2, 1.4);
@@ -175,9 +176,17 @@ export function armPose(wrist, shoulderAt) {
 export function craneArm(crane, shoulderAt) {
   const { S, E, Wr, axis } = armPose(crane, shoulderAt);
 
-  // Hose from the turret up into the back of the shoulder.
+  // The upper arm rides on the side of the forearm that faces the viewer for most of the swing (-axis, from the
+  // belt round the front to about 45°), and is always drawn over it, so the forearm reads as behind the arm. The
+  // shoulder hub sits on the far side of the upper arm, behind it, between the two links.
+  const side = mul(axis, -UPPER_OFFSET);
+  const S2 = add(S, side);
+  const E2 = add(E, side);
+  const hub = add(S2, mul(axis, (0.2 + 0.34) / 2));
+
+  // Hose from the turret up into the back of the shoulder hub.
   const start = v3(S.x - 0.2, S.y + 0.32, 16 / HZ);
-  const end = add(S, mul(axis, facing(axis) ? -0.2 : 0.2));
+  const end = add(hub, mul(axis, facing(axis) ? -0.2 : 0.2));
   const ctrl = v3(start.x - 0.1, start.y + 0.05, S.z + 0.25);
   const pts = Array.from({ length: 16 }, (_, i) => {
     const t = i / 15;
@@ -190,11 +199,11 @@ export function craneArm(crane, shoulderAt) {
   const wristUnder = { x: Wr.x, y: Wr.y, z: crane.z };
   const armFacesUs = facing(axis);
   if (!armFacesUs) gripper(wristUnder, crane.carrying);
-  linkBar(S, E, 0.36, axis, 0.2);
   linkBar(E, Wr, 0.28, axis, 0.17);
-  disc(S, axis, 0.3, 0.34, { rings: [0.66, 0.36, 0.14] });
-  disc(E, axis, 0.24, 0.28, { rings: [0.6, 0.3] });
   disc(Wr, axis, 0.17, 0.24, { rings: [0.5] });
+  disc(hub, axis, 0.3, 0.34, { rings: [0.66, 0.36, 0.14] });
+  linkBar(S2, E2, 0.36, axis, 0.2);
+  disc(E2, axis, 0.24, 0.28, { rings: [0.6, 0.3] });
   if (armFacesUs) gripper(wristUnder, crane.carrying);
   void softShadow;
 }

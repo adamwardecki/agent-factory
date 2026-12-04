@@ -7,7 +7,7 @@ import { armPose } from '../site/ink/components/crane.js';
 import { TALKING } from '../site/ink/components/effects.js';
 import { scannerArch } from '../site/ink/components/scanner.js';
 import { boxHull } from '../site/ink/iso.js';
-import { ASSEMBLY_PAD, BELTS, BIN, BUILDER_SPOT, beltAt, binSlot, CORNER_2, CORNER_CONTROLLER, CRANE_BASE, CRANE_HOVER_Z, CRANE_REST, CRANE_SHOULDER, FIX_LOOP, FURNACE, INSPECTOR_SPOT, LAST_BELT, PAD, PLANNER_SPOT, QA, ROUTER_SPOT, SCANNER, SWING_FRONT, TRAY, ZONES } from '../site/ink/layout.js';
+import { ASSEMBLY_PAD, BELTS, BIN, BUILDER_SPOT, beltAt, CAFE, CORNER_2, CORNER_CONTROLLER, CRANE_BASE, CRANE_SHOULDER, CRANE_SWING_RADIUS, DESK, FIX_LOOP, FURNACE, INSPECTOR_SPOT, LAST_BELT, PAD, PLANNER_SPOT, QA, ROUTER_SPOT, SCANNER, TRAY, ZONES } from '../site/ink/layout.js';
 import * as sim from '../site/ink/sim.js';
 
 // Runs the simulation until the status line matches `stop`, returning each distinct status in order.
@@ -45,7 +45,7 @@ test('the status line names the stages the same way as the legend and the toolti
 test('the tooltips are titled with the stage names', () => {
   assert.deepEqual(
     ZONES.map((z) => z.title),
-    ['Router', 'Planner', 'The agent job', 'Builder', 'CI + Review', 'Ready']
+    ['Router', 'Planner', 'The agent job', 'Builder', 'CI + Review', 'Ready', 'You']
   );
 });
 
@@ -206,24 +206,43 @@ test('the hand-over line shows only while work travels from one ghost to the nex
   }
 });
 
-test('the crane arm never folds while it points straight at the viewer', () => {
-  const S = CRANE_SHOULDER;
-  const stops: Pt[] = [CRANE_REST, ...SWING_FRONT, binSlot(0)];
-  let checked = 0;
-  for (let i = 0; i + 1 < stops.length; i++) {
-    const a = stops[i]!;
-    const b = stops[i + 1]!;
-    for (let k = 0; k <= 50; k++) {
-      const t = k / 50;
-      const wrist = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: CRANE_HOVER_Z };
-      const deg = (Math.atan2(wrist.y - S.y, wrist.x - S.x) * 180) / Math.PI;
-      if (Math.abs(deg - 45) >= 12) continue;
-      checked++;
-      const { bend } = armPose(wrist, S);
-      assert.ok(bend < 0.5, `folded (bend ${bend.toFixed(2)}) at ${deg.toFixed(0)}°, wrist ${wrist.x.toFixed(2)}, ${wrist.y.toFixed(2)}`);
+// Runs one issue from the bin to the belt, returning where the wrist went during each swing.
+function craneSwings(): { stage: string; wrist: { x: number; y: number; z: number } }[][] {
+  sim.reset();
+  const swings: { stage: string; wrist: { x: number; y: number; z: number } }[][] = [];
+  let last = '';
+  for (let i = 0; i < 40_000 && sim.pipeline.state === 'DISPATCH_PICK'; i++) {
+    sim.update();
+    if (sim.pipeline.state !== 'DISPATCH_PICK') break; // the drop's tick also sets the next swing going
+    const { stage } = sim.crane;
+    // Only the turn itself: before it the wrist is drawn in to the swing radius, which changes the bend.
+    const turning = Math.abs(Math.hypot(sim.crane.x - CRANE_SHOULDER.x, sim.crane.y - CRANE_SHOULDER.y) - CRANE_SWING_RADIUS) < 1e-9;
+    if ((stage !== 'TO_BIN' && stage !== 'TO_BELT') || !turning) {
+      last = '';
+      continue;
     }
+    if (stage !== last) swings.push([]);
+    last = stage;
+    swings.at(-1)!.push({ stage, wrist: { x: sim.crane.x, y: sim.crane.y, z: sim.crane.z } });
   }
-  assert.ok(checked > 0, 'the swing never points at the viewer');
+  return swings;
+}
+
+test('the crane turns on its column keeping the arm bent, through the floor in front of it', () => {
+  const swings = craneSwings();
+  assert.deepEqual(
+    swings.map((s) => s[0]!.stage),
+    ['TO_BIN', 'TO_BELT']
+  );
+  for (const swing of swings) {
+    const bends = swing.map(({ wrist }) => armPose(wrist, CRANE_SHOULDER).bend);
+    const spread = Math.max(...bends) - Math.min(...bends);
+    assert.ok(spread < 0.01, `${swing[0]!.stage}: the arm's bend changed by ${spread.toFixed(3)} during the swing`);
+    assert.ok(Math.min(...bends) > 0.5, `${swing[0]!.stage}: the arm straightened (bend ${Math.min(...bends).toFixed(2)})`);
+    // Round the front: through +y from the shoulder, never over the back wall.
+    assert.ok(swing.some(({ wrist }) => Math.abs(wrist.x - CRANE_SHOULDER.x) < 0.1 && wrist.y > CRANE_SHOULDER.y), `${swing[0]!.stage} never crossed the front`);
+    assert.ok(swing.every(({ wrist }) => wrist.y > CRANE_SHOULDER.y - 0.6), `${swing[0]!.stage} went behind the crane`);
+  }
 });
 
 function insidePoly(p: Pt, poly: Pt[]): boolean {
@@ -261,16 +280,57 @@ test('furnace smoke never drifts over the corner controller or the belt leaving 
 });
 
 test('the router stands beside the first belt, clear of it and of the crane swing', () => {
-  const swing: Pt[] = [CRANE_REST, ...SWING_FRONT, binSlot(0)];
+  // The wrist's path for every bin slot the crane lifts from (the backlog holds at most four issues).
+  const swing: Pt[] = [];
+  for (const queued of [1, 2, 3, 4]) {
+    sim.reset();
+    sim.backlog.splice(0, sim.backlog.length, ...Array.from({ length: queued }, (_, i) => ({ id: 200 + i })));
+    for (let i = 0; i < 40_000 && sim.pipeline.state === 'DISPATCH_PICK'; i++) {
+      sim.update();
+      swing.push({ x: sim.crane.x, y: sim.crane.y });
+    }
+  }
   for (const s of [ROUTER_SPOT.home, ROUTER_SPOT.work]) {
     for (const [dx, dy] of [[0, 0], [0.4, 0], [-0.4, 0], [0, 0.4], [0, -0.4]] as const) {
       assert.equal(beltAt(s.x + dx, s.y + dy), -1, `the router at ${s.x}, ${s.y} stands on a belt`);
     }
-    const d = Math.min(...swing.slice(0, -1).map((a, k) => distToSegment(s, a, swing[k + 1]!)));
+    const d = Math.min(...swing.map((w) => Math.hypot(w.x - s.x, w.y - s.y)));
     assert.ok(d >= 0.9, `the router at ${s.x}, ${s.y} stands under the crane's swing (${d.toFixed(2)} away)`);
   }
   sim.reset();
   assert.deepEqual([sim.agents.dispatcher.gx, sim.agents.dispatcher.gy], [ROUTER_SPOT.home.x, ROUTER_SPOT.home.y]);
+});
+
+test('the planner works on the outer side of the first corner, between it and the planning desk', () => {
+  for (const s of [PLANNER_SPOT.home, PLANNER_SPOT.work]) {
+    for (const [dx, dy] of [[0, 0], [0.4, 0], [-0.4, 0], [0, 0.4], [0, -0.4]] as const) {
+      assert.equal(beltAt(s.x + dx, s.y + dy), -1, `the planner at ${s.x}, ${s.y} stands on a belt`);
+    }
+    assert.ok(s.x > DESK.x2 && s.x < CORNER_CONTROLLER.x1, 'between the desk and the corner');
+    assert.ok(s.y >= DESK.y1 && s.y <= DESK.y2, 'level with the desk');
+  }
+  // Same x at home and at work, so walking between them never turns it round.
+  assert.equal(PLANNER_SPOT.home.x, PLANNER_SPOT.work.x);
+});
+
+test('the inspector blinks once at a ready PR and three times quickly at one with changes requested', (t) => {
+  t.mock.method(Math, 'random', () => 0.5);
+  sim.reset();
+  sim.world.bugArmed = true;
+  const blinks = new Map<string, number>();
+  let wasClosed = false;
+  let lensUp = true;
+  for (let i = 0; i < 40_000 && sim.world.merged === 0; i++) {
+    sim.update();
+    const { state, timer } = sim.pipeline;
+    const closed = sim.eyesClosed(state, timer);
+    if (closed && !wasClosed) blinks.set(state, (blinks.get(state) ?? 0) + 1);
+    if (state in sim.BLINKS && sim.agents.inspector.lens < 1) lensUp = false;
+    wasClosed = closed;
+  }
+  assert.deepEqual(Object.fromEntries(blinks), { QA_FAIL_HOLD: 3, QA_PASS_HOLD: 1 });
+  assert.ok(lensUp, 'the magnifier is at the eye through each verdict');
+  assert.equal(sim.agents.inspector.lens, 0, 'and lowered once the PR moves on');
 });
 
 test('from the pad the line is one straight belt to a second corner, then the last belt runs through the scanner to the tray', () => {
@@ -321,7 +381,24 @@ test('every machine and ghost is inside its own hover zone', () => {
     ['qa', mid(CORNER_2)],
     ['qa', [QA.x, QA.y]],
     ['qa', [INSPECTOR_SPOT.work.x, INSPECTOR_SPOT.work.y]],
-    ['shipping', mid(TRAY)]
+    ['shipping', mid(TRAY)],
+    ['user', [CAFE.table.x, CAFE.table.y]],
+    ['user', [CAFE.seat.x, CAFE.seat.y]]
   ];
   for (const [id, [x, y]] of expected) assert.equal(zoneAt(x, y), id, `${x}, ${y} should be in ${id}`);
+});
+
+test("the user's café table stands on open floor, clear of the belts and the crane's swing", () => {
+  for (const s of [CAFE.table, CAFE.seat]) {
+    for (const [dx, dy] of [[0, 0], [0.5, 0], [-0.5, 0], [0, 0.5], [0, -0.5]] as const) {
+      assert.equal(beltAt(s.x + dx, s.y + dy), -1, `${s.x}, ${s.y} is on a belt`);
+    }
+    assert.ok(Math.hypot(s.x - CRANE_SHOULDER.x, s.y - CRANE_SHOULDER.y) > 3.5 + 1, 'clear of the crane');
+    assert.ok(s.x > BIN.x2 + 1, 'clear of the bin');
+  }
+});
+
+test('the furnace highlight is one grid cell of floor round the furnace', () => {
+  const z = ZONES.find((zone) => zone.id === 'furnace')!;
+  assert.deepEqual([z.gx1, z.gy1, z.gx2, z.gy2], [FURNACE.x1 - 1, FURNACE.y1 - 1, FURNACE.x2 + 1, FURNACE.y2 + 1]);
 });
