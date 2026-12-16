@@ -5,13 +5,28 @@ Task 5.4 of the contracts plan (`docs/superpowers/plans/2026-12-01-factory-adopt
 adopter journey on a designated disposable repository, recorded as release evidence: installation, setup verification, one
 normal reviewed PR, one recoverable setup failure, and stop and resume.
 
-## Gate status: PENDING. A pre-release rehearsal ran in part; no trial has passed against a release.
+## Gate status: trials R1 to R5 PASSED against a published release (2026-12-04). Most per-file gates are still PENDING, and the release label is undecided.
+
+On 2026-12-04 the owner asked for the rehearsal on a new private repository, `adamwardecki/agent-factory-validation` (a
+two-function Node project with `npm ci` and `npm test`), set its `FACTORY_AI_TOKEN` and authorized the Claude subscription
+usage. It ran against the release CI published for the head of `main`: `v1.0.0-state3.1-141bc69`, commit
+`141bc6918ef1fa169d72dd8aa0713e86322456d0`. The evidence rows and the deviations are below; three things it found are under
+[Findings](#findings-from-the-release-rehearsal). The repository was left in dry run, with PRs #4 and #6 open.
+
+| Before the rehearsal | Evidence (2026-12-04) |
+| --- | --- |
+| 1 Published release | [Release run 47333925320](https://github.com/adamwardecki/agent-factory/actions/runs/47333925320) published the tag above as `github-actions[bot]`; `npm run check-published -- adamwardecki/agent-factory` is clean. Tags are `v<release.json version>-<short sha>`; the release label is still the placeholder |
+| 2 Designated repository and model usage | `agent-factory-validation`, designated and authorized by the owner |
+| 3 `sandbox` job and `actionlint` | both green on the release commit, [CI run 47333761532](https://github.com/adamwardecki/agent-factory/actions/runs/47333761532) |
+| 4 Only publishable records | run links, SHAs and times below |
+
+### The earlier pre-release rehearsal (2026-12-03)
 
 On 2026-12-03 the owner designated a new private repository, `adamwardecki/factory-rehearsal` (a two-function Node project
 with `npm ci` and `npm test`, created for this and holding no real work), and asked for the rehearsal there. It was run against
 **an unreleased commit**, `b256b1662daa12d329a8a119b5c310e83340ba80` (the PR #3 branch), pinned with `init --ref` from a clone
-of this repository, because there is no published release: the one-line installer refuses anything but a release tag, so it
-was not run. These rows are therefore not release evidence, and the gate stays PENDING until a published release is
+of this repository, because there was no published release then: the one-line installer refuses anything but a release tag, so it
+was not run. These rows are therefore not release evidence, and the gate stayed PENDING until a published release was
 rehearsed. The first rows (no credential yet) left the model steps BLOCKED; the owner then set `CLAUDE_CODE_OAUTH_TOKEN`, and
 the rows marked "with the credential" ran R2 to R5 again; for R1, `doctor` showed no error once the credential was set
 (15:07), which was its only deviation. The rehearsal found three factory bugs, each fixed on this branch and
@@ -66,6 +81,11 @@ One row per trial (add a row for each rerun). Times are UTC.
 | R4 Setup failure recovery (rerun with the credential) | `adamwardecki/factory-rehearsal` | `826cc25` (unreleased) | `ff2b7ca` (broken test), `37152c9` (revert) | failed [47134833863](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47134833863), fixed [47135325536](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47135325536) | 15:07:50 | 15:11:36 | `verify-setup --allow-model-usage` with the test broken on `main`: `verification-failed`, `failed: Test [tests-failed]`, models passed, nothing published (issues, PRs and branches unchanged). After the revert: `ready-dry-run` for the new binding | The two commits the trial calls for | PARTIAL (every expectation held, against an unreleased commit) |
 | R5 Stop and resume | `adamwardecki/factory-rehearsal` | `b256b16` (unreleased) | n/a | none | n/a | n/a | Not run: it needs an issue building, which needs `CLAUDE_CODE_OAUTH_TOKEN` | n/a | BLOCKED (no credential) |
 | R5 Stop and resume (with the credential) | `adamwardecki/factory-rehearsal` | `10f2d5d` (unreleased) | `3e37d6b` | pause [47190097603](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47190097603), refused build [47190086468](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47190086468), `/stop` router [47190242855](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47190242855), resume [47190489912](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47190489912), sweep [47190703973](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47190703973), `/retry` build [47190903008](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47190903008), second pause [47191037989](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47191037989), resume [47191389989](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47191389989), sweep [47191483481](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47191483481) | 19:51:41 | 21:08:33 | Issue #8 queued; `pause` ran the moment it showed `agent:building` (19:54:13) and reached **confirmed** (record rev 2). The build run had started at 19:54:13 with `FACTORY_PAUSED` already set, so it stopped at its first guard: prepare refused at 19:54:23, "the factory is paused", before the pause run concluded (19:54:32). `/stop` while paused blocked #8. `resume` (record rev 3) removed `FACTORY_PAUSED` and left `FACTORY_DRY_RUN` at `0` (its `updated_at` unchanged, 15:11:46); a sweep after it started no stage run for the stopped attempt. `/retry` started a **new** attempt, `mx7z9b1w` (the stopped one was `mx7z0rr1`). A second `pause`, sent while that attempt's agent step was running (confirmed, record rev 4, run concluded 19:59:45), stopped its publish at the first write: "Not writing (push): the factory is paused (paused)." at 20:00:13.9, although the job's `paused` input and `FACTORY_PAUSED` were both empty (read before the pause): the signed record stopped it. **Pause latency: 28 seconds** from the pause run's conclusion to the refusal, which is the time until the job's next write. The jobs API showed the failed `Publish stopped before it finished` step, the router read it as `publish-stopped` (nothing spent) and waited `RETRY_AFTER_MS` (one hour); the sweep dispatched at 21:02:42 restarted the build ([47202467440](https://github.com/adamwardecki/factory-rehearsal/actions/runs/47202467440)), and #8 reached `ready` at 21:08:33 with 0 failed runs (PR #9, not merged) | `pause`, `/stop`, `resume`, `/retry`, a second `pause` and `resume`, two sweeps dispatched by hand (the trial's steps; the schedule did not fire) | PARTIAL (every expectation held, against an unreleased commit) |
+| R1 Install (release) | `adamwardecki/agent-factory-validation` (private) | `v1.0.0-state3.1-141bc69` (`141bc69`) | `1f5a0f1` (before), `0a9f7ec` (install merge) | control init [47335364667](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47335364667); status [47335466840](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47335466840); install PR #1 | 2026-12-04 12:31:25 | 12:42:36 | The one-line installer opened one installation PR (#1: four callers, `factory.json`, `.gitignore`), created 13 labels, set `FACTORY_DRY_RUN=1` and generated `FACTORY_SIGNING_KEY`. `init --yes` before the merge wrote nothing: secrets and variables (with `updated_at`), labels, PRs, refs and issues were identical. All five `uses:` lines pin the full release SHA. After the merge `init --yes` created control issue #2 (rev 1) and set `FACTORY_CONTROL_ISSUE=2`; its only error was the missing credential, and once that was set `init --yes` reported complete, `doctor --status` had no error and the readiness was `verification-required`. Deviations: not a clean machine (counted as passed because the code that ran came only from the published download into an empty `FACTORY_HOME`; the platform matrix of `release-archive.md` gate 4 stays PENDING): a maintainer's Mac with Node 22.23.4, already signed in to `gh`; the wizard was driven with `expect`; a first run answered the final confirmation with the default No (a fault in the driver script) and changed nothing | Merged PR #1; the owner set `FACTORY_AI_TOKEN` (12:41:06) | PASSED |
+| R2 Environment and model verification (release) | `adamwardecki/agent-factory-validation` (private) | `v1.0.0-state3.1-141bc69` (`141bc69`) | `0a9f7ec`; later push `f628211` | without models [47336795712](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47336795712); with [47336949091](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47336949091) | 12:42:46 | 12:45:47 | Without `--allow-model-usage` (stdin not a terminal): `verification-partial`, models skipped. With it, as the queue user: the disclosure was printed before the dispatch, environment, both models and artifact passed, `ready-dry-run`. The variables and their `updated_at` were unchanged by both runs (a personal repository has no audit log, so this stands in for it). After a push to `main`, `doctor --status` read `verification-required` | The push (the trial's step) | PASSED |
+| R3 A normal reviewed PR (release) | `adamwardecki/agent-factory-validation` (private) | `v1.0.0-state3.1-141bc69` (`141bc69`) | `62ffa85`; PR head `1f32101`, then `b82b408` | plan [47337776468](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47337776468), build [47338138466](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47338138466), verify [47338404785](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47338404785), review [47338564657](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47338564657); PR #4 | 12:48:39 | 12:57:27 | Issue #3 (a README usage section) went from `agent:queued` (12:48:43) through planning, building, ci and in-review to `ready` (12:56:11) with no manual step. The PR was a draft until the bot marked it ready for review (12:56:10). The state comment and `status` said "Factory checks passed", named commit `1f32101` and said repository merge requirements are not assessed. After a push to the PR, `status` said the verification ran on `1f32101` and does not cover `b82b408`; the state comment was not rewritten, and still names only `1f32101`. Not merged | Activation by hand; queueing; the push to the PR (the trial's steps) | PASSED |
+| R4 Setup failure recovery (release) | `adamwardecki/agent-factory-validation` (private) | `v1.0.0-state3.1-141bc69` (`141bc69`) | `bf1c745` (broken test), `62ffa85` (revert) | failed [47337291262](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47337291262); fixed [47337510543](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47337510543) | 12:45:48 | 12:48:31 | With the baseline test broken: `verification-failed`, `failed: Test [tests-failed]`, models passed; no stage or router run, issue, PR or branch followed. After the revert: `ready-dry-run` for the new binding. Run before R3, while still in dry run | The breaking commit and its revert (the trial's steps) | PASSED |
+| R5 Stop and resume (release) | `adamwardecki/agent-factory-validation` (private) | `v1.0.0-state3.1-141bc69` (`141bc69`) | `62ffa85` | plan [47339175779](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47339175779), refused build [47339486863](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47339486863), pause [47339618696](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47339618696), stop [47339864649](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47339864649), resume [47339990760](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47339990760), sweep [47340076958](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47340076958), retry [47340145870](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47340145870), build [47340208600](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47340208600), verify [47340501901](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47340501901), review [47340648779](https://github.com/adamwardecki/agent-factory-validation/actions/runs/47340648779); PR #6 | 12:57:41 | 13:09:22 | Issue #5: `pause` sent while the build agent ran was confirmed (rev 2; run concluded 13:01:10). The publish job refused its first write at 13:01:28.7, "Not writing (push): the factory is paused (paused).", with its `paused` input and `FACTORY_PAUSED` empty: **pause latency 19 seconds**. `/stop` while paused blocked the issue. `resume` (rev 3) removed `FACTORY_PAUSED` and left `FACTORY_DRY_RUN` at `0` with the same `updated_at`. A sweep started no stage run and no branch for the stopped attempt `mx8zqu0e`. `/retry` started attempt `mx8zwgso`, which reached `ready` at 13:09:22. While paused, `status` advised setting dry run before resuming (its wording for any paused live factory); the trial resumed live | `pause`, `/stop`, `resume`, `/retry` (the trial's steps); one sweep dispatched by hand | PASSED |
 
 Measured from the trial's own timestamps and reports (the factory has no telemetry service): installation completion
 (yes or no), minutes from first install command to `ready-dry-run`, minutes from `agent:queued` to `ready`, the number of
@@ -84,79 +104,117 @@ manual interventions, and the failure categories seen. From the 2026-12-03 pre-r
 - Failure categories seen: `tests-failed`, `probe-failed`, `credential-refused`, `step-failed`, `prepare-refused`,
   `publish-stopped`.
 
+From the 2026-12-04 release rehearsal:
+
+- Installation completed: yes, with the one-line installer.
+- First install command to `ready-dry-run`: 13 minutes 21 seconds (12:31:25 to 12:44:46), about 6 of them waiting for the
+  owner to set the credential.
+- `agent:queued` to `ready`: 7 minutes 28 seconds for issue #3; 11 minutes 41 seconds for issue #5, with the pause, stop,
+  resume and retry (5 minutes 16 seconds from `/retry`).
+- Pause latency: 19 seconds, from the pause run's conclusion to the running job's refused write.
+- Manual interventions: the install merge, the credential (owner), activation, the trials' own commits, pushes and
+  commands, and one sweep dispatched by hand. No factory fix and no upgrade was needed.
+- Failure categories seen: a missing credential (`doctor`), `tests-failed`, `publish-stopped`.
+
+## Findings from the release rehearsal
+
+1. **A finished setup run can be missing from the listing the CLI reads.** Run 47341743273 (`--no-wait`, a full pass) was
+   still absent from `runs?status=completed&branch=main&event=workflow_dispatch` at 13:36, 21 minutes after it completed,
+   though the unfiltered listing had it. `latestEvidence` already checks each run's status itself, so only the query's
+   `status=completed` depends on GitHub's filter. `status` and `doctor` reported the previous run (a failure) until a newer run was dispatched.
+   `latestEvidence` (`cli/verify-setup.ts`) promises never to put an older run in the newest one's place; in the reverse
+   case, an omitted failure behind an older pass with the same binding would read as ready. Not fixed here
+   (`setup-verification.md` gates 17 and 21).
+2. **Each probe's `modelUsage` also lists `claude-haiku-5-5`** beside the configured model, with no token counts in the
+   log, so whether it was billed is not shown. The disclosure speaks of one request per configured model (`setup-verification.md` gate 1).
+3. **No scheduled sweep ran** in the repository between the install merge (12:33) and 13:36.
+
+## Per-file gates run after the rehearsal (2026-12-04)
+
+The owner then asked for every gate that disposable repositories allow. Most ran in a new private repository,
+`adamwardecki/agent-factory-gates`, which holds only a dummy AI credential, so nothing there spent model usage; each result
+is recorded against its gate in the file it belongs to. **Not yet run** includes the Python and
+older-Node verify runs, the lint-failure run, the clean-machine installer matrix and most of configuration version 2; the
+index below lists every open row. **Not possible there:** gates that need a second GitHub account, a
+change to the factory repository (annotated or moved tags, a fork, injected faults), rulesets, a fine-grained token, or
+waiting for a platform event.
+
+One correction came out of it: `init` rechecks the default branch only when the plan makes the install branch. With the
+install PR already open and only a label to create, a commit on `main` between plan and apply caused no replan
+(`install-apply.md`, known limits).
+
+A later batch the same day ran the control and upgrade gates that need no model, in `adamwardecki/agent-factory-gates` and a
+second new private repository, `adamwardecki/agent-factory-legacy` (dummy credentials, a pre-manifest install). Two upgrade
+gates **failed** when observed:
+
+- **Allowed-actions policy** (`upgrade-compatibility.md` 6): `doctor` passed a policy under which GitHub refused the agent
+  job, because it does not ask for `oven-sh/setup-bun`, which `claude-code-action` uses; and it reported the factory's own
+  workflow references as refused where GitHub admits them for a repository with the same owner as the factory.
+- **`set-dry-run` before the merge** (`upgrade-compatibility.md` 10): it did not refuse an unmerged upgrade, though the runbook
+  and the design say it needs the callers merged; the unit test passed only by supplying a report from the new release, which a
+  real unmerged upgrade cannot produce. The CLI now refuses while an upgrade pull request is open (new test; rechecked live
+  2026-12-16). The row stays PENDING until a release carries the fix.
+
+`upgrade-compatibility.md` 4 also reads more loosely than the CLI behaves: after the cancelled run ends, the upgrade stays
+refused until `/stop` blocks the attempt.
+
+A last batch used model calls in `adamwardecki/agent-factory-validation`: planner outcomes, a blocking review and its fix,
+hostile `.factory/` files, a verify run with every check, and stop, pause and cancel around real build runs. The repository
+was restored and verified again afterwards (run 47442400529), in dry run. Seen on the way, and in no gate: a `factory.json`
+the parser rejects makes a `/retry` do nothing visible; the router run succeeds and only its log says `Config error`
+(run 47438196701).
+
 ## Maintainer decisions needed before a release
 
 | Decision | State |
 | --- | --- |
-| Publish a release with `agent-factory.tar.gz` and its checksum (`docs/validation/release-archive.md` gate 1) before merging `install.sh` to `main` | not done |
-| The **tag naming convention**: `doctor` tries the manifest `version` with or without a leading `v`; nothing else defines it | undefined |
+| Publish a release with `agent-factory.tar.gz` and its checksum (`docs/validation/release-archive.md` gate 1) before merging `install.sh` to `main` | done: `.github/workflows/release.yml` publishes each green commit on `main`; gate 1 passed 2026-12-04 |
+| The **tag naming convention**: `doctor` tries the manifest `version` with or without a leading `v` | `release.yml` tags `v<version>-<short sha>`, which `doctor`'s moved-tag check never reads |
 | The **release label** in `release.json` (`1.0.0-state3.1`) | a placeholder |
 | **Gate 24**: accept the unsandboxed agent install (and record who did), or move it into the sandbox (`docs/validation/environment-v2.md`) | OPEN |
-| `setup-verification` must not ship before `docs/validation/setup-verification.md` gates 1 to 8 pass | not run |
+| `setup-verification` must not ship before `docs/validation/setup-verification.md` gates 1 to 8 pass | **not held**: the published releases list the capability; of gates 1 to 8, gates 2, 4, 5 and 7 have passed |
 | Advertising configuration version 2 (`configVersions: [1, 2]`) waits for the Linux sandbox job to be green and the version-2 gates to hold | not advertised |
 | Whether to add a signature or an independent trust root to releases (today the checksum is integrity only) | not decided |
 
 ## PENDING gate index
 
 Generated by reading every other file in this directory; `tests/adoption.test.ts` recomputes it from those files and fails when
-this index drifts, so a gate that is later run must be updated in its own file and here. The rehearsal trials above (five, none
-passed against a release) are counted separately and are not in these totals.
+this index drifts, so a gate that is later run must be updated in its own file and here. The rehearsal trials above (five, all
+passed against a release on 2026-12-04) are counted separately and are not in these totals.
 
 | File | PENDING | OPEN | Note |
 | --- | --- | --- | --- |
 | `control-reader.md` | 0 | 0 | gate FAILED (2026-12-02): a workflow token cannot read the variable; superseded by the signed control record, so not a PENDING gate |
-| `control-record.md` | 29 | 0 | gates 3 and Q PASSED (2026-12-03 rehearsal) |
-| `environment-normalization.md` | 8 | 0 |  |
-| `environment-v2.md` | 23 | 1 | gate 24 is OPEN: a maintainer decision (agent-stage install unsandboxed), not a live trial |
-| `install-apply.md` | 12 | 0 |  |
-| `release-archive.md` | 8 | 0 |  |
-| `setup-verification.md` | 20 | 0 | gates 2 and 16 PASSED (2026-12-03 rehearsal) |
-| `structured-outputs.md` | 14 | 0 |  |
-| `upgrade-compatibility.md` | 10 | 0 |  |
-| **Total** | **124** | **1** | |
+| `control-record.md` | 12 | 0 | gates 1 to 5, C, D, E, G, J to N, P, Q, T, V and R (failure steps) PASSED |
+| `environment-normalization.md` | 5 | 0 | gates 1, 4 and 6 PASSED |
+| `environment-v2.md` | 17 | 1 | gates 1, 3 and 16 to 19 PASSED; gate 24 is OPEN: a maintainer decision (agent-stage install unsandboxed), not a live trial |
+| `install-apply.md` | 3 | 0 | gates 1, 2, 4 to 8, 10 and 11 PASSED |
+| `release-archive.md` | 4 | 0 | gates 1, 2, 5 and 8 PASSED |
+| `setup-verification.md` | 11 | 0 | gates 2, 4, 5, 7, 9 to 14 and 16 PASSED; 17 and 21 have a failed observation |
+| `structured-outputs.md` | 10 | 0 | gates 1, 2, 9 and 10 PASSED |
+| `upgrade-compatibility.md` | 6 | 0 | gates 2, 5, 8 and 9 PASSED; 6 has a failed observation; 10 failed and is fixed, awaiting a release |
+| **Total** | **68** | **1** | |
 
 | File | Gate | What it checks | Status |
 | --- | --- | --- | --- |
-| `control-record.md` | 1 | GITHUB_TOKEN with issues: write creates the control issue and its comments; | PENDING |
-| `control-record.md` | 2 | Whether the Actions token can comment on a locked issue, and lock one | PENDING |
-| `control-record.md` | 4 | GraphQL comments(last:100, before:) paging on a real issue with more than 100 comments | PENDING |
-| `control-record.md` | 5 | Comment-listing rate use per guard | PENDING |
 | `control-record.md` | A | Authority metadata in a dispatched reusable workflow is what router/control-main.ts assumes | PENDING |
 | `control-record.md` | B | The collaborator permission lookup works at contents: read, issues: write (the pause fallback) | PENDING |
-| `control-record.md` | C | GraphQL returns the bot's author as github-actions / Bot under the Actions token | PENDING |
-| `control-record.md` | D | A refused or failed request concludes the run failure, and a rerun is refused | PENDING |
-| `control-record.md` | E | Two quick dispatches are serialised and their revisions strictly increase | PENDING |
 | `control-record.md` | F | Task 1.2: a pause and a /stop between two writes of a real stage run stop the second write (sandbox trial, below) | PENDING |
-| `control-record.md` | G | Task 1.2: the router reads its own state comment back right after writing it (the expected-state compare depends on it) | PENDING |
 | `control-record.md` | H | Task 1.2: the request cost of one guard (control, comments, editors, three contents reads) times the writes of a stag... | PENDING |
 | `control-record.md` | I | Task 1.2: job.workflow_sha as a step input of a reusable workflow equals the commit its caller pins, so a fresh insta... | PENDING |
-| `control-record.md` | J | Task 1.2: while paused, a router run woken by a real /stop comment persists the blocked state and cancels; | PENDING |
-| `control-record.md` | K | Task 1.3: the report artifact uploads from the reusable workflow, lists on the caller's run, and the zip the CLI down... | PENDING |
-| `control-record.md` | L | Task 1.3: the run object has the fields fetchControlReport checks, with these values (display_title = the caller's ru... | PENDING |
-| `control-record.md` | M | Task 1.3: actions: read is enough for the status report's run listing, and contents: read for the PR branch heads, at... | PENDING |
-| `control-record.md` | N | Task 1.3: dispatch to run-visible latency under queue: max, against the CLI's bounds (2 minutes to appear, 15 to finish) | PENDING |
 | `control-record.md` | O | Task 1.3: pause --cancel-active cancels real queued and in-progress stage runs, and reports a cancellation failure ap... | PENDING |
-| `control-record.md` | R | Task 1.4: the jobs API lists exactly the named top-level steps router/failure.ts reads (a composite action is one ste... | PENDING |
 | `control-record.md` | S | Task 1.4: a job that runs out of time concludes cancelled (so a timeout blocks with the run link instead of being ret... | PENDING |
-| `control-record.md` | T | Task 1.4: a prepare that exits 0 with refused=true exposes it as the composite output, the Prepare refused to start s... | PENDING |
 | `control-record.md` | U | Task 1.4: an agent output that breaks its contract exits the publish step 0 with contract-failed=true, the Output fai... | PENDING |
-| `control-record.md` | V | Task 1.4: the run object carries id, run_attempt and head_sha as runSnapshot reads them; | PENDING |
 | `control-record.md` | W | Task 1.4: a runner that cannot start a job fails the Set up job step (the only infrastructure signal besides the usag... | PENDING |
 | `control-record.md` | X | Task 1.4: against the real bridge release, a version-2 state comment is left alone by the bridge router, refused by i... | PENDING |
 | `control-record.md` | Y | Task 1.5: the authorized-sandbox stop-between-writes trial (gate F's procedure, run on the release that renders the n... | PENDING |
 | `control-record.md` | R | rotate-key --now with an issue in flight, then resume --reseal (sandbox): the new control chain is written and confirmed, the unpaused record needs the approve role, the in-flight issue is blocked key-rotated, a second run writes no second chain | PENDING |
-| `control-record.md` | P | Task 1.3: a legacy install upgraded through upgrade gets the control caller at the same pin, and a release that guard... | PENDING |
-| `environment-normalization.md` | 1 | A verify run on a Node repository (version 1 config, install, typecheck, lint, test): the job's steps are named Set u... | PENDING |
 | `environment-normalization.md` | 2 | The same run with a Python-only repository and with a repository whose toolchain.node is older than 22 (for example 1... | PENDING |
 | `environment-normalization.md` | 3 | A failing lint and a failing test each fail only their own named step with the command's exit status, and router/fail... | PENDING |
-| `environment-normalization.md` | 4 | A repository with no lint or typecheck command: those steps pass with a ::notice:: saying they were skipped | PENDING |
 | `environment-normalization.md` | 5 | A version-1 pip install -r requirements.txt repository: the Install step shows the ::warning:: about reproducibility... | PENDING |
-| `environment-normalization.md` | 6 | The composite ./.factory-src/actions/environment step in the verify job and in the agent job's agent-setup (scrub sta... | PENDING |
 | `environment-normalization.md` | 7 | A build and a fix stage on a repository whose default branch lockfile differs from the PR branch's: the dependencies... | PENDING |
 | `environment-normalization.md` | 8 | A command that writes a forged result file and exits non-zero (the case tests/environment.test.ts covers with the sta... | PENDING |
-| `environment-v2.md` | 1 | scripts/sandboxed.sh --setup <script> under real bubblewrap on GitHub-hosted Ubuntu: bwrap accepts --ro-bind $RUNNER_... | PENDING |
-| `environment-v2.md` | 2 | A setup script that tries to write into its own directory, to replace a sibling, to remount, or to write $RUNNER_TEMP... | PENDING |
-| `environment-v2.md` | 3 | A setup script that reads /proc/1/environ, the parent's environment and $RUNNER_TEMP finds no credential, signing key... | PENDING |
+| `environment-v2.md` | 2 | A setup script that tries to write into its own directory, to replace a sibling, to remount, or to write $RUNNER_TEM... | PENDING |
 | `environment-v2.md` | 4 | An install step that replaces the configured working directory (or one of its ancestors) with a symbolic link before... | PENDING |
 | `environment-v2.md` | 5 | materializeSetup in a job that has the baseline commit's objects: the copy equals the baseline blob when the PR head... | PENDING |
 | `environment-v2.md` | 6 | A version-2 monorepo (workingDirectory: packages/app) passes setup verification and an ordinary verify run on GitHub,... | PENDING |
@@ -169,48 +227,22 @@ passed against a release) are counted separately and are not in these totals.
 | `environment-v2.md` | 13 | A version-2 repository with npm install (and with unhashed pip) as its install command is rejected by prepare for bui... | PENDING |
 | `environment-v2.md` | 14 | The prepare job's runtime and size on a large repository with fetch-depth: 0 stays within its 10 minute limit | PENDING |
 | `environment-v2.md` | 15 | The environment output of the prepare job reaches the publish action intact (a one-line JSON value of the size of a r... | PENDING |
-| `environment-v2.md` | 16 | The sandbox job of .github/workflows/ci.yml is green: bubblewrap provisioned by actions/environment on ubuntu-latest,... | PENDING |
-| `environment-v2.md` | 17 | The hostile fixture's assertions hold under real bubblewrap: /proc/1/environ holds at most PATH; | PENDING |
-| `environment-v2.md` | 18 | --ro-bind /dev/null <socket> over /var/run/docker.sock, /run/docker.sock, /run/containerd/containerd.sock and /run/po... | PENDING |
-| `environment-v2.md` | 19 | actions/setup-node v7.1.0 accepts package-manager-cache: false (actionlint 1.7.12 accepts the input; | PENDING |
 | `environment-v2.md` | 20 | run-environment.ts install in the verify job on a hosted runner: npm install --global npm@<exact> (and python3 -m pip... | PENDING |
 | `environment-v2.md` | 21 | The agent job: Set up the factory runtime and Locate the factory runtime before the repository's runtime, agent-insta... | PENDING |
 | `environment-v2.md` | 22 | The verify job's gated-head checkout with fetch-depth: 0 holds base-sha, and its cost on a large repository stays wit... | PENDING |
 | `environment-v2.md` | 23 | Setup verification of a version-2 repository whose install is npm install reports install-not-frozen, runs no environ... | PENDING |
 | `environment-v2.md` | 24 | Open decision. | OPEN |
-| `install-apply.md` | 1 | POST /git/commits with parents: [] and the default branch's tree is accepted, and POST /git/refs with ref: refs/facto... | PENDING |
-| `install-apply.md` | 2 | Creating the same ref again answers 422, and GET /git/ref/factory/install-lock (no heads/) returns the ref and its co... | PENDING |
 | `install-apply.md` | 3 | Creating the lock ref fires no workflow, is not blocked by a ruleset or branch rule that targets all refs, and does n... | PENDING |
-| `install-apply.md` | 4 | DELETE /git/refs/factory/install-lock removes it (204), and the recovery command in the diagnostic, gh api -X DELETE... | PENDING |
-| `install-apply.md` | 5 | POST /pulls for a head that already has an open PR answers 422, after which GET /pulls?head=<owner>:factory/install&s... | PENDING |
-| `install-apply.md` | 6 | GET /pulls/{n} returns state and head.ref, and GET /pulls/{n}/files returns filename for each changed path, paged | PENDING |
-| `install-apply.md` | 7 | PUT /contents/{path} with a stale blob sha answers 409 or 422, and without a sha for a path that exists answers 422 (... | PENDING |
-| `install-apply.md` | 8 | A branch created at the default branch's commit from the plan (POST /git/refs with that sha) is accepted whether or n... | PENDING |
 | `install-apply.md` | 9 | gh secret set reads the value from stdin and never echoes it on failure (an invalid repository, a missing scope); | PENDING |
-| `install-apply.md` | 10 | Two init runs started together on a repository with no install converge: one branch, one PR, one FACTORY_SIGNING_KEY... | PENDING |
-| `install-apply.md` | 11 | A run killed (Ctrl-C) while it holds the lock leaves the ref; | PENDING |
 | `install-apply.md` | 12 | An edit to the default branch between plan and apply (a commit by another user) gives status replan with no write on... | PENDING |
-| `release-archive.md` | 1 | npm run package-release on the release commit, then a GitHub release for its tag with exactly the two files attached... | PENDING |
-| `release-archive.md` | 2 | https://github.com/<repo>/releases/latest answered by curl -fsSLI -o /dev/null -w '%{url_effective}' ends in /release... | PENDING |
 | `release-archive.md` | 3 | GET https://api.github.com/repos/<repo>/commits/<tag> with Accept: application/vnd.github.sha and no credential answe... | PENDING |
 | `release-archive.md` | 4 | A clean machine (no clone of this repository) with Node 22.18 and 24, macOS and Linux: curl -fsSL .../install.sh \/ b... | PENDING |
-| `release-archive.md` | 5 | --ref <older release tag> installs that release and current moves to it; | PENDING |
 | `release-archive.md` | 6 | A fork: publish the release in a fork, run with --factory <fork>/agent-factory; | PENDING |
 | `release-archive.md` | 7 | GET /repos/<factory>/commits/<tag> (the CLI's resolution) answers with the full SHA for a lightweight tag, an annotat... | PENDING |
-| `release-archive.md` | 8 | Full disposable-repository install from the published archive (roadmap acceptance 4 and 10): installation PR opened,... | PENDING |
 | `setup-verification.md` | 1 | anthropics/claude-code-action (the SHA stage.yml pins) runs in the probe job with no checkout and no git directory, p... | PENDING |
 | `setup-verification.md` | 3 | The action does not print or summarise the model's reply beyond what the single word "ok" is: no GITHUB_STEP_SUMMARY... | PENDING |
-| `setup-verification.md` | 4 | The error text for an unavailable model (a name in factory.json models that does not exist, or that the credential ca... | PENDING |
-| `setup-verification.md` | 5 | An invalid credential, and a repository with no CLAUDE_CODE_OAUTH_TOKEN secret: with the secret unset in the caller's... | PENDING |
 | `setup-verification.md` | 6 | A probe that exceeds its five minutes: how GitHub reports it. | PENDING |
-| `setup-verification.md` | 7 | Matrix job names inside a reusable workflow: the report reads the probe legs as <caller job> / probe (<model>) and th... | PENDING |
 | `setup-verification.md` | 8 | Rerun actors: github.actor stays the original dispatcher and github.triggering_actor is the person who reran. | PENDING |
-| `setup-verification.md` | 9 | A non-queue administrator dispatches with allow_model_usage=true: the probe does not start, the report carries probe-... | PENDING |
-| `setup-verification.md` | 10 | Paused: with a signed pause record, a setup dispatch fails prepare at The factory is paused and uploads no report. | PENDING |
-| `setup-verification.md` | 11 | A baseline repository whose test fails on the default branch: Test is the failed step, the report says tests-failed,... | PENDING |
-| `setup-verification.md` | 12 | The default branch moves between dispatch and the report: the report's binding.sourceSha is the commit prepare resolv... | PENDING |
-| `setup-verification.md` | 13 | The credentialUpdatedAt field: the workflow's token cannot read GET /repos/{repo}/actions/secrets/CLAUDE_CODE_OAUTH_T... | PENDING |
-| `setup-verification.md` | 14 | The report job's Download the fixture step with continue-on-error: a deleted or missing fixture artifact yields artif... | PENDING |
 | `setup-verification.md` | 15 | Node and Python baseline trials on disposable repositories (the slice's exit condition: fresh Node and Python sandbox... | PENDING |
 | `setup-verification.md` | 17 | The runs listing filters branch=<default>&status=completed&event=workflow_dispatch and orders as the CLI assumes (it... | PENDING |
 | `setup-verification.md` | 18 | GET /repos/{repo}/actions/secrets lists updated_at for CLAUDE_CODE_OAUTH_TOKEN to the CLI's credential, in the ...Z f... | PENDING |
@@ -218,27 +250,19 @@ passed against a release) are counted separately and are not in these totals.
 | `setup-verification.md` | 20 | A refused run (paused, a rerun by someone else, mixed pins) really ends with no report and the jobs API names the fai... | PENDING |
 | `setup-verification.md` | 21 | factory verify-setup end to end against the designated disposable repository, as a configured queue user with --allow... | PENDING |
 | `setup-verification.md` | 22 | The interactive prompt (Run the model probe too? [y/N]) at a real terminal, and a pipe or CI run without --allow-mode... | PENDING |
-| `structured-outputs.md` | 1 | A real planner, started under contract 2, writes plan.json and plan.md that the publisher accepts, for each of the th... | PENDING |
-| `structured-outputs.md` | 2 | A real reviewer under contract 2 writes review.json and review.md; | PENDING |
 | `structured-outputs.md` | 3 | Build and fix under contract 2 write completion.json after the bundle; | PENDING |
 | `structured-outputs.md` | 4 | A symlink named plan.json (or review.json, completion.json) in the uploaded factory-out artifact reaches the publish... | PENDING |
 | `structured-outputs.md` | 5 | A rendered brief and a rendered review of the largest allowed size (60,000 characters before the attempt line and the... | PENDING |
 | `structured-outputs.md` | 6 | The factory:result comment, with @ and # escaped in its JSON, notifies no one and links nothing when GitHub renders t... | PENDING |
 | `structured-outputs.md` | 7 | GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT reach the publish action's step without being passed (a composite action's run s... | PENDING |
 | `structured-outputs.md` | 8 | A contract failure under contract 2 changes nothing on GitHub, and the workflow's named step reads it as an output-co... | PENDING |
-| `structured-outputs.md` | 9 | A repository that commits .factory/output-contract (a file holding the other value, a symlink, a directory) and .fact... | PENDING |
-| `structured-outputs.md` | 10 | The plan job downloads factory-in now (it did not before): the artifact exists for every stage, including one whose p... | PENDING |
 | `structured-outputs.md` | 11 | A v2 attempt end to end: the router saves state 3 with its protocol, the stage's prepare outputs output-version=2 and... | PENDING |
 | `structured-outputs.md` | 12 | A caller PR merged by hand between dispatch and prepare: prepare sets pin-mismatch (a mismatched release or contract... | PENDING |
 | `structured-outputs.md` | 13 | The verify workflow's prepare, now given factory-sha, passes on a healthy install and fails its pin step on a mixed pin | PENDING |
 | `structured-outputs.md` | 14 | A 2-to-3 upgrade in a disposable repository: a healthy state-1 issue survives (the plan does not strand it), and one... | PENDING |
 | `upgrade-compatibility.md` | 1 | upgrade <tag> --plan against the real GitHub resolves the tag once to a full SHA (annotated and lightweight tags, and... | PENDING |
-| `upgrade-compatibility.md` | 2 | The real control workflow's status report includes recordVersion for each in-flight issue (this release's inspectIssu... | PENDING |
 | `upgrade-compatibility.md` | 3 | A 2-to-3 upgrade in a disposable repository, following the printed steps in order: pause, /stop each active issue, pa... | PENDING |
 | `upgrade-compatibility.md` | 4 | With a run active (a real stage run in progress), upgrade refuses, naming the run; | PENDING |
-| `upgrade-compatibility.md` | 5 | A caller PR merged by hand while a state-3 attempt runs: the next prepare of the old or the new release stops it with... | PENDING |
 | `upgrade-compatibility.md` | 6 | The allowed-actions policy of a repository that allows only the exact pinned SHAs (patterns_allowed of owner/repo/.gi... | PENDING |
 | `upgrade-compatibility.md` | 7 | GET /repos/<factory>/commits/<tag> for the tag named after the pinned release's manifest version (with and without a... | PENDING |
-| `upgrade-compatibility.md` | 8 | A downgrade from this release to the state-2 release is refused while a state-3 attempt exists, and accepted once non... | PENDING |
-| `upgrade-compatibility.md` | 9 | A pre-manifest pin (a release with no release.json) is read as inferred, and an upgrade from it to a release that wri... | PENDING |
 | `upgrade-compatibility.md` | 10 | set-dry-run after the merge: with the factory paused and the callers merged it sets FACTORY_DRY_RUN=1 and nothing else; | PENDING |

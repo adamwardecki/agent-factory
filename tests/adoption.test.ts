@@ -19,7 +19,7 @@
 //      tests/guard-fixtures.ts, where the control record is injected (its reader is covered by tests/control-record.test.ts).
 //      So "pause stops the next write" is proven at the real guard, and "the CLI's pause is what sets that record" is the
 //      fakes' agreement, not a platform observation.
-// What this does not show: how GitHub, the sandbox or Claude behave. Every live gate is still PENDING
+// What this does not show: how GitHub, the sandbox or Claude behave. Most live gates are still PENDING
 // (docs/validation/adoption-release.md).
 //
 // The last tests check the documentation against the code: the commands and flags the docs name against the CLI's usage text,
@@ -384,7 +384,7 @@ test('the runbook covers every failure code with its recovery action text, and e
 
 test('the docs do not claim a live gate passed, and no rehearsal trial claims a pass without a release', () => {
   const plan = read('docs/validation/adoption-release.md');
-  assert.match(plan, /Gate status: PENDING\. A pre-release rehearsal ran in part; no trial has passed against a release/);
+  assert.match(plan, /Gate status: trials R1 to R5 PASSED against a published release \(2026-12-04\)\. Most per-file gates are still PENDING/);
   const evidence = plan.slice(plan.indexOf('## Evidence'), plan.indexOf('## Maintainer decisions'));
   const trials = evidence.split('\n').filter((l) => /^\| R[1-9] /.test(l));
   // One row per trial, and one more per rerun.
@@ -394,7 +394,12 @@ test('the docs do not claim a live gate passed, and no rehearsal trial claims a 
     assert.equal(c.length, 10, `${c[0]}: ten cells`);
     const [, , release = '', , runs = '', , , , , status = ''] = c;
     // A trial run against an unreleased commit is at most PARTIAL; a PASS needs a published release.
-    assert.match(status, /^(PENDING|PARTIAL|BLOCKED)\b/, `${c[0]}: ${status}`);
+    assert.match(status, /^(PENDING|PARTIAL|BLOCKED|PASSED)\b/, `${c[0]}: ${status}`);
+    if (status.startsWith('PASSED')) {
+      assert.match(release, /`v[0-9][^`]*-[0-9a-f]{7}`/, `${c[0]}: a passed trial names its release tag`);
+      assert.doesNotMatch(release, /unreleased/, `${c[0]}: a passed trial ran against a release`);
+      assert.match(runs, /https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+/, `${c[0]}: a passed trial links its runs`);
+    }
     if (status.startsWith('PARTIAL')) {
       assert.match(release, /unreleased/, `${c[0]}: a partial trial names its unreleased commit`);
       assert.match(runs, /https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+/, `${c[0]}: a partial trial links its runs`);
@@ -445,10 +450,19 @@ test('the PENDING gate index equals the validation files it was generated from',
   assert.match(index, new RegExp(`\\| \\*\\*Total\\*\\* \\| \\*\\*${pending}\\*\\* \\| \\*\\*${open}\\*\\* \\|`), 'the totals row');
   // Every gate row is PENDING or OPEN except the few a live run passed, and those are exactly these, each with the run that
   // shows it. When one is run, its file, the index and this list change together.
-  assert.ok(pending > 100, 'a large record of unrun gates');
+  assert.ok(pending > 50, 'a large record of unrun gates');
   assert.equal(open, 1, 'gate 24 of environment-v2.md is the one open decision');
   assert.match(plan, /control-reader\.md. \| 0 \| 0 \| gate FAILED/);
-  const PASSED = ['control-record.md 3', 'control-record.md Q', 'setup-verification.md 16', 'setup-verification.md 2'];
+  const PASSED = [
+    ...['1', '2', '3', '4', '5', 'C', 'D', 'E', 'G', 'J', 'K', 'L', 'M', 'N', 'P', 'Q', 'R', 'T', 'V'].map((g) => `control-record.md ${g}`),
+    ...['1', '4', '6'].map((g) => `environment-normalization.md ${g}`),
+    ...['1', '3', '16', '17', '18', '19'].map((g) => `environment-v2.md ${g}`),
+    ...['1', '2', '4', '5', '6', '7', '8', '10', '11'].map((g) => `install-apply.md ${g}`),
+    ...['1', '2', '5', '8'].map((g) => `release-archive.md ${g}`),
+    ...['2', '4', '5', '7', '9', '10', '11', '12', '13', '14', '16'].map((g) => `setup-verification.md ${g}`),
+    ...['1', '2', '9', '10'].map((g) => `structured-outputs.md ${g}`),
+    ...['2', '5', '8', '9'].map((g) => `upgrade-compatibility.md ${g}`),
+  ];
   const passed: string[] = [];
   for (const f of files) {
     const text = read(`docs/validation/${f}`);
@@ -460,7 +474,8 @@ test('the PENDING gate index equals the validation files it was generated from',
       // Any status that claims a pass, however it is spelled.
       if (!/^(pass|done)/i.test(status)) continue;
       assert.match(status, /^PASSED\b/, `${f} gate ${c[1]}: a pass is written PASSED`);
-      assert.match(status, /\b\d{11}\b/, `${f} gate ${c[1]}: a passed gate names the run that shows it`);
+      // A call the CLI makes has no workflow run: such a pass says so and names the commit GitHub showed.
+      assert.match(status, /\b\d{11}\b|^PASSED \(observed from the CLI\b.*\b[0-9a-f]{40}\b/, `${f} gate ${c[1]}: a passed gate names the run that shows it`);
       passed.push(`${f} ${c[1]}`);
     }
   }
