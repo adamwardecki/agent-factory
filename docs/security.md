@@ -1,9 +1,10 @@
 # Security and trust model
 
 What the factory protects, from whom, and where it deliberately does not. Everything here describes the code and tests in
-this checkout. **Almost no live gate of the adoption work has passed**: a pre-release rehearsal (2026-12-03, unreleased commit) passed a few,
-the one probe of the pause variable failed and was replaced by the signed control record, every other gate is PENDING, and gate 24
-is an open decision. That GitHub's platform behaves as these designs assume (token permissions, the
+this checkout. **Most live gates of the adoption work have not passed**: rehearsals on 2026-12-03 (unreleased) and 2026-12-04 (a published release) passed some,
+as did later gate runs. The probe of the pause variable failed and was replaced by the signed control record, setup-verification
+gates 17 and 21 and upgrade-compatibility gates 6 and 10 failed when observed (10 is fixed, awaiting a release), the rest are PENDING, and gate 24 is an open
+decision. That GitHub's platform behaves as these designs assume (token permissions, the
 bubblewrap sandbox, artifact handling, the control record) is mostly unproven until the evidence is recorded in
 `docs/validation/` (see [the PENDING index](validation/adoption-release.md#pending-gate-index)). Read this before installing
 on a repository you care about.
@@ -101,7 +102,7 @@ variable as an additive fallback that can only add protection (a workflow's own 
   can stop the factory this way, which is a denial of service, never a way to unpause.
 - Anyone who can comment on the (unlocked) control issue can push the record past the reader's page bound. That makes every
   guard fail closed (the factory stops), which is a denial of service, never a way to unpause. Whether the control issue can be
-  locked is gate 2 of `docs/validation/control-record.md` (PENDING).
+  locked is gate 2 of `docs/validation/control-record.md` (passed 2026-12-04).
 - Authorisation of pause, resume and status comes from run metadata and the default branch's roles (both actor and triggering
   actor, run attempt 1, default branch). If roles cannot be loaded, only an `admin` or `maintain` permission holder can pause.
 

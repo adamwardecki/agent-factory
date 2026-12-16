@@ -3,10 +3,10 @@
 One entry per release, newest first. Each release lists its commit SHA so an adopter can copy it into `upgrade`, and says
 whether it needs new caller files or only a new pin.
 
-**Nothing has been published yet.** There is no tag, no GitHub release and no archive: the entry below describes an
-unreleased checkout, and most of its live gates (`docs/validation/`) are PENDING. The exceptions: the pause-variable probe,
-which failed and was replaced by the signed control record; gate 24, an open decision; and the few gates a pre-release
-rehearsal on a disposable repository passed on 2026-12-03 (each marked PASSED in its file, none against a published release). See
+**Releases are published since 2026-12-04**, one per commit on `main` that passes CI. Most live gates
+(`docs/validation/`) are still PENDING. The exceptions: the pause-variable probe, which failed and was replaced by the signed
+control record; gate 24, an open decision; and the gates marked PASSED in their files, from the 2026-12-03 pre-release
+rehearsal and the 2026-12-04 rehearsal against release `v1.0.0-state3.1-141bc69`. See
 [the PENDING index](docs/validation/adoption-release.md#pending-gate-index).
 
 **Tag convention.** Every commit on `main` that passes CI is released by `.github/workflows/release.yml` under the tag
@@ -49,6 +49,11 @@ Commit SHA: to be filled in at publication (callers pin it). Upgrading from an e
 - Documentation: [quick start](docs/quick-start.md), [configuration](docs/configuration.md), [runbook](docs/runbook.md),
   [security and trust model](docs/security.md).
 
+### Fixed
+
+- **`set-dry-run` refuses while an upgrade pull request is open.** It only checked the pause, the pins and the runs, so with the upgrade
+  unmerged it set dry run anyway, against the runbook. Found live on 2026-12-04.
+
 ### Changed
 
 - New installations still start in dry run, and **setup is verified before activation guidance is printed**; going live
@@ -78,8 +83,8 @@ telemetry service.
 - **Most live gates of the adoption work are still PENDING.** A pre-release rehearsal (2026-12-03, unreleased commit, disposable
   repository) ran install, setup verification with models, a reviewed PR to `ready`, a setup failure and its recovery, and
   pause, `/stop`, resume and `/retry`; it measured a pause latency of 28 seconds (to the running job's next write) and found
-  and fixed three bugs (below). The sandbox's isolation and the control issue's behaviour under real GitHub limits are still
-  designs, not observations. See [the rehearsal evidence](docs/validation/adoption-release.md#evidence).
+  and fixed three bugs (below). Gate runs on 2026-12-04 against a published release passed more of them; setup-verification
+  gates 17 and 21 and upgrade-compatibility gate 6 failed when observed (gate 10 too, since fixed). See [the rehearsal evidence](docs/validation/adoption-release.md#evidence).
 - **GitHub did not run the router's schedule** in the rehearsal repository for more than five hours. Anything that waits for
   the sweep (a retry, a wait after a pause) waits until another event wakes the router. Not yet decided: a shorter path that
   does not depend on `schedule`.

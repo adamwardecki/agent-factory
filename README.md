@@ -24,7 +24,7 @@ Actions. You queue issues and merge PRs; agents plan, build, review and fix in b
 > **Status: pre-release quality. Start with a disposable repository.**
 >
 > - Since 2026-12-04, each commit on `main` that passes CI is published as a release.
-> - Most live gates of the adoption work are still **PENDING**, and none has passed against a published release. See
+> - The adoption rehearsal passed against a published release on 2026-12-04, but most live gates are still **PENDING**. See
 >   [the PENDING index](docs/validation/adoption-release.md#pending-gate-index).
 
 ## How it works

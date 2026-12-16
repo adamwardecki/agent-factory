@@ -501,6 +501,19 @@ test('set-dry-run refuses an unpaused factory, an unmerged upgrade, an active ru
   await refuses(running_, /#7 has a running attempt \(mhs1abc\) started by release aaaaaaa, but the callers pin bbbbbbb/);
 });
 
+test('set-dry-run refuses while the upgrade pull request is still open, even when the report and the callers agree', async () => {
+  const w = world((f) => {
+    f.repo.variables.set('FACTORY_PAUSED', '1');
+    f.repo.variables.set('FACTORY_DRY_RUN', '0');
+  });
+  assert.equal((await up(w)).pr, 100, 'the upgrade pull request is open');
+  // What a real unmerged upgrade looks like: the control workflow still runs from the pinned release, as the callers do.
+  const o = await setDryRun(w.host, { report: afterMerge(w, { factorySha: PIN }) });
+  assert.equal(o.code, 1);
+  assert.match(o.lines.join('\n'), /upgrade pull request #100 \(factory\/upgrade-bbbbbbb\) is still open/);
+  assert.equal(w.f.repo.variables.get('FACTORY_DRY_RUN'), '0', 'unchanged');
+});
+
 test('a caller PR merged after the upgrade scan still meets the runtime guards', async () => {
   // The scan passes (nothing is running), the PR is opened, then work starts under the old release and the PR is merged by hand
   // without the drain. The CLI is not what stops it: prepare's pin check and protocol check, and the publisher's guard, are.
