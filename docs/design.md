@@ -560,7 +560,7 @@ repo and acts on what it finds, so running it twice is safe: the second run writ
   | Check | Level |
   |---|---|
   | The `gh` token's scopes and admin access | error |
-  | Actions is enabled, and the allowed-actions policy admits the factory repo and `anthropics/claude-code-action` | error |
+  | Actions is enabled, and the allowed-actions policy admits the factory repo, `anthropics/claude-code-action` and the actions it uses (`oven-sh/setup-bun`), read at the pinned commits. GitHub admits references of the repository's own owner under any policy, so those are not checked | error |
   | "Actions may create pull requests" is on, and the organisation hasn't locked it off. Reading the organisation's setting needs `admin:org`, so with the usual scopes this is an info line; `init` changes the setting before anything else, and stops on GitHub's 409 if the organisation forbids it | error |
   | `factory.json` validates; the callers' pinned SHA exists in the factory repo; the interface version is known | error |
   | A ruleset that covers `factory/issue-*` requires signed commits, a pull request, status checks, deployments or a merge queue, restricts creating or updating branches, or blocks force pushes (a rebase round force-pushes). Classic branch protection with a wildcard pattern isn't read; the runbook says to check it by hand | error |

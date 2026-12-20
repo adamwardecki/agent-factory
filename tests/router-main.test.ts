@@ -186,3 +186,28 @@ test('a moved caller pin stops the router writing at all, and fails the run', as
   assert.deepEqual(w.writes, []);
   assert.equal(process.exitCode, 1);
 });
+
+test('a factory.json the parser rejects fails the run, and tells the factory issue whose /retry woke it', async () => {
+  // Seen live (run 47438196701): the router run succeeded and only its log said `Config error`, so a /retry did nothing visible.
+  const broken = (w: World) => w.f.repo.branches.get('main')?.set('.github/factory.json', '{ "version": 1, "commands": { "test": "true" } }');
+  const w = repo(state('building'), ['agent:building'], 'resumed');
+  broken(w);
+  await run(w, comment('/retry'));
+  assert.deepEqual(w.writes, [COMMENTS]);
+  assert.match(w.f.repo.issues.find((i) => i.number === ISSUE)?.thread?.at(-1)?.body ?? '', /The factory can't run: roles/);
+  assert.equal(process.exitCode, 1, 'a broken config is a failed run');
+  // With no roles to read, an issue the factory never held gets no comment; the run still fails.
+  process.exitCode = undefined;
+  const stranger = repo(null, ['bug'], 'resumed');
+  broken(stranger);
+  await run(stranger, comment('/retry', 'mallory'));
+  assert.deepEqual(stranger.writes, []);
+  assert.equal(process.exitCode, 1);
+  // Paused: nothing is written, and the run still fails.
+  process.exitCode = undefined;
+  const paused = repo(state('building'), ['agent:building'], 'paused');
+  broken(paused);
+  await run(paused, comment('/retry'));
+  assert.deepEqual(paused.writes, []);
+  assert.equal(process.exitCode, 1);
+});

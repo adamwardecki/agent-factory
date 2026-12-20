@@ -45,8 +45,9 @@ export function factoryWith(versions: Record<string, [number, number]> = { [PIN]
   return { commits };
 }
 
-// A repo with the whole contract in place, as if init ran and its PR was merged, and the Claude token was set.
-export function installed(change: (r: FakeRepo) => void = () => {}): Fake {
+// A repo with the whole contract in place, as if init ran and its PR was merged, and the Claude token was set. `name` is the
+// repository's; its owner is the factory's (o) unless a test names another.
+export function installed(change: (r: FakeRepo) => void = () => {}, name = 'o/app'): Fake {
   const repo = fakeRepo({
     labels: new Set(FACTORY_LABELS),
     secrets: new Map([
@@ -66,7 +67,7 @@ export function installed(change: (r: FakeRepo) => void = () => {}): Fake {
   main?.set('.github/factory.json', '{ "version": 1, "roles": { "queue": ["alice"] }, "commands": { "test": "npm test" } }\n');
   main?.set('.gitignore', '.factory/\n');
   change(repo);
-  return fake(repo, factoryWith());
+  return fake(repo, factoryWith(), name);
 }
 
 // The install PR merged: the install branch's files on main.

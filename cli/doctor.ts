@@ -9,7 +9,7 @@ import { dig, rows, str } from '../router/json.ts';
 import { type ReleaseManifest, ReleaseManifestError } from '../router/release-manifest.ts';
 import { parseRepoConfig } from '../router/repo-config.ts';
 import { CONTROL_CALLER, SETUP_CALLER } from '../scripts/render-callers.ts';
-import { assessCompatibility, configProblem, evaluatePolicy, installedProblems, releaseAt, thirdPartyActions } from './compatibility.ts';
+import { assessCompatibility, configProblem, evaluatePolicy, installedProblems, releaseAt, sameOwner, thirdPartyActions } from './compatibility.ts';
 import type { Host } from './host.ts';
 import {
   aiSecretRead,
@@ -60,9 +60,9 @@ async function access(h: Host): Promise<Finding[]> {
 }
 
 // The references the allowed-actions policy has to admit for these callers: every factory workflow reference they carry (the actual
-// repository, workflow and commit, not a stand-in) and the third-party actions the pinned releases use, read from their files.
-// With no callers yet, only the unpinned stand-ins can be named.
-export type Needed = { refs: string[]; unpinned: string[]; note: string | null };
+// repository, workflow and commit, not a stand-in) and the third-party actions the pinned releases use, read from their files, with
+// the actions those use in turn. With no callers yet, only the unpinned stand-ins can be named.
+export type Needed = { refs: string[]; unpinned: string[]; notes: string[] };
 export async function neededActions(h: Host, pins: readonly CallerPin[]): Promise<Needed> {
   const refs = new Set<string>();
   const shas = new Set<string>();
@@ -70,21 +70,26 @@ export async function neededActions(h: Host, pins: readonly CallerPin[]): Promis
     refs.add(`${p.repository}/.github/workflows/${p.workflow}@${p.sha}`);
     shas.add(p.sha);
   }
-  let note: string | null = null;
+  const notes: string[] = [];
+  const unread = new Set<string>();
   let anyRead = false;
   for (const sha of shas) {
     if (!(await commitExists(h.factory, sha))) continue;
     const found = await thirdPartyActions(h.factory, sha);
     if (found.readable > 0) anyRead = true;
     for (const r of found.refs) refs.add(r);
+    for (const r of found.unread) unread.add(r);
   }
   // Nothing pinned yet, or a release whose files cannot be read: the actions are still needed, at a commit nobody can name.
   const unpinned = pins.length === 0 ? [`${h.factory.repo}/.github/workflows/stage.yml@`, 'anthropics/claude-code-action@'] : anyRead ? [] : ['anthropics/claude-code-action@'];
-  if (pins.length > 0 && !anyRead) note = 'the files of the pinned release could not be read, so the third-party actions it uses are judged by name only, not by the commits it pins';
-  return { refs: [...refs].sort(), unpinned, note };
+  if (pins.length > 0 && !anyRead) notes.push('the files of the pinned release could not be read, so the third-party actions it uses are judged by name only, not by the commits it pins');
+  if (unpinned.includes('anthropics/claude-code-action@')) notes.push('the actions claude-code-action itself uses (such as oven-sh/setup-bun) are checked once the callers pin a release whose files can be read');
+  if (unread.size > 0) notes.push(`the definition of ${[...unread].join(', ')} could not be read, so whether the policy admits the actions ${unread.size === 1 ? 'it uses' : 'they use'} is unresolved`);
+  return { refs: [...refs].sort(), unpinned, notes };
 }
 
 // The allowed-actions policy against what is needed. Unknown policy syntax is an explicit "unresolved", never a guess either way.
+// GitHub admits a reference whose owner is this repository's owner under any policy, so only the others are evaluated.
 export async function actions(h: Host, needed: Needed): Promise<Finding[]> {
   const p = await h.gh.call('GET', `/repos/${h.gh.repo}/actions/permissions`);
   if (dig(p, 'enabled') !== true) return [{ level: 'error', check: 'actions', message: 'GitHub Actions is turned off for this repo' }];
@@ -94,10 +99,12 @@ export async function actions(h: Host, needed: Needed): Promise<Finding[]> {
   const sel = await h.gh.call('GET', `/repos/${h.gh.repo}/actions/permissions/selected-actions`);
   const patterns = rows(dig(sel, 'patterns_allowed')).map(str);
   const out: Finding[] = [];
-  const stand = needed.unpinned.map((u) => `${u}${'0'.repeat(40)}`);
-  const verdict = evaluatePolicy(patterns, [...needed.refs, ...stand]);
+  const others = (refs: readonly string[]) => refs.filter((r) => !sameOwner(r, h.gh.repo));
+  const refs = others(needed.refs);
+  const stand = others(needed.unpinned).map((u) => `${u}${'0'.repeat(40)}`);
+  const verdict = evaluatePolicy(patterns, [...refs, ...stand]);
   if (verdict.unknown.length > 0) {
-    out.push({ level: 'info', check: 'actions', message: `the allowed-actions policy uses syntax doctor does not evaluate (${verdict.unknown.map((u) => JSON.stringify(u)).join(', ')}); whether it admits ${needed.refs.length + stand.length} needed action reference${needed.refs.length + stand.length === 1 ? '' : 's'} is unresolved, so none is reported as admitted or refused` });
+    out.push({ level: 'info', check: 'actions', message: `the allowed-actions policy uses syntax doctor does not evaluate (${verdict.unknown.map((u) => JSON.stringify(u)).join(', ')}); whether it admits ${refs.length + stand.length} needed action reference${refs.length + stand.length === 1 ? '' : 's'} is unresolved, so none is reported as admitted or refused` });
   } else {
     for (const n of verdict.missing) {
       // A reference whose commit is not known yet: a pattern that names this action at a specific commit may admit the real one.
@@ -109,7 +116,7 @@ export async function actions(h: Host, needed: Needed): Promise<Finding[]> {
       out.push({ level: 'error', check: 'actions', message: `the allowed-actions policy doesn't admit ${stand.includes(n) ? prefix.slice(0, -1) : n}` });
     }
   }
-  if (needed.note !== null) out.push({ level: 'info', check: 'actions', message: needed.note });
+  for (const note of needed.notes) out.push({ level: 'info', check: 'actions', message: note });
   if (dig(sel, 'github_owned_allowed') !== true) out.push({ level: 'error', check: 'actions', message: 'the allowed-actions policy doesn\'t admit actions made by GitHub (actions/checkout and others)' });
   return out;
 }

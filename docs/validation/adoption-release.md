@@ -149,20 +149,23 @@ gates **failed** when observed:
 
 - **Allowed-actions policy** (`upgrade-compatibility.md` 6): `doctor` passed a policy under which GitHub refused the agent
   job, because it does not ask for `oven-sh/setup-bun`, which `claude-code-action` uses; and it reported the factory's own
-  workflow references as refused where GitHub admits them for a repository with the same owner as the factory.
+  workflow references as refused where GitHub admits them for a repository with the same owner as the factory. Both are fixed
+  (`doctor` and `upgrade` read the actions each third-party action uses, and leave out the repository owner's references);
+  the row stays PENDING until a release carries the fix.
 - **`set-dry-run` before the merge** (`upgrade-compatibility.md` 10): it did not refuse an unmerged upgrade, though the runbook
   and the design say it needs the callers merged; the unit test passed only by supplying a report from the new release, which a
   real unmerged upgrade cannot produce. The CLI now refuses while an upgrade pull request is open (new test; rechecked live
   2026-12-16). The row stays PENDING until a release carries the fix.
 
-`upgrade-compatibility.md` 4 also reads more loosely than the CLI behaves: after the cancelled run ends, the upgrade stays
-refused until `/stop` blocks the attempt.
+`upgrade-compatibility.md` 4 also read more loosely than the CLI behaves: after the cancelled run ends, the upgrade stays
+refused until `/stop` blocks the attempt. The row now says so.
 
 A last batch used model calls in `adamwardecki/agent-factory-validation`: planner outcomes, a blocking review and its fix,
 hostile `.factory/` files, a verify run with every check, and stop, pause and cancel around real build runs. The repository
 was restored and verified again afterwards (run 47442400529), in dry run. Seen on the way, and in no gate: a `factory.json`
-the parser rejects makes a `/retry` do nothing visible; the router run succeeds and only its log says `Config error`
-(run 47438196701).
+the parser rejects made a `/retry` do nothing visible; the router run succeeded and only its log said `Config error`
+(run 47438196701). Fixed: a config error now fails the router run with an error annotation, and the issue whose command,
+label or review woke the run is told too, when it carries a factory label.
 
 ## Maintainer decisions needed before a release
 
@@ -192,7 +195,7 @@ passed against a release on 2026-12-04) are counted separately and are not in th
 | `release-archive.md` | 4 | 0 | gates 1, 2, 5 and 8 PASSED |
 | `setup-verification.md` | 11 | 0 | gates 2, 4, 5, 7, 9 to 14 and 16 PASSED; 17 and 21 have a failed observation |
 | `structured-outputs.md` | 10 | 0 | gates 1, 2, 9 and 10 PASSED |
-| `upgrade-compatibility.md` | 6 | 0 | gates 2, 5, 8 and 9 PASSED; 6 has a failed observation; 10 failed and is fixed, awaiting a release |
+| `upgrade-compatibility.md` | 6 | 0 | gates 2, 5, 8 and 9 PASSED; 6 and 10 failed and are fixed, awaiting a release |
 | **Total** | **68** | **1** | |
 
 | File | Gate | What it checks | Status |
@@ -262,7 +265,7 @@ passed against a release on 2026-12-04) are counted separately and are not in th
 | `structured-outputs.md` | 14 | A 2-to-3 upgrade in a disposable repository: a healthy state-1 issue survives (the plan does not strand it), and one... | PENDING |
 | `upgrade-compatibility.md` | 1 | upgrade <tag> --plan against the real GitHub resolves the tag once to a full SHA (annotated and lightweight tags, and... | PENDING |
 | `upgrade-compatibility.md` | 3 | A 2-to-3 upgrade in a disposable repository, following the printed steps in order: pause, /stop each active issue, pa... | PENDING |
-| `upgrade-compatibility.md` | 4 | With a run active (a real stage run in progress), upgrade refuses, naming the run; | PENDING |
+| `upgrade-compatibility.md` | 4 | With a run active (a real stage run in progress), upgrade refuses, naming the run; after pause --cancel-active, the... | PENDING |
 | `upgrade-compatibility.md` | 6 | The allowed-actions policy of a repository that allows only the exact pinned SHAs (patterns_allowed of owner/repo/.gi... | PENDING |
 | `upgrade-compatibility.md` | 7 | GET /repos/<factory>/commits/<tag> for the tag named after the pinned release's manifest version (with and without a... | PENDING |
 | `upgrade-compatibility.md` | 10 | set-dry-run after the merge: with the factory paused and the callers merged it sets FACTORY_DRY_RUN=1 and nothing else; | PENDING |

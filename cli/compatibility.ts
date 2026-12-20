@@ -15,7 +15,7 @@
 
 import { ACTIVE_STAGES } from '../router/config.ts';
 import type { ControlReport } from '../router/control-report.ts';
-import { type Gh, readRepoFile } from '../router/github.ts';
+import { type Gh, GitHubError, readRepoFile } from '../router/github.ts';
 import { versionFor } from '../router/markers.ts';
 import { acceptProtocol, protocolOf, sameRelease } from '../router/protocol.ts';
 import { parseReleaseManifest, type ReleaseManifest } from '../router/release-manifest.ts';
@@ -237,21 +237,64 @@ export const RELEASE_FILES: readonly string[] = [
 const USES_LINE = /^[ \t]*(?:-[ \t]+)?uses:[ \t]+([A-Za-z0-9._-]+\/[A-Za-z0-9._/-]+@[0-9a-f]{40})\b/;
 const GITHUB_OWNED = new Set(['actions', 'github']);
 
+const usesIn = (text: string): string[] =>
+  text.split('\n').flatMap((line) => {
+    const ref = USES_LINE.exec(line)?.[1];
+    return ref && !GITHUB_OWNED.has(ref.split('/')[0] ?? '') ? [ref] : [];
+  });
+
+// The file that defines an `owner/repo[/path]@sha` reference: a reusable workflow is its own file; an action is its directory's
+// action.yml, or action.yaml.
+async function definitionOf(factory: Gh, ref: string): Promise<string | null> {
+  const [where = '', sha = ''] = ref.split('@');
+  const [owner, name, ...rest] = where.split('/');
+  const path = rest.join('/');
+  const repo: Gh = { repo: `${owner}/${name}`, call: factory.call };
+  const files = /\.ya?ml$/.test(path) ? [path] : ['action.yml', 'action.yaml'].map((f) => (path ? `${path}/${f}` : f));
+  for (const file of files) {
+    try {
+      const text = await readRepoFile(repo, file, sha);
+      if (text !== null) return text;
+    } catch (err) {
+      if (!(err instanceof GitHubError)) throw err;
+      return null;
+    }
+  }
+  return null;
+}
+
 // The third-party (not github-owned) action references of the release at `sha`, and the files that could not be read at all.
-export async function thirdPartyActions(factory: Gh, sha: string): Promise<{ refs: string[]; readable: number }> {
+// The allowed-actions policy applies to the actions a composite action uses as well (claude-code-action runs oven-sh/setup-bun),
+// so each reference's own definition is read in turn, at its pinned commit; `unread` names those whose definition could not be.
+export async function thirdPartyActions(factory: Gh, sha: string): Promise<{ refs: string[]; readable: number; unread: string[] }> {
   const refs = new Set<string>();
   let readable = 0;
   for (const path of RELEASE_FILES) {
     const text = await readRepoFile(factory, path, sha);
     if (text === null) continue;
     readable++;
-    for (const line of text.split('\n')) {
-      const ref = USES_LINE.exec(line)?.[1];
-      if (ref && !GITHUB_OWNED.has(ref.split('/')[0] ?? '')) refs.add(ref);
+    for (const ref of usesIn(text)) refs.add(ref);
+  }
+  const unread: string[] = [];
+  const queue = [...refs];
+  for (let ref = queue.shift(); ref !== undefined; ref = queue.shift()) {
+    const text = await definitionOf(factory, ref);
+    if (text === null) {
+      unread.push(ref);
+      continue;
+    }
+    for (const nested of usesIn(text)) {
+      if (refs.has(nested)) continue;
+      refs.add(nested);
+      queue.push(nested);
     }
   }
-  return { refs: [...refs].sort(), readable };
+  return { refs: [...refs].sort(), readable, unread: unread.sort() };
 }
+
+// GitHub admits, under any `selected` policy, the actions and reusable workflows of repositories with the same owner as the one
+// that runs them, whatever the patterns say (the factory installed from a repository of the same account or organization).
+export const sameOwner = (ref: string, repo: string): boolean => (ref.split('/')[0] ?? '').toLowerCase() === (repo.split('/')[0] ?? '').toLowerCase();
 
 // What GitHub's `patterns_allowed` accepts that this evaluates: letters, digits and . _ - / @, with `*` as the only wildcard. Any
 // other character (a leading `!`, `?`, brackets) is a construct this does not know, and nothing is guessed about it.

@@ -53,6 +53,13 @@ Commit SHA: to be filled in at publication (callers pin it). Upgrading from an e
 
 - **`set-dry-run` refuses while an upgrade pull request is open.** It only checked the pause, the pins and the runs, so with the upgrade
   unmerged it set dry run anyway, against the runbook. Found live on 2026-12-04.
+- **The allowed-actions check reads the actions a third-party action uses.** `doctor` and `upgrade` passed a policy under which
+  GitHub refused the agent job, because `claude-code-action` runs `oven-sh/setup-bun`; they now read each action's definition at
+  its pinned commit. They also no longer report the factory's references as refused in a repository with the factory's owner,
+  which GitHub admits under any policy. Found live on 2026-12-04.
+- **A broken `factory.json` fails the router run** with an error annotation, and the issue whose `/retry` (or other command,
+  label or review) woke the run is told why, when it carries a factory label. Before, the run succeeded and only its log said
+  `Config error`. Found live on 2026-12-04.
 
 ### Changed
 
