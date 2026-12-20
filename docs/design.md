@@ -972,8 +972,9 @@ subscription credential, the agent-stage install that is not sandboxed) are in [
   repo's CI did.
 - **Organisation settings that block the factory**, all of which `doctor` reports:
   - "Actions may create pull requests" locked off for the organisation;
-  - an allowed-actions list that doesn't admit the factory repo. Use a fork or mirror inside the organisation and
-    change the `uses:` lines to point at it;
+  - an allowed-actions list that doesn't admit the factory repo (a repository of the factory's own owner is always admitted),
+    `anthropics/claude-code-action` or the actions it uses (`oven-sh/setup-bun`). Use a fork or mirror inside the organisation
+    and change the `uses:` lines to point at it;
   - required signed commits on a rule that covers `factory/issue-*`. The publish job's pushes are unsigned.
     Requiring signatures on the default branch alone is fine, because GitHub signs squash merges;
   - a CLA or DCO check that rejects `github-actions[bot]`. Add the bot to its allowlist.

@@ -125,8 +125,9 @@ program you run. See `docs/validation/release-archive.md`.
   its PRs are authored by `github-actions[bot]`, which cannot approve its own PR; the risk is your other workflows approving
   other PRs.
 - Organisation rules that block the factory: Actions-created PRs locked off, an allowed-actions list that does not admit the
-  factory repository and `anthropics/claude-code-action` (doctor evaluates this against the actual pinned SHAs, and says
-  "unresolved" for syntax it does not read), required signed commits on a rule covering `factory/issue-*`, a CLA or DCO check
+  factory repository, `anthropics/claude-code-action` and the actions it uses (`oven-sh/setup-bun`) (doctor evaluates this
+  against the actual pinned SHAs, leaves out what GitHub admits for a repository of the same owner, and says "unresolved" for
+  syntax it does not read), required signed commits on a rule covering `factory/issue-*`, a CLA or DCO check
   that rejects the bot.
 - Without a rule requiring an approving review on the default branch, nothing stops someone merging unreviewed work. The
   factory never merges either way.

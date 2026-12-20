@@ -94,7 +94,7 @@ export async function actions(h: Host, needed: Needed): Promise<Finding[]> {
   const p = await h.gh.call('GET', `/repos/${h.gh.repo}/actions/permissions`);
   if (dig(p, 'enabled') !== true) return [{ level: 'error', check: 'actions', message: 'GitHub Actions is turned off for this repo' }];
   const allowed = str(dig(p, 'allowed_actions'));
-  if (allowed === 'local_only') return [{ level: 'error', check: 'actions', message: 'Actions only allows actions from this repo; the factory needs its own repo, actions/* and anthropics/claude-code-action' }];
+  if (allowed === 'local_only') return [{ level: 'error', check: 'actions', message: 'Actions only allows actions from this repo; the factory needs its own repo, actions/*, anthropics/claude-code-action and the actions it uses (oven-sh/setup-bun)' }];
   if (allowed !== 'selected') return [];
   const sel = await h.gh.call('GET', `/repos/${h.gh.repo}/actions/permissions/selected-actions`);
   const patterns = rows(dig(sel, 'patterns_allowed')).map(str);
