@@ -97,6 +97,8 @@ jobs:
       # its processes, not assumed), a sandboxed command can neither list nor read it, nor anything of the job's.
       - name: The real runner is out of reach of a sandboxed command
         run: |
+          # ps, not pgrep: the platform check's `pgrep -f Runner.Worker` found nothing, and ps names each program by its full path.
+          # shellcheck disable=SC2009
           bins=$(ps -axww -o comm= | grep -E '/Runner\.(Listener|Worker)$' | xargs -n1 dirname | sort -u)
           [[ -n "$bins" ]] || { echo "::error::no runner process found"; exit 1; }
           paths=()
