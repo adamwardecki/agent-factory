@@ -147,7 +147,7 @@ function world(name: string, fixture: string) {
   mkdirSync(join(temp, 'factory-src'));
   writeFileSync(join(temp, 'factory-src', 'secret.txt'), 'sentinel-factory-source\n');
   writeFileSync(join(home, '.secret-sentinel'), 'sentinel-home\n');
-  return { root, home, workspace, temp, env, base, head, setup, baselineSetup: git(workspace, 'show', `${base}:${setup}`) };
+  return { root, home, workspace, temp, env, base, head, setup, baselineSetup: env.setup.length > 0 ? git(workspace, 'show', `${base}:${setup}`) : '' };
 }
 
 // The pip a command runs is pointed at the fixture's wheelhouse, with no index: the local stand-in for a package index, put in
@@ -169,9 +169,20 @@ function pipOffline(w: World) {
   }
 }
 
-// No process the sandbox started outlives a call (bubblewrap's --die-with-parent, on macOS the script's reap). Listed with its
-// parent and program, so that a failure says what survived.
-const leftover = (): string => (mac ? spawnSync('ps', ['-o', 'pid=,ppid=,command=', '-U', SANDBOX_USER], { encoding: 'utf8' }).stdout.trim() : '');
+// No process the sandbox started outlives a call (bubblewrap's --die-with-parent, on macOS the script's reap). A process the reap
+// killed can stay in the table for a moment as a zombie until launchd collects it: that is not a survivor, and is waited out for up to
+// two seconds. Anything else is listed with its state, parent and program, so that a failure says what survived.
+const leftover = (): string => {
+  if (!mac) return '';
+  let alive = '';
+  for (let i = 0; i < 20; i++) {
+    const rows = spawnSync('ps', ['-o', 'pid=,stat=,ppid=,command=', '-U', SANDBOX_USER], { encoding: 'utf8' }).stdout.split('\n').filter((l) => l.trim() !== '');
+    alive = rows.filter((r) => !/^\s*\d+\s+Z/.test(r)).join('\n');
+    if (rows.length === 0) return '';
+    spawnSync('sleep', ['0.1']);
+  }
+  return alive;
+};
 
 // The environment of every run: built from nothing, the way a workflow step has it, plus fake credentials.
 function harnessEnv(w: World, env: Environment): Record<string, string> {
