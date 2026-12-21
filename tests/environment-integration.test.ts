@@ -140,7 +140,8 @@ function world(name: string, fixture: string) {
   // On macOS the sandbox's home is one per job, as on a runner: each world here is a job of its own, so what an earlier one installed
   // into it (pip's user site, npm's cache) is removed first.
   if (mac && problem === null) execFileSync('sudo', ['-n', '-u', SANDBOX_USER, 'rm', '-rf', ...['Library/Python', '.local', '.npm', '.cache'].map((d) => join(SANDBOX_HOME, d))]);
-  git(workspace, 'commit', '-q', '-am', 'head');
+  git(workspace, 'add', '-A');
+  git(workspace, 'commit', '-q', '-m', 'head');
   const head = git(workspace, 'rev-parse', 'HEAD');
   // What the parent holds that a command must never reach: a file in the runner temp directory and one in the real home.
   mkdirSync(join(temp, 'factory-src'));
@@ -168,8 +169,9 @@ function pipOffline(w: World) {
   }
 }
 
-// No process of the sandbox user outlives a call (bubblewrap's --die-with-parent, on macOS the script's reap).
-const leftover = (): string => (mac ? spawnSync('pgrep', ['-U', SANDBOX_USER], { encoding: 'utf8' }).stdout.trim() : '');
+// No process the sandbox started outlives a call (bubblewrap's --die-with-parent, on macOS the script's reap). Listed with its
+// parent and program, so that a failure says what survived.
+const leftover = (): string => (mac ? spawnSync('ps', ['-o', 'pid=,ppid=,command=', '-U', SANDBOX_USER], { encoding: 'utf8' }).stdout.trim() : '');
 
 // The environment of every run: built from nothing, the way a workflow step has it, plus fake credentials.
 function harnessEnv(w: World, env: Environment): Record<string, string> {

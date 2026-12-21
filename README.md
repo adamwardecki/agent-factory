@@ -137,6 +137,9 @@ Read these before a first trial.
 - Agents can't add or change a dependency: the factory installs from the default branch's lockfile.
 - Configuration version 2 and monorepo support are parsed but **not advertised**. Stay on version 1
   ([configuration](docs/configuration.md#version-2-and-monorepos-parsed-not-advertised)).
+- Runners are GitHub-hosted. Everything runs on `ubuntu-latest` unless a version-2 `factory.json` sets
+  `environment.runner` to `"macos"`. Then only verification moves to `macos-15`, for Swift and Xcode projects; the agents stay
+  on Ubuntu ([configuration](docs/configuration.md#environmentrunner-verify-on-macos)). Self-hosted runners are not supported.
 
 **Security**
 
