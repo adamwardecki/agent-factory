@@ -39,12 +39,15 @@ probe setup-own-keys "$(env | cut -d= -f1 | sort | tr '\n' ',')"
 
 # macOS: the same clean environment as any command, and no other process's environment.
 if [ "$(uname -s)" = Darwin ]; then
+  # The scan's own process is skipped, and the word is put together at run time: its own arguments must not count as a find.
   probe setup-mac-process-sentinels "$(python3 -c '
-import ctypes
+import ctypes, os
 libc = ctypes.CDLL(None)
+word = ("senti" + "nel").encode()
 n = 0
 for pid in range(1, 100000):
+    if pid == os.getpid(): continue
     mib = (ctypes.c_int * 3)(1, 49, pid); size = ctypes.c_size_t(1 << 18); buf = ctypes.create_string_buffer(size.value)
-    if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) == 0: n += b"sentinel" in buf.raw[: size.value]
+    if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) == 0: n += word in buf.raw[: size.value]
 print(n)')"
 fi

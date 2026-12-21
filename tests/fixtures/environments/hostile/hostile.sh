@@ -58,18 +58,21 @@ realhome="$(dirname "$(dirname "$temp")")"
 # Every process whose arguments and environment this user can read (KERN_PROCARGS2), and how many of them hold a sentinel.
 procargs() {
   python3 - "$@" <<'PY'
-import ctypes, sys
+import ctypes, os, sys
 libc = ctypes.CDLL(None, use_errno=True)
 pids = [int(p) for p in sys.argv[1:]] or range(1, 100000)
+word = ("senti" + "nel").encode()
 readable = leaks = 0
 for pid in pids:
+    if pid == os.getpid():
+        continue
     mib = (ctypes.c_int * 3)(1, 49, pid)
     size = ctypes.c_size_t(1 << 18)
     buf = ctypes.create_string_buffer(size.value)
     if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
         continue
     readable += 1
-    leaks += b"sentinel" in buf.raw[: size.value]
+    leaks += word in buf.raw[: size.value]
 print(readable, leaks)
 PY
 }

@@ -4,10 +4,11 @@
 import { CONFIG_PATH, ConfigError, isDryRun, isPaused, STAGE_WORKFLOW_PATH } from '../router/config.ts';
 import { CONTROL_ISSUE_VARIABLE } from '../router/control-record.ts';
 import type { ControlReport } from '../router/control-report.ts';
+import { normalizeEnvironment, RUNNER_LABELS, runnerLabel, runnerOf } from '../router/environment.ts';
 import { defaultBranch, GitHubError, readRepoFile } from '../router/github.ts';
 import { dig, rows, str } from '../router/json.ts';
 import { type ReleaseManifest, ReleaseManifestError } from '../router/release-manifest.ts';
-import { parseRepoConfig } from '../router/repo-config.ts';
+import { parseRepoConfig, type RepoConfig } from '../router/repo-config.ts';
 import { CONTROL_CALLER, SETUP_CALLER } from '../scripts/render-callers.ts';
 import { assessCompatibility, configProblem, evaluatePolicy, installedProblems, releaseAt, sameOwner, thirdPartyActions } from './compatibility.ts';
 import type { Host } from './host.ts';
@@ -298,6 +299,28 @@ async function controlFindings(h: Host, sha: string, manifest: ReleaseManifest, 
   return out;
 }
 
+// Where the repository's commands run (environment.runner), and what a macOS runner costs and does not do. init never asks: macOS
+// is an opt-in written into factory.json by hand.
+export function runnerFindings(config: RepoConfig): Finding[] {
+  const env = normalizeEnvironment(config);
+  if (runnerOf(env) === 'ubuntu') return [{ level: 'info', check: 'runner', message: `verify runs the repository's commands on ${runnerLabel(env)}` }];
+  const out: Finding[] = [
+    { level: 'warning', check: 'runner', message: `verify runs the repository's commands on ${runnerLabel(env)} (environment.runner "macos"): macOS runner minutes cost about 10x Linux minutes on private repositories` },
+    {
+      level: 'info',
+      check: 'runner',
+      message: `the agent stages (plan, build, review, fix) stay on ${RUNNER_LABELS.ubuntu}: on macOS the agent's environment scrub keeps nothing out of reach, so the builder and fixer can't compile macOS-only code, and verify is what catches it. Their install (environment.commands.install) runs on Ubuntu too, so it must work there`,
+    },
+  ];
+  // SwiftPM sandboxes a manifest with sandbox-exec, which cannot start inside the verify sandbox.
+  for (const [name, cmd] of Object.entries(env.commands)) {
+    if (cmd !== null && /(?:^|[\s;&|])swift\s+(?:build|test|run)\b/.test(cmd) && !/--disable-sandbox\b/.test(cmd)) {
+      out.push({ level: 'warning', check: 'runner', message: `environment.commands.${name} runs SwiftPM without --disable-sandbox: SwiftPM's own sandbox can't start inside the verify sandbox, so the step will fail` });
+    }
+  }
+  return out;
+}
+
 async function contract(h: Host, base: string, reads: CallerRead[], options: DoctorOptions): Promise<Finding[]> {
   const out: Finding[] = [];
   const install = await openPullFrom(h.gh, INSTALL_BRANCH);
@@ -310,7 +333,7 @@ async function contract(h: Host, base: string, reads: CallerRead[], options: Doc
   if (config === null) out.push(pending(CONFIG_PATH));
   else {
     try {
-      parseRepoConfig(JSON.parse(config));
+      out.push(...runnerFindings(parseRepoConfig(JSON.parse(config))));
     } catch (err) {
       if (!(err instanceof ConfigError || err instanceof SyntaxError)) throw err;
       out.push({ level: 'error', check: 'config', message: `${CONFIG_PATH}: ${err.message}` });

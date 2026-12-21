@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, platform } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { after, type TestContext, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { gitIn } from '../router/contract.ts';
@@ -135,7 +135,11 @@ function world(name: string, fixture: string) {
   git(workspace, 'commit', '-q', '-m', 'baseline');
   const base = git(workspace, 'rev-parse', 'HEAD');
   const setup = env.setup[0] ?? 'scripts/setup.sh';
+  mkdirSync(dirname(join(workspace, setup)), { recursive: true });
   writeFileSync(join(workspace, setup), HEAD_SETUP);
+  // On macOS the sandbox's home is one per job, as on a runner: each world here is a job of its own, so what an earlier one installed
+  // into it (pip's user site, npm's cache) is removed first.
+  if (mac) execFileSync('sudo', ['-n', '-u', SANDBOX_USER, 'rm', '-rf', ...['Library/Python', '.local', '.npm', '.cache'].map((d) => join(SANDBOX_HOME, d))]);
   git(workspace, 'commit', '-q', '-am', 'head');
   const head = git(workspace, 'rev-parse', 'HEAD');
   // What the parent holds that a command must never reach: a file in the runner temp directory and one in the real home.

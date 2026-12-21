@@ -72,6 +72,20 @@ test('a valid version-2 configuration passes the config check', async () => {
   assert.equal(findings.filter((x) => x.check === 'config').length, 0, messages(findings));
 });
 
+test('doctor reports the runner, and for macOS warns about the cost, says the agents stay on Ubuntu, and flags SwiftPM without --disable-sandbox', async () => {
+  const at = (environment: Record<string, unknown>) => installed((r) => r.branches.get('main')?.set('.github/factory.json', JSON.stringify({ version: 2, roles: { queue: ['alice'] }, environment })));
+  const ubuntu = (await doctor(at({ commands: { test: 'npm test' } }).host)).filter((f) => f.check === 'runner');
+  assert.deepEqual(ubuntu, [{ level: 'info', check: 'runner', message: "verify runs the repository's commands on ubuntu-latest" }]);
+  // Version 1 reads the same: it has no runner, and runs on Ubuntu.
+  assert.match(messages((await doctor(installed().host)).filter((f) => f.check === 'runner')), /on ubuntu-latest/);
+  const mac = (await doctor(at({ runner: 'macos', commands: { typecheck: 'swift build', test: 'swift test --disable-sandbox' } }).host)).filter((f) => f.check === 'runner');
+  assert.match(messages(mac, 'warning'), /on macos-15 \(environment\.runner "macos"\): macOS runner minutes cost about 10x Linux minutes on private repositories/);
+  assert.match(messages(mac, 'info'), /agent stages \(plan, build, review, fix\) stay on ubuntu-latest/);
+  assert.match(messages(mac, 'warning'), /environment\.commands\.typecheck runs SwiftPM without --disable-sandbox/);
+  assert.doesNotMatch(messages(mac), /commands\.test runs SwiftPM/);
+  assert.equal(hasErrors(mac), false, 'a choice that costs more is not an error');
+});
+
 test('without admin access doctor says so and stops, instead of failing on the settings it can\'t read', async () => {
   const findings = await doctor(installed((r) => { r.admin = false; }).host);
   assert.match(messages(findings, 'error'), /no admin access/);
