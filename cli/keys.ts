@@ -10,7 +10,7 @@ import { type ControlEnv, fetchControlReport, type Outcome, pauseFactory, realCo
 import { doctor, hasErrors } from './doctor.ts';
 import type { Host } from './host.ts';
 import { DRY_RUN_VARIABLE } from './inspect.ts';
-import { getVariable, issuesInFlight, readCallers, SIGNING_SECRET, setVariable } from './repo.ts';
+import { getVariable, issuesInFlight, openUpgradePulls, readCallers, SIGNING_SECRET, setVariable } from './repo.ts';
 import type { UpgradeDeps } from './upgrade.ts';
 
 // Markers signed with the old key stop verifying, so issues in flight lose their state: planned, pause and wait until
@@ -58,6 +58,9 @@ export async function setDryRun(h: Host, deps: UpgradeDeps = {}): Promise<Outcom
   if (!report.inspected) why.push('the report did not inspect the issues');
   if (!report.paused) why.push('the signed control record does not say paused');
   if (report.activeRunIds.length > 0) why.push(`factory runs are still active (${report.activeRunIds.join(', ')}); wait until they have ended`);
+  // An upgrade pull request that is still open is a merge that has not happened: the callers on the default branch are the old ones, and
+  // everything above (the control workflow's release, the pins) agrees with them, so nothing else here can tell.
+  for (const { pr, branch } of await openUpgradePulls(h.gh)) why.push(`upgrade pull request #${pr} (${branch}) is still open: merge it (or close it), keep the factory paused, then run this again`);
   const pins = (await readCallers(h.gh, await defaultBranch(h.gh))).flatMap((r) => r.pins);
   const shas = [...new Set(pins.map((p) => p.sha))];
   if (shas.length !== 1) why.push(`the installed callers do not pin one release (${shas.map((s) => s.slice(0, 7)).join(', ') || 'none'}): merge the upgrade pull request first`);

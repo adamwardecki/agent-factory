@@ -7,7 +7,7 @@ review. Annotated 2026-12-03 for the adoption release (below).
 > is implemented with what was only designed. For what the software does today, use the [quick start](quick-start.md),
 > [configuration](configuration.md), [runbook](runbook.md), [security](security.md) and the [CHANGELOG](../CHANGELOG.md).
 > Everything designed but not shipped is gathered under [Deferred work](#deferred-work-designed-not-implemented) at the end, and
-> text elsewhere that describes such a feature says **deferred**. No live gate has passed:
+> text elsewhere that describes such a feature says **deferred**. Most live gates have not passed:
 > [the PENDING index](validation/adoption-release.md#pending-gate-index) lists them. The adoption architecture
 > ([spec](superpowers/specs/2026-11-30-factory-adoption-architecture-design.md)) is the newer design for onboarding, control,
 > verification and upgrades; where it and this document disagree, it and the code win.
@@ -560,7 +560,7 @@ repo and acts on what it finds, so running it twice is safe: the second run writ
   | Check | Level |
   |---|---|
   | The `gh` token's scopes and admin access | error |
-  | Actions is enabled, and the allowed-actions policy admits the factory repo and `anthropics/claude-code-action` | error |
+  | Actions is enabled, and the allowed-actions policy admits the factory repo, `anthropics/claude-code-action` and the actions it uses (`oven-sh/setup-bun`), read at the pinned commits. GitHub admits references of the repository's own owner under any policy, so those are not checked | error |
   | "Actions may create pull requests" is on, and the organisation hasn't locked it off. Reading the organisation's setting needs `admin:org`, so with the usual scopes this is an info line; `init` changes the setting before anything else, and stops on GitHub's 409 if the organisation forbids it | error |
   | `factory.json` validates; the callers' pinned SHA exists in the factory repo; the interface version is known | error |
   | A ruleset that covers `factory/issue-*` requires signed commits, a pull request, status checks, deployments or a merge queue, restricts creating or updating branches, or blocks force pushes (a rebase round force-pushes). Classic branch protection with a wildcard pattern isn't read; the runbook says to check it by hand | error |
@@ -579,7 +579,7 @@ repo and acts on what it finds, so running it twice is safe: the second run writ
 - **`verify-setup [--allow-model-usage] [--no-wait]`** dispatches the setup workflow on the default branch (the baseline environment in the
   sandbox and one minimal request per configured model) and prints the readiness, derived from remote facts. It uses Claude
   subscription usage only for the model probe, which only a configured `roles.queue` login can run; it writes nothing and never
-  sets `FACTORY_DRY_RUN`. See `validation/setup-verification.md` (all gates PENDING).
+  sets `FACTORY_DRY_RUN`. See `validation/setup-verification.md` (some gates passed on 2026-12-04; the rest are PENDING).
 - **`set-dry-run`** is the reviewed step of a protocol-changing upgrade: with the factory paused and the upgrade merged, it sets
   `FACTORY_DRY_RUN=1` and nothing else.
 - **`rotate-key`** replaces the signing key (see Trust).
@@ -972,8 +972,9 @@ subscription credential, the agent-stage install that is not sandboxed) are in [
   repo's CI did.
 - **Organisation settings that block the factory**, all of which `doctor` reports:
   - "Actions may create pull requests" locked off for the organisation;
-  - an allowed-actions list that doesn't admit the factory repo. Use a fork or mirror inside the organisation and
-    change the `uses:` lines to point at it;
+  - an allowed-actions list that doesn't admit the factory repo (a repository of the factory's own owner is always admitted),
+    `anthropics/claude-code-action` or the actions it uses (`oven-sh/setup-bun`). Use a fork or mirror inside the organisation
+    and change the `uses:` lines to point at it;
   - required signed commits on a rule that covers `factory/issue-*`. The publish job's pushes are unsigned.
     Requiring signatures on the default branch alone is fine, because GitHub signs squash merges;
   - a CLA or DCO check that rejects `github-actions[bot]`. Add the bot to its allowlist.
@@ -1076,7 +1077,7 @@ Everything in this section was designed and is **not implemented** in this repos
 word for word as it stood, not as a description of what the software does. What the software does today is in the
 [quick start](quick-start.md), [configuration](configuration.md), [runbook](runbook.md) and [security](security.md) pages and in
 the [CHANGELOG](../CHANGELOG.md); `tests/adoption.test.ts` checks the capability list and the commands those pages name against
-`release.json` and the CLI's usage text. No live gate has passed: [the PENDING index](validation/adoption-release.md#pending-gate-index)
+`release.json` and the CLI's usage text. Most live gates have not passed: [the PENDING index](validation/adoption-release.md#pending-gate-index)
 lists them.
 
 | Designed here | State |

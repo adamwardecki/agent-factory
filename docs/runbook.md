@@ -3,7 +3,7 @@
 What to do when the factory stops, fails or needs maintenance. Commands use `$FACTORY` for the installed CLI
 (`node --no-warnings ~/.local/share/agent-factory/current/factory.mjs`) and `OWNER/REPO` for your repository. Every
 procedure here is derived from the code and tests; only the adoption journey (install, setup verification, a reviewed PR, a setup failure, pause, `/stop`, resume and `/retry`) has
-been run live, once, in a pre-release rehearsal against an unreleased commit; the other live gates that would show it are PENDING (see [the PENDING index](validation/adoption-release.md#pending-gate-index)). Where this page states how
+been run live, in a pre-release rehearsal and once against a published release (2026-12-04); the other live gates that would show it are PENDING (see [the PENDING index](validation/adoption-release.md#pending-gate-index)). Where this page states how
 long something takes, it is a design expectation, not an observation.
 
 ## Seeing what is happening
@@ -202,7 +202,7 @@ paused):
 3. `$FACTORY upgrade <sha|tag>`; review the PR and merge it. **Leave the factory paused.**
 4. `$FACTORY doctor --status` while paused: no errors.
 5. `$FACTORY set-dry-run`: sets `FACTORY_DRY_RUN=1` and nothing else. It refuses unless the factory is paused (variable and
-   verified record), the callers are merged at one release, nothing is running and doctor finds no error. The old live
+   verified record), the callers are merged at one release (and no upgrade pull request is still open), nothing is running and doctor finds no error. The old live
    setting is never restored automatically.
 6. `$FACTORY resume`: it resumes into dry run.
 7. `$FACTORY verify-setup --allow-model-usage` (setup verification refuses while paused, which is why this comes after resume).
@@ -236,8 +236,8 @@ gh api -X DELETE repos/OWNER/REPO/git/refs/factory/install-lock
 ```
 
 Look first, if you want to: `gh api repos/OWNER/REPO/git/ref/factory/install-lock`, then the commit it points at (its message
-is the owner and the time). Whether GitHub accepts this ref and deletion exactly as the code assumes is unproven
-(`docs/validation/install-apply.md` gates 1 to 4 and 11 are PENDING). If the lock ref cannot be read at all, the same
+is the owner and the time). GitHub accepted this ref and deletion as the code assumes when tried on 2026-12-04
+(`docs/validation/install-apply.md` gates 1, 2, 4 and 11 passed; gate 3 is PENDING). If the lock ref cannot be read at all, the same
 command applies.
 
 ## The control issue (break-glass)

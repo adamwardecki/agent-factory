@@ -1,9 +1,8 @@
 # Quick start
 
 From an existing GitHub repository to its first reviewed pull request. This describes what the code does today. **These steps
-have run on GitHub once:** a pre-release rehearsal on 2026-12-03, against an unreleased commit, on a disposable repository.
-Almost every other live gate is still PENDING (the one probe of the pause variable failed and was replaced by the signed control
-record). See
+have passed one rehearsal against a published release** (2026-12-04, on a disposable repository).
+Most other live gates are still PENDING, and a few failed when observed. See
 [docs/validation/adoption-release.md](validation/adoption-release.md) for the list and the rehearsal plan. Treat a first
 install as a trial on a disposable repository.
 

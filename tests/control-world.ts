@@ -60,10 +60,11 @@ export type ControlWorld = {
 
 const iso = (t: number) => new Date(t).toISOString();
 
-export function controlWorld(opts: { plan?: ControlWorld['plan']; change?: (f: Fake) => void } = {}): ControlWorld {
+export function controlWorld(opts: { plan?: ControlWorld['plan']; change?: (f: Fake) => void; name?: string } = {}): ControlWorld {
   const f = installed((r) => {
     r.issues.push({ number: CONTROL_ISSUE, labels: [], author: ROUTER_LOGIN, thread: [{ author: ROUTER_LOGIN, body: controlBody(1, false) }] });
-  });
+  }, opts.name);
+  const repo = opts.name ?? 'o/app';
   f.repo.branches.set(HEAD, new Map(f.repo.branches.get('main') ?? []));
   opts.change?.(f);
   const clock = { t: Date.parse('2026-12-02T12:00:00.000Z') };
@@ -122,7 +123,7 @@ export function controlWorld(opts: { plan?: ControlWorld['plan']; change?: (f: F
     if (inputs.mode === 'init') f.repo.issues.push({ number: 4, labels: [], author: ROUTER_LOGIN, thread: [] });
     const ctx = { factorySha: PIN, sourceSha: HEAD, runId: id, runAttempt: 1, facts };
     let report: ControlReport | null = null;
-    if (!plan.noReport) report = inputs.mode === 'status' ? await inspectControl({ repo: 'o/app', call: (m, p, b) => call(m, p, b) }, KEY, inputs.nonce, ctx) : baseReport(inputs.nonce, 'o/app', ctx);
+    if (!plan.noReport) report = inputs.mode === 'status' ? await inspectControl({ repo, call: (m, p, b) => call(m, p, b) }, KEY, inputs.nonce, ctx) : baseReport(inputs.nonce, repo, ctx);
     const api: RunApi = {
       id,
       display_title: `factory-control ${inputs.mode} ${inputs.nonce}`,
@@ -130,12 +131,12 @@ export function controlWorld(opts: { plan?: ControlWorld['plan']; change?: (f: F
       event: 'workflow_dispatch',
       head_branch: 'main',
       head_sha: HEAD,
-      head_repository: { full_name: 'o/app' },
+      head_repository: { full_name: repo },
       run_attempt: 1,
       actor: { login: 'alice' },
       triggering_actor: { login: 'alice' },
       created_at: iso(clock.t),
-      html_url: `https://github.com/o/app/actions/runs/${id}`,
+      html_url: `https://github.com/${repo}/actions/runs/${id}`,
       ...plan.run,
     };
     const art = report ? plan.report?.(report) ?? report : null;
@@ -154,25 +155,25 @@ export function controlWorld(opts: { plan?: ControlWorld['plan']; change?: (f: F
     const [route = ''] = path.split('?');
     if (w.fail.some((re) => re.test(`${method} ${path}`))) throw new GitHubError(`GitHub ${method} ${path} failed with 500`, 500);
     if (route === '/user') return { login: 'alice' };
-    if (method === 'POST' && route === '/repos/o/app/actions/workflows/factory-control.yml/dispatches') {
+    if (method === 'POST' && route === `/repos/${repo}/actions/workflows/factory-control.yml/dispatches`) {
       if (!f.repo.branches.get('main')?.has(CONTROL_PATH)) throw new GitHubError('not found', 404);
       await onDispatch(body as Record<string, unknown>);
       return undefined;
     }
-    if (method === 'GET' && route === '/repos/o/app/actions/workflows/factory-control.yml/runs') {
+    if (method === 'GET' && route === `/repos/${repo}/actions/workflows/factory-control.yml/runs`) {
       for (const r of runs.values()) r.polls++;
       return { workflow_runs: [...runs.values()].filter((r) => !r.plan.appearsNever).map(apiRun) };
     }
-    let m = /^\/repos\/o\/app\/actions\/runs\/(\d+)$/.exec(route);
+    let m = new RegExp(`^/repos/${repo}/actions/runs/(\\d+)$`).exec(route);
     if (method === 'GET' && m) {
       const r = runs.get(Number(m[1]));
       if (!r) throw new GitHubError('not found', 404);
       r.polls++;
       return apiRun(r);
     }
-    m = /^\/repos\/o\/app\/actions\/runs\/(\d+)\/artifacts$/.exec(route);
+    m = new RegExp(`^/repos/${repo}/actions/runs/(\\d+)/artifacts$`).exec(route);
     if (method === 'GET' && m) return { artifacts: runs.get(Number(m[1]))?.artifacts ?? [] };
-    m = /^\/repos\/o\/app\/actions\/runs\/(\d+)\/cancel$/.exec(route);
+    m = new RegExp(`^/repos/${repo}/actions/runs/(\\d+)/cancel$`).exec(route);
     if (method === 'POST' && m) {
       const id = Number(m[1]);
       if (w.failCancel.has(id)) throw new GitHubError('GitHub POST cancel failed with 403', 403);
@@ -184,7 +185,7 @@ export function controlWorld(opts: { plan?: ControlWorld['plan']; change?: (f: F
       const status = /status=(\w+)/.exec(path)?.[1];
       return { workflow_runs: w.stageRuns.filter((r) => (status === 'in_progress') === (r.status === 'in_progress')) };
     }
-    m = /^\/repos\/o\/app\/issues\/(\d+)$/.exec(route);
+    m = new RegExp(`^/repos/${repo}/issues/(\\d+)$`).exec(route);
     if (method === 'PATCH' && m) {
       w.closed.push(Number(m[1]));
       w.events.push(`close #${m[1]}`);
@@ -202,7 +203,7 @@ export function controlWorld(opts: { plan?: ControlWorld['plan']; change?: (f: F
   };
   w.host = {
     ...f.host,
-    gh: { repo: 'o/app', call },
+    gh: { repo, call },
     downloadArtifact: async (id) => {
       const z = zips.get(id);
       if (!z) throw new GitHubError('not found', 404);

@@ -29,7 +29,6 @@ test('each doctor check fires on its fixture', async () => {
     ['fine-grained token', (r) => { r.scopes = null; }, 'warning', /reports no scopes/],
     ['Actions off', (r) => { r.actionsEnabled = false; }, 'error', /Actions is turned off/],
     ['local actions only', (r) => { r.allowedActions = 'local_only'; }, 'error', /only allows actions from this repo/],
-    ['policy without the factory', (r) => { r.allowedActions = 'selected'; r.selected = { github_owned_allowed: true, patterns_allowed: ['anthropics/claude-code-action@*'] }; }, 'error', /doesn't admit o\/agent-factory/],
     ['policy without GitHub\'s actions', (r) => { r.allowedActions = 'selected'; r.selected = { github_owned_allowed: false, patterns_allowed: ['o/agent-factory/*', 'anthropics/*'] }; }, 'error', /actions made by GitHub/],
     ['PR setting off', (r) => { r.workflow.can_approve_pull_request_reviews = false; }, 'error', /create and approve pull requests" is off/],
     ['organisation lock', (r) => { r.orgOwned = true; r.orgAllowsPrs = false; }, 'error', /organisation o doesn't let Actions/],
@@ -140,8 +139,10 @@ test('doctor says how to go live only when it found no error and setup is verifi
 // ---- every reference, every caller, the real pins ----------------------------------------------------------------------------
 
 const OTHER = 'c'.repeat(40);
-const make = (...edits: ((f: Fake) => void)[]): Fake => {
-  const f = installed();
+const make = (...edits: ((f: Fake) => void)[]): Fake => makeAt('o/app', ...edits);
+// A repository whose owner is not the factory's: GitHub's policy admits nothing of the factory's without a pattern.
+const makeAt = (name: string, ...edits: ((f: Fake) => void)[]): Fake => {
+  const f = installed(() => {}, name);
   for (const e of edits) e(f);
   return f;
 };
@@ -200,16 +201,52 @@ const selected = (patterns: string[]) => (f: Fake) => {
 
 test('the allowed-actions policy is evaluated against the actual pins, not a placeholder', async () => {
   // A policy that allows exactly the real pins: the old placeholder (a zero SHA) refused it.
-  const exact = make(selected([`o/agent-factory/.github/workflows/router.yml@${PIN}`, `o/agent-factory/.github/workflows/stage.yml@${PIN}`, `o/agent-factory/.github/workflows/verify.yml@${PIN}`, `o/agent-factory/.github/workflows/control.yml@${PIN}`, `o/agent-factory/.github/workflows/setup.yml@${PIN}`, `anthropics/claude-code-action@${CLAUDE}`]));
+  const exact = makeAt('u/app', selected([`o/agent-factory/.github/workflows/router.yml@${PIN}`, `o/agent-factory/.github/workflows/stage.yml@${PIN}`, `o/agent-factory/.github/workflows/verify.yml@${PIN}`, `o/agent-factory/.github/workflows/control.yml@${PIN}`, `o/agent-factory/.github/workflows/setup.yml@${PIN}`, `anthropics/claude-code-action@${CLAUDE}`]));
   assert.equal(await errors(exact), '');
   // The same policy with one workflow pinned to another commit refuses that reference, naming it with its commit.
-  const stale = make(selected([`o/agent-factory/.github/workflows/*@${OTHER}`, `anthropics/claude-code-action@${CLAUDE}`]));
+  const stale = makeAt('u/app', selected([`o/agent-factory/.github/workflows/*@${OTHER}`, `anthropics/claude-code-action@${CLAUDE}`]));
   assert.match(await errors(stale), new RegExp(`doesn't admit o/agent-factory/\\.github/workflows/router\\.yml@${PIN}`));
   // The third-party action is the release's own pin, read from its files.
-  const wrongAction = make(selected(['o/agent-factory/*', `anthropics/claude-code-action@${OTHER}`]));
+  const wrongAction = makeAt('u/app', selected(['o/agent-factory/*', `anthropics/claude-code-action@${OTHER}`]));
   assert.match(await errors(wrongAction), new RegExp(`doesn't admit anthropics/claude-code-action@${CLAUDE}`));
-  const admitted = make(selected(['o/agent-factory/*', 'anthropics/*']));
+  const admitted = makeAt('u/app', selected(['o/agent-factory/*', 'anthropics/*']));
   assert.equal(await errors(admitted), '');
+  const none = makeAt('u/app', selected(['anthropics/*']));
+  assert.match(await errors(none), /doesn't admit o\/agent-factory\/\.github\/workflows\/router\.yml@/);
+});
+
+test('the factory\'s own references are admitted when the repository has the factory\'s owner, as GitHub admits them', async () => {
+  // Gate 6, observed: with only the third-party actions listed, GitHub ran the factory's workflows of the same owner.
+  assert.equal(await errors(make(selected(['anthropics/*']))), '');
+  // Owners compare without case, as GitHub logins do.
+  assert.equal(await errors(makeAt('O/app', selected(['anthropics/*']))), '');
+  const bare = makeAt('o/new', selected(['anthropics/*']));
+  bare.repo.branches.set('main', new Map([['README.md', '#']]));
+  assert.equal(messages(await preflight(bare.host), 'error'), '');
+  const other = makeAt('u/new', selected(['anthropics/*']));
+  other.repo.branches.set('main', new Map([['README.md', '#']]));
+  assert.match(messages(await preflight(other.host), 'error'), /doesn't admit o\/agent-factory\/\.github\/workflows\/stage\.yml/);
+});
+
+const BUN = '9'.repeat(40);
+const COMPOSITE = `runs:\n  using: "composite"\n  steps:\n    - name: Install Bun\n      uses: oven-sh/setup-bun@${BUN} # v2\n    - uses: actions/cache@${'e'.repeat(40)}\n`;
+const withComposite = (f: Fake) => {
+  f.factory.actions = new Map([[`anthropics/claude-code-action/action.yml@${CLAUDE}`, COMPOSITE]]);
+};
+
+test('the actions a composite action uses are needed too, read at the commit it pins', async () => {
+  // Gate 6, observed: GitHub refused the agent job because the policy did not admit oven-sh/setup-bun, which claude-code-action uses.
+  const refused = make(selected(['anthropics/*']), withComposite);
+  assert.match(await errors(refused), new RegExp(`doesn't admit oven-sh/setup-bun@${BUN}`));
+  assert.equal(await errors(make(selected(['anthropics/*', `oven-sh/setup-bun@${BUN}`]), withComposite)), '');
+  // An action whose definition cannot be read is unresolved, said as such, not passed in silence.
+  const unread = make(selected(['anthropics/*']));
+  assert.equal(await errors(unread), '');
+  assert.match(messages(await doctor(unread.host, { readiness: false }), 'info'), new RegExp(`the definition of anthropics/claude-code-action@${CLAUDE} could not be read, so whether the policy admits the actions it uses is unresolved`));
+  // Before anything is pinned, only the stand-ins can be named, and the preflight says what it cannot check yet.
+  const bare = make(selected(['anthropics/*']));
+  bare.repo.branches.set('main', new Map([['README.md', '#']]));
+  assert.match(messages(await preflight(bare.host), 'info'), /the actions claude-code-action itself uses \(such as oven-sh\/setup-bun\) are checked once the callers pin a release/);
 });
 
 test('policy syntax this does not evaluate is an unresolved diagnostic: neither admitted nor refused', async () => {

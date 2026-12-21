@@ -22,7 +22,7 @@
 //   - The permission lookups behind a role (`createAuthority`) are cached per guard context for the run: a demotion
 //     that happens mid-run is seen by the next run, not by guards already running.
 
-import { type ConfigError, stageLabel } from './config.ts';
+import { type ConfigError, LABEL_PREFIX, stageLabel } from './config.ts';
 import { ControlBlocked, type ControlDeps, checkAttempt, checkControl, checkPins, readFresh, stopPending } from './control.ts';
 import type { Action } from './decide.ts';
 import {
@@ -32,6 +32,7 @@ import {
   dispatchStage,
   findRun,
   type Gh,
+  issueLabels,
   markReady,
   openIssuesWithLabel,
   removeLabel,
@@ -266,15 +267,19 @@ async function applyOne(a: Apply, loaded: Map<number, Loaded>, expected: Map<num
   }
 }
 
-// A broken config stops the factory; tell each queued issue, so whoever queued it sees why nothing happens. Behind the
-// same pause and pin guard as every other write, with no issue state to compare (the config that names the roles is
-// the thing that is broken).
-export async function reportConfigError(a: Apply, err: ConfigError): Promise<ControlBlocked[]> {
-  console.error(`Config error: ${err.message}`);
+// A broken config stops the factory; tell each queued issue, and the issue whose event woke this run (a /retry on a blocked
+// issue, say), so whoever queued or commanded sees why nothing happens. With no roles to read, nobody's authority can be checked,
+// so the woken issue is told only when it carries a factory label: an issue the factory never held gets nothing. Behind the same
+// pause and pin guard as every other write, with no issue state to compare (the config that names the roles is the thing that is
+// broken).
+export async function reportConfigError(a: Apply, err: ConfigError, woke: number | null = null): Promise<ControlBlocked[]> {
+  console.log(`::error::Config error: ${err.message}`);
   if (a.dry) return [];
   const gh = guardedGh(a.control.gh, workGuard(a, null));
   try {
-    for (const n of await openIssuesWithLabel(a.control.gh, stageLabel('queued'))) await createComment(gh, n, `The factory can't run: ${err.message}`);
+    const told = new Set(await openIssuesWithLabel(a.control.gh, stageLabel('queued')));
+    if (woke !== null && (await issueLabels(a.control.gh, woke)).some((l) => l.startsWith(LABEL_PREFIX))) told.add(woke);
+    for (const n of told) await createComment(gh, n, `The factory can't run: ${err.message}`);
   } catch (e) {
     if (!(e instanceof ControlBlocked)) throw e;
     console.log(`::warning::Not reporting the config error: ${e.message} (${e.reason})`);

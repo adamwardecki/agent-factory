@@ -280,6 +280,10 @@ test('a config error is reported to queued issues only while the factory is not 
   const open = controls(w);
   await reportConfigError({ dry: false, control: open.deps, ref: 'main', factorySha: SHA }, err);
   assert.deepEqual(w.writes, [COMMENTS]);
+  // The issue whose event woke the run is told once, even when it is also queued.
+  w.writes.length = 0;
+  await reportConfigError({ dry: false, control: open.deps, ref: 'main', factorySha: SHA }, err, ISSUE);
+  assert.deepEqual(w.writes, [COMMENTS]);
 });
 
 // The state the router saved and the state GitHub hands back are the same state even when their keys are in another

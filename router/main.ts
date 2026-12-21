@@ -18,7 +18,7 @@ import { ACTIVE_STAGES, CONFIG_PATH, ConfigError, isDryRun, issueForBranch, stag
 import { ControlBlocked, type ControlDeps, checkControl } from './control.ts';
 import { readControl } from './control-record.ts';
 import { type Action, type Ctx, decideEvent, type FactoryEvent, next, settle, stopOnly, sweep } from './decide.ts';
-import { parseEvent } from './events.ts';
+import { type Parsed, parseEvent, type Target } from './events.ts';
 import { client, collaboratorRole, defaultBranch, type Gh, getRun, pullBranch, readRepoFile, runJobs } from './github.ts';
 import { type Apply, applyActions, isStopSave, reportConfigError, stopAnnouncements } from './mutations.ts';
 import { currentRelease, newAttemptProtocol } from './protocol.ts';
@@ -51,6 +51,14 @@ async function loadConfig(gh: Gh, ref: string): Promise<RepoConfig> {
 // pin that does not match this release) is a failure for whoever watches the run; a pause or a stop is not.
 const failed = (blocked: readonly ControlBlocked[]) => blocked.some((b) => b.unverified);
 
+// The issue an event names: its own, or for a comment on a PR, the issue of the factory branch it comes from (null for any other).
+async function targetIssue(gh: Gh, target: Target): Promise<number | null> {
+  return 'issue' in target ? target.issue : issueForBranch((await pullBranch(gh, target.pr)) ?? '');
+}
+
+// The issue whose command, label or review woke this run, if any.
+const wokenIssue = async (gh: Gh, parsed: Parsed): Promise<number | null> => (parsed !== null && parsed !== 'sweep' && 'target' in parsed ? targetIssue(gh, parsed.target) : null);
+
 // gh is the client every read and write goes through; the entry point builds the real one, a test passes its own.
 export async function main(gh: Gh = client(env('GITHUB_TOKEN'), env('GITHUB_REPOSITORY'))): Promise<void> {
   const repo = env('GITHUB_REPOSITORY');
@@ -61,13 +69,16 @@ export async function main(gh: Gh = client(env('GITHUB_TOKEN'), env('GITHUB_REPO
   // The control record is bound to the FACTORY_CONTROL_ISSUE the caller captured (a workflow cannot read variables through
   // the API; the variable is static after init). FACTORY_PAUSED, as captured, only ever adds a pause.
   const controlWith = (roles: ControlDeps['roles']): ControlDeps => ({ gh, key, roles, readControl: (g, k) => readControl(g, k, process.env.FACTORY_CONTROL_ISSUE), captured: process.env.FACTORY_PAUSED });
+  const parsed = parseEvent(env('GITHUB_EVENT_NAME'), JSON.parse(readFileSync(env('GITHUB_EVENT_PATH'), 'utf8')), repo);
   let config: RepoConfig;
   try {
     config = await loadConfig(gh, ref);
   } catch (err) {
     if (!(err instanceof ConfigError)) throw err;
-    // No roles to read from a broken config: only the pause and the pins can guard this write.
-    if (failed(await reportConfigError({ ref, dry, factorySha, control: controlWith({ queue: [], approve: [] }) }, err))) process.exitCode = 1;
+    // A broken config is a failed run on every event, not a success whose log alone says why nothing happened. No roles to read
+    // from it: only the pause and the pins can guard the comments.
+    process.exitCode = 1;
+    await reportConfigError({ ref, dry, factorySha, control: controlWith({ queue: [], approve: [] }) }, err, await wokenIssue(gh, parsed));
     return;
   }
   const control = controlWith(config.roles);
@@ -95,7 +106,6 @@ export async function main(gh: Gh = client(env('GITHUB_TOKEN'), env('GITHUB_REPO
     console.log(`The factory is not running work (${held.reason}: ${held.message}). Only an authorized /stop is processed.`);
   }
 
-  const parsed = parseEvent(env('GITHUB_EVENT_NAME'), JSON.parse(readFileSync(env('GITHUB_EVENT_PATH'), 'utf8')), repo);
   if (parsed === null) {
     console.log('Event ignored.');
     return;
@@ -113,7 +123,7 @@ export async function main(gh: Gh = client(env('GITHUB_TOKEN'), env('GITHUB_REPO
       event = { kind: 'run-finished', issue: r.issue, run };
     } else {
       // A comment on a PR resolves to an issue only when the PR's head is in this repo.
-      const issue = 'issue' in parsed.target ? parsed.target.issue : issueForBranch((await pullBranch(gh, parsed.target.pr)) ?? '');
+      const issue = await targetIssue(gh, parsed.target);
       if (issue === null) {
         console.log('Not a factory PR.');
         return;

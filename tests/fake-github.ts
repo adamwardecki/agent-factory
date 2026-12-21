@@ -70,8 +70,8 @@ export function fakeRepo(extra: Partial<FakeRepo> = {}): FakeRepo {
 }
 
 // A factory repo: commits, and files at each commit. tags: tag (or branch) name -> the commit it points at now; a test moves
-// one by setting it again.
-export type FakeFactory = { commits: Map<string, Map<string, string>>; tags?: Map<string, string> };
+// one by setting it again. actions: the files of third-party repositories, `owner/repo/path@ref` -> content (any other answers 404).
+export type FakeFactory = { commits: Map<string, Map<string, string>>; tags?: Map<string, string>; actions?: Map<string, string> };
 
 export type Fake = { host: Host; repo: FakeRepo; factory: FakeFactory; writes: string[]; secretValues: Map<string, string> };
 
@@ -241,6 +241,11 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
       const rest = (issue?.comments ?? []).map((body, i) => ({ id: i + 1, node_id: `C_${i}`, user: { login: 'github-actions[bot]' }, body, created_at: '2026-11-14T00:00:00Z' }));
       return [...rest, ...(issue?.thread ?? []).map((c, i) => ({ id: i + 1, node_id: `T${issue?.number}_${i}`, user: { login: c.author }, body: c.body, created_at: c.at ?? '2026-11-14T00:00:00Z' }))];
     }
+    m = new RegExp(`^${R}/issues/(\\d+)$`).exec(route);
+    if (m?.[1] && method === 'GET') {
+      const issue = repo.issues.find((i) => i.number === Number(m?.[1]));
+      return issue ? { number: issue.number, labels: issue.labels.map((n) => ({ name: n })) } : fail(404, what);
+    }
     if (route === `${R}/issues` && method === 'POST') {
       const number = Math.max(0, ...repo.issues.map((i) => i.number)) + 1;
       repo.issues.push({ number, labels: [], author: 'github-actions[bot]', title: String(b.title ?? ''), thread: [] });
@@ -347,6 +352,12 @@ export function fake(repo: FakeRepo = fakeRepo(), factory: FakeFactory = { commi
     m = new RegExp(`^/repos/${factoryName}/contents/(.+)$`).exec(route);
     if (m?.[1]) {
       const content = factory.commits.get(q.get('ref') ?? '')?.get(m[1]);
+      return content === undefined ? fail(404, what) : { content: b64(content), sha: sha(content) };
+    }
+    // Any other public repository: a third-party action's files.
+    m = /^\/repos\/([^/]+\/[^/]+)\/contents\/(.+)$/.exec(route);
+    if (m?.[1] && m[2] && m[1] !== name) {
+      const content = factory.actions?.get(`${m[1]}/${m[2]}@${q.get('ref') ?? ''}`);
       return content === undefined ? fail(404, what) : { content: b64(content), sha: sha(content) };
     }
     throw new Error(`the fake GitHub has no ${what}`);

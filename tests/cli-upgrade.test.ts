@@ -18,7 +18,7 @@ import { KEY, SINCE } from './guard-fixtures.ts';
 
 const PAUSED: () => Plan = () => ({ facts: { paused: true } });
 type Setup = (f: Fake) => void;
-const world = (change: Setup = () => {}, plan?: () => Plan): ControlWorld => controlWorld({ change, ...(plan ? { plan } : {}) });
+const world = (change: Setup = () => {}, plan?: () => Plan, name?: string): ControlWorld => controlWorld({ change, ...(plan ? { plan } : {}), ...(name ? { name } : {}) });
 const up = (w: ControlWorld, ref = NEXT) => upgrade(w.host, ref, { env: w.env });
 
 // A release that writes state 3, as this one's release.json says: it reads every version, because a healthy state stays at 1.
@@ -418,11 +418,19 @@ test('the configuration is never rewritten, and a target that does not read its 
 });
 
 test('the allowed-actions policy is checked against the pins the upgrade would install', async () => {
-  const w = world((f) => {
+  const pinnedOnly = (f: Fake) => {
     f.repo.allowedActions = 'selected';
     f.repo.selected = { github_owned_allowed: true, patterns_allowed: [`o/agent-factory/.github/workflows/*@${PIN}`] };
-  });
+  };
+  // A repository of another owner: the policy decides the factory's references too.
+  const w = world(pinnedOnly, undefined, 'u/app');
   assert.match((await refusal(up(w))).message, new RegExp(`doesn't admit o/agent-factory/.github/workflows/router\\.yml@${NEXT}`));
+  // The factory's owner's repository: GitHub admits them whatever the patterns, so only the third-party action needs one.
+  const sameOwner = world((f) => {
+    f.repo.allowedActions = 'selected';
+    f.repo.selected = { github_owned_allowed: true, patterns_allowed: ['anthropics/*'] };
+  });
+  assert.equal((await up(sameOwner)).pr, 100);
   // A policy written with syntax this does not evaluate is reported as unresolved, neither passed nor refused.
   const odd = world((f) => {
     f.repo.allowedActions = 'selected';
@@ -499,6 +507,19 @@ test('set-dry-run refuses an unpaused factory, an unmerged upgrade, an active ru
   const stale = running_.f.repo.branches.get('main');
   for (const p of CALLER_PATHS) stale?.set(p, (stale.get(p) ?? '').replaceAll(PIN, NEXT));
   await refuses(running_, /#7 has a running attempt \(mhs1abc\) started by release aaaaaaa, but the callers pin bbbbbbb/);
+});
+
+test('set-dry-run refuses while the upgrade pull request is still open, even when the report and the callers agree', async () => {
+  const w = world((f) => {
+    f.repo.variables.set('FACTORY_PAUSED', '1');
+    f.repo.variables.set('FACTORY_DRY_RUN', '0');
+  });
+  assert.equal((await up(w)).pr, 100, 'the upgrade pull request is open');
+  // What a real unmerged upgrade looks like: the control workflow still runs from the pinned release, as the callers do.
+  const o = await setDryRun(w.host, { report: afterMerge(w, { factorySha: PIN }) });
+  assert.equal(o.code, 1);
+  assert.match(o.lines.join('\n'), /upgrade pull request #100 \(factory\/upgrade-bbbbbbb\) is still open/);
+  assert.equal(w.f.repo.variables.get('FACTORY_DRY_RUN'), '0', 'unchanged');
 });
 
 test('a caller PR merged after the upgrade scan still meets the runtime guards', async () => {
