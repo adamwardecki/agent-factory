@@ -1044,6 +1044,18 @@ an issue ("add a `celsiusToFahrenheit` function with XCTest cases") was queued l
 tests among them) in the sandbox; prepare, report and every job of the agent stages ran on `ubuntu-26.04`. The repository was then
 put back as it was (reverted, dry run, issue and PR closed).
 
+**Second trial: code Linux cannot build (2026-12-21).** The same repository, pinned to `fe7ac04` (this change, with the build and
+fix context's platform note), with a SwiftUI `MenuBarExtra` app target in the package. `factory verify-setup` passed with its
+environment job on `macos-15-arm64` ([run](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50815899096)). Then an
+issue that changes the SwiftUI view and adds a library function went to `ready` in 14 minutes:
+[plan](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50816406792),
+[build](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50816848694),
+[verify](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50817508745),
+[review](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50818013457). On Ubuntu the builder's `swift build` and
+`swift test` failed with `no such module 'SwiftUI'`; it reported both in the PR's Validation section as failing only because of the
+platform and did not try to change the app. Verify on `macos-15` compiled the app and passed the tests, and the review passed. The
+repository was then put back as it was.
+
 **The agent job under `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` on `macos-15`** (round two of the sandbox trial, repeated; a real
 Claude run with a read-only token): the agent's own environment held no token, but its Bash could read `CLAUDE_CODE_OAUTH_TOKEN`
 and `GITHUB_TOKEN` from the environments of the `claude`, `bun` and step shell processes above it, run `sudo -n true`, attach
