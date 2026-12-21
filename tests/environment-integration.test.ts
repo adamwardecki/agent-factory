@@ -139,7 +139,7 @@ function world(name: string, fixture: string) {
   writeFileSync(join(workspace, setup), HEAD_SETUP);
   // On macOS the sandbox's home is one per job, as on a runner: each world here is a job of its own, so what an earlier one installed
   // into it (pip's user site, npm's cache) is removed first.
-  if (mac) execFileSync('sudo', ['-n', '-u', SANDBOX_USER, 'rm', '-rf', ...['Library/Python', '.local', '.npm', '.cache'].map((d) => join(SANDBOX_HOME, d))]);
+  if (mac && problem === null) execFileSync('sudo', ['-n', '-u', SANDBOX_USER, 'rm', '-rf', ...['Library/Python', '.local', '.npm', '.cache'].map((d) => join(SANDBOX_HOME, d))]);
   git(workspace, 'commit', '-q', '-am', 'head');
   const head = git(workspace, 'rev-parse', 'HEAD');
   // What the parent holds that a command must never reach: a file in the runner temp directory and one in the real home.
