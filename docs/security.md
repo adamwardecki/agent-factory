@@ -44,7 +44,7 @@ A comment command counts only from a login with the role, unedited or last edite
 | `prepare` (stage, verify, setup) | signing key, read access | No. It only reads git objects (a read-only checkout used by `git` plumbing with hooks disabled, to apply the dependency policy), and refuses to start unless the attempt is current, the pins match and the factory is not paused |
 | `agent` | Claude credential, read-only token | Yes: the install (unsandboxed, below) and whatever the agent runs (build, review and fix scrub the subprocess environment); no `gh` write commands in its allowed tools |
 | `publish` | write token, signing key | No. Factory code only; it never installs dependencies or runs Claude. Bundles are fetched into a bare repository and never checked out |
-| `verify` | `contents: read`, **no secrets** | Yes, in the bubblewrap sandbox: clean environment, own PID namespace, runner temp directory hidden |
+| `verify` | `contents: read`, **no secrets** | Yes, in the bubblewrap sandbox: clean environment, own PID namespace, runner temp directory hidden. On a macOS runner (`environment.runner: "macos"`), as a user of its own under a Seatbelt profile, with every process it started killed after each command ([design](design.md#the-macos-verify-sandbox)) |
 | setup `environment` | `contents: read`, **no secrets** | Yes, in the same sandbox, on the default branch |
 | setup `probe` | Claude credential, `contents: read` | **No.** No checkout, no repository code, no tools: one request per model |
 | `report` jobs | read access | No |

@@ -28,7 +28,7 @@ import { type Git, gitIn } from './contract.ts';
 import { ControlBlocked, checkControl, checkPins } from './control.ts';
 import { readControl } from './control-record.ts';
 import { checkDependencyPolicy, checkInstallPolicy, type DependencyVerdict } from './dependencies.ts';
-import { canonicalJson, type Environment, environmentDigest, normalizeEnvironment } from './environment.ts';
+import { canonicalJson, type Environment, environmentDigest, normalizeEnvironment, runnerLabel, runnerOf } from './environment.ts';
 import { branchHead, client, collaboratorRole, commentEditors, defaultBranch, type Gh, listComments, listReviewComments, listReviews, readRepoFile } from './github.ts';
 import { type FactoryState, versionFor } from './markers.ts';
 import { type AttemptProtocol, currentRelease, type LegacyProtocol, protocolOf, protocolProblem } from './protocol.ts';
@@ -115,6 +115,9 @@ export function outputs(p: Prepared, config: RepoConfig): Record<string, string>
     // its commands from here, through the environment and never through a shell.
     environment: canonicalJson(env),
     'environment-digest': environmentDigest(env),
+    // The label the verify job runs on, from the default branch's factory.json (never the branch's): a branch that edits
+    // factory.json cannot move its own run. The agent job does not read it, and stays on Ubuntu.
+    runner: runnerLabel(env),
   };
   if (p.workflow === 'verify') return checked({ ...common, install: c.install ?? '', test: c.test, lint: c.lint ?? '', typecheck: c.typecheck ?? '' });
   const runsCode = p.workflow === 'build' || p.workflow === 'fix';
@@ -216,6 +219,7 @@ async function context(gh: Gh, issue: number, key: string, p: Prepared, config: 
     mayNote: (l) => authority.known('queue', l),
     commands: normalizeEnvironment(config).commands,
     workingDirectory: normalizeEnvironment(config).workingDirectory,
+    ...(runnerOf(normalizeEnvironment(config)) === 'macos' ? { checksPlatform: 'macOS' as const } : {}),
     commits: {
       defaultBranch: p.defaultBranch,
       base: p.baseSha,

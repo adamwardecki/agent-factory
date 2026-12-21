@@ -47,6 +47,8 @@ export const VALID: [string, unknown][] = [
   ['pip with an exact version and a python runtime', env({ runtimes: { python: '3.13' }, packageManager: { name: 'pip', version: '24.0' } })],
   ['one setup script', env({ setup: ['setup.sh'] })],
   ['the default policy spelled out', env({ dependencyPolicy: 'unchanged' })],
+  ['a macOS runner', env({ runner: 'macos' })],
+  ['the default runner spelled out', env({ runner: 'ubuntu' })],
 ];
 
 export type InvalidFixture = { name: string; value: unknown; runtimeOnly?: string };
@@ -107,6 +109,11 @@ export const INVALID: InvalidFixture[] = [
   { name: 'too many setup scripts', value: env({ setup: Array.from({ length: 11 }, (_, i) => `s${i}.sh`) }) },
   { name: 'an empty setup entry', value: env({ setup: [''] }) },
   { name: 'the dot as a setup path', value: env({ setup: ['.'] }) },
+  { name: 'a runner the factory does not support', value: env({ runner: 'windows' }) },
+  { name: 'a runner label instead of a runner', value: env({ runner: 'macos-15' }) },
+  { name: 'a self-hosted runner', value: env({ runner: 'self-hosted' }) },
+  { name: 'a runner as a list of labels', value: env({ runner: ['macos'] }) },
+  { name: 'a null runner', value: env({ runner: null }) },
   { name: 'a dependency policy that updates', value: env({ dependencyPolicy: 'update' }) },
   { name: 'a dependency policy as a boolean', value: env({ dependencyPolicy: true }) },
   { name: 'concurrency above one', value: top({ concurrency: { maxActive: 2 } }) },

@@ -29,6 +29,8 @@ outputs:
   # from here. install, test, lint and typecheck below are the same values, kept for the agent stages.
   environment: { value: '${{ steps.prep.outputs.environment }}' }
   environment-digest: { value: '${{ steps.prep.outputs.environment-digest }}' }
+  # The runner label of the verify job (router/environment.ts RUNNER_LABELS), from the default branch's factory.json.
+  runner: { value: '${{ steps.prep.outputs.runner }}' }
   install: { value: '${{ steps.prep.outputs.install }}' }
   model: { value: '${{ steps.prep.outputs.model }}' }
   max-turns: { value: '${{ steps.prep.outputs.max-turns }}' }

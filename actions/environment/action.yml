@@ -1,7 +1,7 @@
 name: factory environment
-description: Provisions the bubblewrap sandbox that a repository's commands run under. Takes no credential and runs no repository code.
+description: Provisions the sandbox that a repository's commands run under (bubblewrap on Linux, a user of its own and Seatbelt on macOS). Takes no credential and runs no repository code.
 inputs:
-  # '1' also installs socat, which the agent's environment scrub needs.
+  # '1' also installs socat, which the agent's environment scrub needs (Linux only: the agent job never runs on macOS).
   socat: { required: false, default: '' }
 runs:
   using: composite
@@ -13,7 +13,8 @@ runs:
     # 26.04 image it hung for minutes on mirror DNS failures (phase 0, check 3). A composite step can't take
     # timeout-minutes, so the install carries its own timeout; the caller's step bounds the rest. Newer Ubuntu blocks the
     # unprivileged user namespaces bubblewrap needs.
-    - shell: bash
+    - if: runner.os == 'Linux'
+      shell: bash
       env:
         SOCAT: ${{ inputs.socat }}
       run: |
@@ -22,3 +23,13 @@ runs:
         if [[ "$SOCAT" == 1 ]]; then command -v socat >/dev/null || missing="$missing socat"; fi
         if [ -n "$missing" ]; then sudo DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y --no-install-recommends $missing; fi
         if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+    # macOS: nothing is installed (no Homebrew, so never a `brew update`). sandbox-exec ships with the system; the sandbox's own user,
+    # its home and its settings are made by the script that later runs every command (scripts/sandboxed-macos.sh).
+    - if: runner.os == 'macOS'
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/../../scripts/sandboxed-macos.sh" --provision'
+    - if: runner.os != 'Linux' && runner.os != 'macOS'
+      shell: bash
+      run: |
+        echo "::error::The factory's sandbox runs on Linux and macOS runners only, not $RUNNER_OS."
+        exit 1

@@ -152,6 +152,13 @@
         "commands"
       ],
       "properties": {
+        "runner": {
+          "enum": [
+            "ubuntu",
+            "macos"
+          ],
+          "description": "The GitHub-hosted runner the verify job (and setup verification) runs the commands on: ubuntu (the default, ubuntu-latest) or macos (macos-15). The agent stages stay on Ubuntu. macOS minutes cost about ten times Linux minutes on private repositories. Self-hosted runners are not supported."
+        },
         "workingDirectory": {
           "type": "string",
           "pattern": "^(?:\\.|(?!\\.{1,2}(?:/|$))[A-Za-z0-9_@+.][A-Za-z0-9._@+-]*(?:/(?!\\.{1,2}(?:/|$))[A-Za-z0-9_@+.][A-Za-z0-9._@+-]*)*)$",

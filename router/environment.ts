@@ -12,12 +12,15 @@ import { chmodSync, type Dirent, lstatSync, mkdirSync, readdirSync, realpathSync
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { ConfigError, FAILURE_STEPS } from './config.ts';
 import type { Git } from './contract.ts';
-import { type Commands, optString, command as parseCommand, parsePackageManager, parseSetupList, type RepoConfig, validSetupPath, validWorkingDirectory } from './repo-config.ts';
+import { type Commands, optString, command as parseCommand, parsePackageManager, parseSetupList, type RepoConfig, type Runner, validSetupPath, validWorkingDirectory } from './repo-config.ts';
 import { isRecord } from './util.ts';
 
 export { validWorkingDirectory };
 
 export type Environment = {
+  // Present only for a macOS runner, so that every environment that runs on Ubuntu (version 1, and version 2 without `runner`) has
+  // the shape and the digest it always had, and a setup verified before this field existed stays verified.
+  runner?: 'macos';
   workingDirectory: string;
   runtimes: { node: string | null; python: string | null };
   packageManager: { name: 'npm' | 'pip'; version: string } | null;
@@ -54,6 +57,13 @@ const CHECKS: StepSpec[] = [
 ];
 export const STEP_NAMES: readonly StepName[] = [INSTALL, ...CHECKS].map((s) => s.name);
 
+// The runner label of the jobs that run repository code (the verify job and setup verification's environment job), set here and
+// nowhere else: prepare hands it to the workflows as the `runner` output. The agent job is not one of them: on macOS the agent's
+// environment scrub contains nothing (docs/design.md, "macOS runners"), so it stays on Ubuntu whatever the repository asks for.
+export const RUNNER_LABELS: Readonly<Record<Runner, string>> = { ubuntu: 'ubuntu-latest', macos: 'macos-15' };
+export const runnerOf = (env: Environment): Runner => env.runner ?? 'ubuntu';
+export const runnerLabel = (env: Environment): string => RUNNER_LABELS[runnerOf(env)];
+
 // Version 1 as an environment: every field is copied, so changing the result cannot change the config.
 export function normalizeEnvironment(config: RepoConfig): Environment {
   // Version 2: the environment as the repository wrote it. This is the one place a config becomes an environment, so that
@@ -61,6 +71,7 @@ export function normalizeEnvironment(config: RepoConfig): Environment {
   if (config.environment !== null) {
     const e = config.environment;
     return {
+      ...(e.runner === 'macos' ? { runner: 'macos' as const } : {}),
       workingDirectory: e.workingDirectory,
       runtimes: { ...e.runtimes },
       packageManager: e.packageManager === null ? null : { ...e.packageManager },
@@ -473,7 +484,10 @@ export function parseEnvironment(text: string): Environment {
     throw new ConfigError('the environment is not JSON');
   }
   if (!isRecord(raw)) throw new ConfigError('the environment must be a JSON object');
-  exactKeys(raw, ['workingDirectory', 'runtimes', 'packageManager', 'setup', 'commands', 'dependencyPolicy', 'legacy'], '');
+  // `runner` is the one optional key: absent means Ubuntu, and the only value it may hold is the one that is not the default.
+  const { runner, ...fixed } = raw;
+  exactKeys(fixed, ['workingDirectory', 'runtimes', 'packageManager', 'setup', 'commands', 'dependencyPolicy', 'legacy'], '');
+  if (runner !== undefined && (runner !== 'macos' || raw.legacy !== false)) throw new ConfigError('runner may only be "macos", and only in a version 2 environment');
   if (typeof raw.workingDirectory !== 'string' || !validWorkingDirectory(raw.workingDirectory)) {
     throw new ConfigError('workingDirectory must be "." or a relative directory without ".." or "." components');
   }
@@ -490,6 +504,7 @@ export function parseEnvironment(text: string): Environment {
   const packageManager = parsePackageManager(raw.packageManager, runtimes, 'packageManager');
   const c = raw.commands;
   return {
+    ...(runner === 'macos' ? { runner: 'macos' as const } : {}),
     workingDirectory: raw.workingDirectory,
     runtimes,
     packageManager,

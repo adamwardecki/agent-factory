@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { buildContext, type ContextInput, ciRunId, gatedHead } from '../router/context.ts';
 import type { Comment, Edit } from '../router/github.ts';
@@ -97,4 +98,17 @@ test('a configured working directory is where the context tells build and fix to
   assert.match(text, /- One test file: `cd packages\/app && pytest <file>` \(the file path relative to `packages\/app`\)/);
   assert.match(text, /run git from the repository root/);
   assert.doesNotMatch(buildContext({ ...base, stage: 'review', workingDirectory: 'packages/app' }), /cd packages/, 'the reviewer runs nothing');
+});
+
+test('with a macOS runner, build and fix are told that a check can fail on Linux for the platform alone, and that verify decides', () => {
+  for (const stage of ['build', 'fix'] as const) {
+    const st = stage === 'build' ? { ...state, stage: 'building' as const, pr: undefined } : state;
+    const mac = buildContext({ ...base, stage, state: st, checksPlatform: 'macOS' });
+    assert.match(mac, /The factory runs these checks on macOS, and this job runs on Linux\./, stage);
+    assert.match(mac, /such a failure is not yours to fix/, stage);
+    assert.doesNotMatch(buildContext({ ...base, stage, state: st }), /runs on Linux/, `${stage} on Ubuntu says nothing of it`);
+  }
+  assert.doesNotMatch(buildContext({ ...base, stage: 'review', checksPlatform: 'macOS' }), /runs on Linux/, 'the reviewer runs nothing');
+  // prepare sets it from the default branch's environment, and only for macOS.
+  assert.match(readFileSync(new URL('../router/prepare.ts', import.meta.url), 'utf8'), /runnerOf\(normalizeEnvironment\(config\)\) === 'macos' \? \{ checksPlatform: 'macOS' as const \} : \{\}/);
 });

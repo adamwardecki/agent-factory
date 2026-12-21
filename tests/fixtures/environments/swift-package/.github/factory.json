@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "roles": { "queue": ["alice"] },
+  "environment": {
+    "runner": "macos",
+    "commands": {
+      "typecheck": "swift build --disable-sandbox",
+      "lint": "xcodebuild -quiet -scheme MultiplyApp -destination platform=macOS -derivedDataPath .build/xcode build",
+      "test": "swift test --disable-sandbox"
+    }
+  }
+}

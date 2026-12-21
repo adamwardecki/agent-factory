@@ -32,6 +32,7 @@ jobs:
       python: ${{ steps.prep.outputs.python }}
       environment: ${{ steps.prep.outputs.environment }}
       environment-digest: ${{ steps.prep.outputs.environment-digest }}
+      runner: ${{ steps.prep.outputs.runner }}
     steps:
       - name: Check the caller interface
         env: { INTERFACE: '${{ inputs.interface }}' }
@@ -90,7 +91,10 @@ jobs:
 
   verify:
     needs: prepare
-    runs-on: ubuntu-latest
+    # Ubuntu, or macOS for a repository whose default branch sets environment.runner to "macos": prepare's label, from
+    # the default branch's factory.json, so a branch cannot move its own run. The only job here that follows it: prepare and report
+    # hold the signing key or a write permission and run no repository code, so they stay on Ubuntu.
+    runs-on: ${{ needs.prepare.outputs.runner }}
     timeout-minutes: 30
     permissions: { contents: read }
     steps:

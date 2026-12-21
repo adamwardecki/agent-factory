@@ -106,6 +106,42 @@ is refused for a repository whose configuration is version 2 ("change the config
 sandbox fixture has never run under real bubblewrap, and the agent stages install **unsandboxed** (see [security](security.md),
 gate 24). A monorepo can use version 1 today only by installing at the root and calling a workspace script from `commands`.
 
+### `environment.runner`: verify on macOS
+
+`environment.runner` is `"ubuntu"` (the default) or `"macos"`. Any other value fails validation and names the two. With `"macos"`,
+the verify job and setup verification's environment job run the repository's commands on a GitHub-hosted `macos-15` runner, in a
+macOS sandbox (a user of its own plus Seatbelt; [design](design.md#macos-runners)). Use it for code that only builds on a Mac:
+Swift packages, SwiftUI or AppKit apps, Xcode projects.
+
+```json
+{
+  "version": 2,
+  "roles": { "queue": ["alice"] },
+  "environment": {
+    "runner": "macos",
+    "commands": {
+      "typecheck": "swift build --disable-sandbox",
+      "lint": "xcodebuild -scheme MyApp -destination platform=macOS build",
+      "test": "swift test --disable-sandbox"
+    }
+  }
+}
+```
+
+- **It needs version 2, which this release does not advertise yet** (see the section above: `release.json` lists
+  `configVersions: [1]`, so `upgrade` refuses and `doctor` warns for a version-2 repository). Until version 2 is advertised, a
+  repository can use `runner` only with callers pinned by hand, as the trial in the design did.
+- It is read from the default branch: a branch cannot change the runner of its own verify run.
+- **The agent stages stay on Ubuntu.** On macOS the agent's environment scrub contains nothing, so plan, build, review and fix
+  run on `ubuntu-latest`: the builder can't compile macOS-only code, and verify is what catches its mistakes (the fixer gets the
+  log). `commands.install`, which the build and fix stages run before the agent starts, has to work on Ubuntu too.
+- `swift build`, `swift test` and `swift run` need `--disable-sandbox`: SwiftPM's own sandbox can't start inside the verify sandbox.
+  `xcodebuild` needs nothing extra. `doctor` warns about a SwiftPM command without the flag.
+- The runner image's default Xcode is 16.4 (Swift 6.1). Verify runs headless builds and tests only: no GUI or UI tests that need a
+  signed-in session, and no code signing (verify has no secrets).
+- macOS minutes cost about 10x Linux minutes on private repositories; `doctor` warns. `init` never asks about the runner.
+- Self-hosted runners (including your own Mac) and Windows are not supported.
+
 ## Release capabilities
 
 `release.json` in the release you pin declares what that release does. For this checkout:

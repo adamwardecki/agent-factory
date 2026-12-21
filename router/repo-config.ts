@@ -14,7 +14,12 @@ export type Commands = { install: string | null; test: string; lint: string | nu
 // The `environment` section of a version-2 document (spec section 5), validated. Version 1 has no such section: its toolchain and
 // commands are normalized to the same fields by router/environment.ts, with `legacy: true`.
 export type PackageManager = { name: 'npm' | 'pip'; version: string };
+// The kind of GitHub-hosted runner the jobs that run repository code use (router/environment.ts runnerLabel). Ubuntu is the default;
+// macOS is an opt-in written by hand, never offered by init.
+export const RUNNERS = ['ubuntu', 'macos'] as const;
+export type Runner = (typeof RUNNERS)[number];
 export type EnvironmentConfig = {
+  runner: Runner;
   workingDirectory: string;
   runtimes: { node: string | null; python: string | null };
   packageManager: PackageManager | null;
@@ -167,7 +172,9 @@ export function parseSetupList(v: unknown, field: string): string[] {
 
 function parseEnvironmentSection(raw: unknown): EnvironmentConfig {
   if (!isRecord(raw)) throw new ConfigError('environment must be an object with at least commands.test');
-  onlyKnown(raw, ['workingDirectory', 'runtimes', 'packageManager', 'setup', 'commands', 'dependencyPolicy'], 'environment.');
+  onlyKnown(raw, ['runner', 'workingDirectory', 'runtimes', 'packageManager', 'setup', 'commands', 'dependencyPolicy'], 'environment.');
+  const runner = raw.runner === undefined ? 'ubuntu' : raw.runner;
+  if (!oneOf(RUNNERS, runner)) throw new ConfigError(`environment.runner must be "ubuntu" or "macos", not ${JSON.stringify(runner)}`);
   const dir = raw.workingDirectory ?? '.';
   if (typeof dir !== 'string' || !validWorkingDirectory(dir)) {
     throw new ConfigError('environment.workingDirectory must be "." or a relative directory of plain components (no "..", no ".", no absolute path, not under .git or .factory)');
@@ -182,6 +189,7 @@ function parseEnvironmentSection(raw: unknown): EnvironmentConfig {
   // The only policy: dependency-resolution inputs must match the default branch before anything runs on the branch.
   if (raw.dependencyPolicy !== undefined && raw.dependencyPolicy !== 'unchanged') throw new ConfigError('environment.dependencyPolicy must be "unchanged", the only policy this factory release has');
   return {
+    runner,
     workingDirectory: dir,
     runtimes: versions,
     packageManager: parsePackageManager(raw.packageManager, versions, 'environment.packageManager'),

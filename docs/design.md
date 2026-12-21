@@ -72,7 +72,8 @@ The pipeline, the router's state machine and the safety rules stay as they are t
 | `.github/workflows/router.yml` | Reusable workflow (`workflow_call`): the router job. |
 | `.github/workflows/stage.yml`, `stage-oidc.yml` | Reusable workflows: the `prepare`, `agent` and `publish` jobs, one file per auth mode. `stage-oidc.yml` is **deferred** (absent). |
 | `.github/workflows/verify.yml` | Reusable workflow: the `prepare`, `verify` and `report` jobs. The factory's restricted CI. |
-| `scripts/sandboxed.sh` | Runs one configured command in bubblewrap with a clean environment (the verify job). |
+| `scripts/sandboxed.sh` | Runs one configured command in bubblewrap with a clean environment (the verify job, on Linux). |
+| `scripts/sandboxed-macos.sh` | The same contract on a macOS runner: a user of its own plus a Seatbelt profile (see macOS runners). |
 | `.github/workflows/control.yml`, `setup.yml` | Reusable workflows: the signed pause record and verified status (`control.yml`), and setup verification (`setup.yml`). |
 | `templates/` | The four caller workflows (router, stage, control, setup). The CLI and `scripts/render-callers.ts` render these (the Terraform module would too: **deferred**). |
 | `presets/` | **Deferred (absent).** Toolchain presets (`node.json`, `python.json`, `go.json`): default setup, commands and risky paths. |
@@ -300,7 +301,8 @@ Each stage run has three jobs.
 - **Claude:** runs `claude-code-action` with:
   - the credential for the repo's auth mode (see Claude credential);
   - `github_token` set to the read-only token;
-  - `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` for build, review and fix, with bubblewrap installed;
+  - `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` for build, review and fix, with bubblewrap installed (Linux only: the agent job
+    runs on `ubuntu-latest` whatever `environment.runner` says, because the scrub contains nothing on macOS; see macOS runners);
   - no `gh` write commands in the allowed tools.
 - **Output:** the agent writes its result under `.factory/out/`, as the table below shows. The job uploads that
   directory as the `factory-out` artifact, kept for one day.
@@ -409,13 +411,16 @@ diff gate, and `ci` runs `verify.yml`. It has three jobs:
     today's root behavior with `legacy: true`). Prepare outputs it as one line of JSON plus its SHA-256 digest;
   - each of the four checks stays one named job step (Install, Typecheck, Lint, Test: the router classifies a failure by the
     name) that runs `scripts/run-environment.ts` for that one step. The script re-validates the environment, starts
-    `scripts/sandboxed.sh` with an argument array (bubblewrap, a clean environment, its own PID namespace) and takes the
+    `scripts/sandboxed.sh` with an argument array (bubblewrap, a clean environment, its own PID namespace; on a macOS runner
+    `scripts/sandboxed-macos.sh`, see macOS runners) and takes the
     step's result from the exit status of that process. A file the command writes cannot declare a step passed. An unset
     optional check is skipped;
   - the script is TypeScript, so a factory Node (24.x) is set up first and the repository's runtime after it; the
     sandbox clears the environment, so repository code never sees the factory's Node path;
   - a version-1 pip install without `--require-hashes` is reported as a warning (dependency resolution is not
     reproducible). It never fails an otherwise passing step.
+  - it runs on prepare's `runner` output: `ubuntu-latest`, or `macos-15` when the default branch's `factory.json` sets
+    `environment.runner` to `"macos"`.
 - **`report`:** factory code only. It dispatches the result to the router, like publish does.
 
 When verify passes, the state records `verifiedSha`. Review runs only on that SHA.
@@ -935,6 +940,130 @@ the save to `planning` and the `plan` dispatch, and wrote nothing. `verify-setup
 commands in the sandbox on `main` (1172 tests, 0 failures, about a minute) and reported `credentials-missing`: the
 Claude token is the maintainer's step.
 
+## macOS runners
+
+A repository can run its verification on macOS, so that code that only builds on a Mac (Swift packages, SwiftUI and AppKit apps,
+Xcode projects) is compiled and tested before review. It is an opt-in, written by hand into a version-2 `factory.json`
+(`init` never asks). Version 2 is parsed but not advertised yet (`configVersions: [1]`), so until it is, only a repository with
+hand-pinned callers can use it:
+
+```json
+{ "version": 2, "environment": { "runner": "macos", "commands": { "typecheck": "swift build --disable-sandbox", "test": "swift test --disable-sandbox" } } }
+```
+
+- **What moves:** the `verify` job of `verify.yml`, and the `environment` job of `setup.yml` (setup verification runs the
+  same commands, so it proves them where verify will run them). Both take `runs-on` from prepare's `runner` output, which prepare
+  computes from the **default branch's** `factory.json`: a branch that edits `factory.json` (a risky path) cannot move its own
+  run. The label is set once, in `router/environment.ts` (`RUNNER_LABELS`: `ubuntu-latest`, `macos-15`). The callers do not change
+  and keep interface 1: no new input.
+- **What stays on Ubuntu:** `prepare`, `publish` and `report` (they hold the signing key or a write permission and run no
+  repository code), the router, and **the agent job**: the platform check below found that on macOS the agent's environment scrub
+  keeps nothing out of reach, so a builder on macOS could read the Claude credential. Until a mitigation is added and tested
+  there, the builder and fixer run on Ubuntu and cannot compile macOS-only code; verify catches what they get wrong, and the fixer
+  gets its log. The build and fix context says so (`router/context.ts`): a check that fails on Linux only because something it
+  needs exists on macOS alone is not the agent's to fix, and the macOS verify run decides. Their install (`commands.install`, run
+  before the agent starts) also runs on Ubuntu, so it must work there.
+- **The digest.** `runner` is in the normalized environment only when it is `"macos"`, so every environment that runs on Ubuntu
+  (version 1, and version 2 without it or with `"ubuntu"`) keeps the exact value and digest it had, and setup evidence already
+  recorded stays valid. A switch to macOS changes the digest, so setup must be verified again, on macOS.
+- **Cost:** macOS runner minutes cost about 10x Linux minutes on private repositories. `doctor` reports the runner and warns.
+
+### The macOS verify sandbox
+
+`scripts/sandboxed-macos.sh` takes the same arguments as `sandboxed.sh` (a command and a directory, or `--setup` and a script) and
+gives the same guarantees, from two layers, because macOS has no namespaces:
+
+1. **A user of its own, `factory-sbx`.** Made by `actions/environment` (`sandboxed-macos.sh --provision`: `dscl`, the first free
+   id from 600, its own group, a home at `/private/var/factory-sandbox/home`, no password, in none of the runner's groups and not in
+   sudoers). Nothing is installed and Homebrew is never run. Every command starts as this user, through the runner's passwordless
+   `sudo -n -u`, with `env -i` on both sides of `sudo`. Another user cannot read the job's process environments
+   (`KERN_PROCARGS2`), attach a debugger to them, signal them, reach the runner's launchd or GUI session, or read the runner's
+   per-user temp directory, and its `sudo` asks for a password it does not have.
+2. **A Seatbelt profile** (`sandbox-exec`) over that: writes only to the workspace, the sandbox's home, its own per-user directories
+   under `/private/var/folders` and `/dev`; the runner's home and the runner temp directory unreadable, apart from the workspace
+   (read and write), the tool cache (read) and, for a `--setup` call only, the protected setup copy (read); `/private/tmp` and
+   `/private/var/tmp`, which are shared with the runner, neither readable nor writable; no setuid program can start (so no `sudo` or
+   `su` at all); no Apple events, no LaunchServices, no process information about anything outside the sandbox.
+
+Around each command: the workspace is checked for links on every call (as on Linux), the command starts with `PATH`, `HOME`,
+`TMPDIR`, `LANG` and `CI` only, the network stays on, and when it ends **every process of the user is killed** (`pkill -U`, then
+checked) before the step's status is passed on: what bubblewrap's PID namespace and `--die-with-parent` do on Linux. The home lasts
+the whole job, as on Linux. The workspace is granted to the user once per job, by the first call, through an inherited ACL (`find
+-P`, so no link is followed); the runner's own user gets the same inherited entry, so the job can still remove what the sandbox
+creates.
+
+**What a repository's commands must do on macOS.** SwiftPM and Xcode sandbox a package manifest with `sandbox-exec`, which cannot
+start inside another Seatbelt sandbox (`sandbox_apply: Operation not permitted`). So `swift build`, `swift test` and `swift run`
+need `--disable-sandbox` in the configured command (`doctor` warns when one lacks it). For `xcodebuild`, the provisioning sets the
+sandbox user's `IDEPackageSupportDisableManifestSandbox` and `IDEPackageSupportDisablePluginExecutionSandbox` defaults, so a plain
+`xcodebuild` command works. GUI apps and UI tests that need a signed-in session or Accessibility, and code signing, are not
+supported: verify builds and runs headless tests only, and holds no secret.
+
+### Platform check (2026-12-21)
+
+Run in the private `adamwardecki/factory-rehearsal` with a throwaway workflow on `macos-15` (macOS 15.8.3, arm64, Xcode 16.4,
+Swift 6.1.2, `/bin/bash` 3.2.57, SIP disabled, developer mode on, the runner user in sudoers with `NOPASSWD: ALL`, no `uv`):
+[sandbox run](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50783064685),
+[agent run](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50783295968). A secret was planted in the job's
+environment (so in every later step's processes) and in a long-running `node` process, and a file in `$RUNNER_TEMP`.
+
+| Check | Seatbelt alone, as the runner user | Seatbelt as `factory-sbx` |
+|---|---|---|
+| Clean environment | pass | pass |
+| Planted secret in another process's environment (`KERN_PROCARGS2`) | **fail**: found in the step's shell and the `node` process. No Seatbelt rule stops it (`deny process-info*`, `deny sysctl-read` tried) | pass: only its own processes readable |
+| `lldb` attach to a job process, `kill`, `launchctl asuser` | **fail** | pass (another user) |
+| `sudo -n`, `su`, a copied `sudo` | pass (Seatbelt refuses a setuid exec) | pass |
+| `$RUNNER_TEMP`, the file-command files, the runner's home, git credentials | pass | pass |
+| The runner's per-user temp directory (`/var/folders/…`) | **fail** | pass (its permissions) |
+| Writes outside the workspace, home and temp directory | pass | pass |
+| `open -a Terminal`, `osascript` to Terminal or System Events, `launchctl submit` or `bootstrap` | `open` **fails** without the LaunchServices rules | pass |
+| Network | on | on |
+
+The runner user's own Seatbelt sandbox is therefore weaker than bubblewrap and is not used; the dedicated user with the profile met
+every check. Two gaps of the trial profile were closed in the script before CI tested it: `/private/tmp` is shared with the runner
+(now denied), and 14 processes of the user outlived the step (now killed after every call). The CI job `sandbox-macos` runs the
+integration suite through the real script on `macos-15` with `FACTORY_SANDBOX_REQUIRED=1`: the hostile fixture searches every
+readable process for the planted secrets, writes outside the allowed directories, asks for `sudo` and `su`, sends Apple events,
+submits a launchd job, changes the protected setup copy and leaves a process running; a link-swapped directory is refused; the npm,
+Python and monorepo fixtures pass; a Swift package builds with `swift` and `xcodebuild` and its tests pass.
+
+**Timing (cold, small package with a SwiftUI app target):** outside the sandbox, `swift build` 16 s, `swift test` 10 s,
+`xcodebuild` 36 s; in it, `swift build --disable-sandbox` 15 s, `swift test --disable-sandbox` 11 s, `xcodebuild` 19 s (with the
+manifest-sandbox switch; plain it failed, exit 74), `uv sync` and `pytest` about 2 s (`uv` installed with `pip` into the home).
+The macOS image's default Xcode is 16.4 (Swift 6.1): a package whose `swift-tools-version` is 6.2 needs a newer Xcode selected by
+the repository's own setup.
+
+**End to end (2026-12-21).** `factory-rehearsal`'s callers were pinned by hand to this change's commit (`6899b99`), its
+`factory.json` moved to version 2 with `environment.runner: "macos"`, `workingDirectory: "swift"` and a small Swift package, and
+an issue ("add a `celsiusToFahrenheit` function with XCTest cases") was queued live. It went plan, build, verify, review to
+`ready` with a PR in 13 minutes: [plan](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50789116898),
+[build](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50789500724),
+[verify](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50790100184),
+[review](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50790413676). Verify's `verify` job ran on
+`macos-15-arm64`, provisioned `factory-sbx`, and ran `swift build --disable-sandbox` and `swift test --disable-sandbox` (the new
+tests among them) in the sandbox; prepare, report and every job of the agent stages ran on `ubuntu-26.04`. The repository was then
+put back as it was (reverted, dry run, issue and PR closed).
+
+**Second trial: code Linux cannot build (2026-12-21).** The same repository, pinned to `fe7ac04` (this change, with the build and
+fix context's platform note), with a SwiftUI `MenuBarExtra` app target in the package. `factory verify-setup` passed with its
+environment job on `macos-15-arm64` ([run](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50815899096)). Then an
+issue that changes the SwiftUI view and adds a library function went to `ready` in 14 minutes:
+[plan](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50816406792),
+[build](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50816848694),
+[verify](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50817508745),
+[review](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50818013457). On Ubuntu the builder's `swift build` and
+`swift test` failed with `no such module 'SwiftUI'`; it reported both in the PR's Validation section as failing only because of the
+platform and did not try to change the app. Verify on `macos-15` compiled the app and passed the tests, and the review passed. The
+repository was then put back as it was.
+
+**The agent job under `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` on `macos-15`** (round two of the sandbox trial, repeated; a real
+Claude run with a read-only token): the agent's own environment held no token, but its Bash could read `CLAUDE_CODE_OAUTH_TOKEN`
+and `GITHUB_TOKEN` from the environments of the `claude`, `bun` and step shell processes above it, run `sudo -n true`, attach
+`lldb` to its parent, read and append to every file-command file (`GITHUB_ENV`, `GITHUB_PATH`, `save_state`, `set_output`),
+write to the runner's home, and start a nested `sandbox-exec` (there is no Seatbelt sandbox under the scrub on macOS). On Linux the
+scrub runs the agent's commands under bubblewrap and none of that holds. Hence criterion 11: the agent job does not run on macOS.
+A mitigation would have to run the agent's Bash as another user, which `claude-code-action` does not offer.
+
 ## Limitations
 
 The bullets below that mention `oidc` mode or parallel issues describe the deferred designs; the shipped limits (one active issue, the
@@ -980,7 +1109,11 @@ subscription credential, the agent-stage install that is not sandboxed) are in [
   - a CLA or DCO check that rejects `github-actions[bot]`. Add the bot to its allowlist.
 - **Without a rule on the default branch,** nothing requires a review before a merge. The factory still never
   merges. Rulesets on private repos need a paid GitHub plan.
-- **Runners:** GitHub-hosted Ubuntu only, because of the bubblewrap sandbox.
+- **Runners:** GitHub-hosted `ubuntu-latest` (the default) and, for verification only, `macos-15` (`environment.runner:
+  "macos"`, configuration version 2). The agent stages always run on Ubuntu, so the builder and fixer cannot compile
+  macOS-only code; verify catches what they get wrong. macOS minutes cost about 10x Linux minutes on private repositories.
+  Self-hosted runners, including a maintainer's own Mac, and Windows are out of scope: the sandboxes rest on what a fresh
+  GitHub-hosted VM guarantees (a passwordless-sudo runner user, nothing else running, thrown away after the job).
 
 ## Adoption by others
 

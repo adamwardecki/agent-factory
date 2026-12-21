@@ -46,6 +46,12 @@ Commit SHA: to be filled in at publication (callers pin it). Upgrading from an e
   `install-plan`, `release-archive`, `setup-verification`, `structured-outputs`); `upgrade <sha|tag> [--plan]`, `doctor
   --status`, `set-dry-run`; every caller reference is read, and the runtime pin guard shares the CLI's reader so a quoted or
   templated reference blocks instead of being skipped.
+- **Verify on a macOS runner** (configuration version 2, `environment.runner: "macos"`). The verify job and setup
+  verification's environment job run on `macos-15`, in a new sandbox (`scripts/sandboxed-macos.sh`: a user of its own plus a
+  Seatbelt profile). Prepare, publish, report, the router and the **agent stages stay on Ubuntu**: on macOS the agent's
+  environment scrub keeps nothing out of reach (platform check, `docs/design.md` "macOS runners"). `swift build` and
+  `swift test` need `--disable-sandbox`. `doctor` reports the runner and warns that macOS minutes cost about 10x. The callers
+  don't change.
 - Documentation: [quick start](docs/quick-start.md), [configuration](docs/configuration.md), [runbook](docs/runbook.md),
   [security and trust model](docs/security.md).
 

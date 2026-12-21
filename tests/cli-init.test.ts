@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { doctor } from '../cli/doctor.ts';
 import { firstConfig, type InitOptions, init, withFactoryIgnored } from '../cli/init.ts';
@@ -138,6 +139,13 @@ test('the first factory.json is checked like the router checks it', () => {
   assert.throws(() => firstConfig(opts({ test: 'npm test "x"' })), /commands\.test/);
   assert.throws(() => firstConfig(opts({ queue: ['dependabot[bot]'] })), /bot/);
   assert.equal(JSON.parse(firstConfig(opts({ node: null, python: '3.13', install: null }))).toolchain.python, '3.13');
+});
+
+test('init never asks about the runner: a first factory.json runs on Ubuntu, and macOS is a hand-written opt-in', () => {
+  const first = JSON.parse(firstConfig(opts({})));
+  assert.equal(first.version, 1, 'version 1 has no environment section, so no runner');
+  assert.doesNotMatch(JSON.stringify(first), /runner|macos/i);
+  for (const f of ['cli/init.ts', 'cli/install-plan.ts', 'cli/wizard.ts', 'cli/wizard-project.ts', 'cli/wizard-ui.ts']) assert.doesNotMatch(readFileSync(new URL(`../${f}`, import.meta.url), 'utf8'), /\brunner\b|macos/i, f);
 });
 
 test('.gitignore gets .factory/ once, on its own line', () => {
