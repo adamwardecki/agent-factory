@@ -1030,6 +1030,17 @@ manifest-sandbox switch; plain it failed, exit 74), `uv sync` and `pytest` about
 The macOS image's default Xcode is 16.4 (Swift 6.1): a package whose `swift-tools-version` is 6.2 needs a newer Xcode selected by
 the repository's own setup.
 
+**End to end (2026-12-21).** `factory-rehearsal`'s callers were pinned by hand to this change's commit (`6899b99`), its
+`factory.json` moved to version 2 with `environment.runner: "macos"`, `workingDirectory: "swift"` and a small Swift package, and
+an issue ("add a `celsiusToFahrenheit` function with XCTest cases") was queued live. It went plan, build, verify, review to
+`ready` with a PR in 13 minutes: [plan](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50789116898),
+[build](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50789500724),
+[verify](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50790100184),
+[review](https://github.com/adamwardecki/factory-rehearsal/actions/runs/50790413676). Verify's `verify` job ran on
+`macos-15-arm64`, provisioned `factory-sbx`, and ran `swift build --disable-sandbox` and `swift test --disable-sandbox` (the new
+tests among them) in the sandbox; prepare, report and every job of the agent stages ran on `ubuntu-26.04`. The repository was then
+put back as it was (reverted, dry run, issue and PR closed).
+
 **The agent job under `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` on `macos-15`** (round two of the sandbox trial, repeated; a real
 Claude run with a read-only token): the agent's own environment held no token, but its Bash could read `CLAUDE_CODE_OAUTH_TOKEN`
 and `GITHUB_TOKEN` from the environments of the `claude`, `bun` and step shell processes above it, run `sudo -n true`, attach
