@@ -491,8 +491,9 @@ sandboxed('verify (macOS): a Swift package builds with swift and xcodebuild and 
     noSecrets(step, r.out);
   }
   assert.equal(leftover(), '', 'nothing of xcodebuild or SwiftPM is still running');
-  // Plain `swift build` cannot sandbox its manifest inside the sandbox: the guidance in the docs is the platform's, not a choice.
-  const plain = run(w, 'typecheck', { ...w.env, commands: { ...w.env.commands, typecheck: 'swift build' } });
+  // Plain `swift build` cannot sandbox its manifest inside the sandbox: the guidance in the docs is the platform's, not a choice. From
+  // a clean build directory, so that the manifest is compiled again rather than read from the cache.
+  const plain = run(w, 'typecheck', { ...w.env, commands: { ...w.env.commands, typecheck: 'rm -rf .build && swift build' } });
   assert.notEqual(plain.status, 0, plain.out);
   assert.match(plain.out, /sandbox_apply: Operation not permitted/);
 });
