@@ -128,7 +128,9 @@ async function main(): Promise<number> {
 
   // The sandbox clears its command's environment itself; what is not the command's business is not passed on either.
   const { ENVIRONMENT: _env, ENVIRONMENT_DIGEST: _digest, FACTORY_SANDBOX: _sandbox, BASELINE_SHA: _baseline, ...childEnv } = process.env;
-  const runner = agent ? directRunner(workspace, temp ?? '', childEnv) : sandboxRunner(sandbox || join(dirname(fileURLToPath(import.meta.url)), 'sandboxed.sh'), childEnv);
+  // The platform's own sandbox script, next to this file: bubblewrap on Linux, a user of its own and Seatbelt on macOS.
+  const platformSandbox = join(dirname(fileURLToPath(import.meta.url)), process.platform === 'darwin' ? 'sandboxed-macos.sh' : 'sandboxed.sh');
+  const runner = agent ? directRunner(workspace, temp ?? '', childEnv) : sandboxRunner(sandbox || platformSandbox, childEnv);
   const beforeCommand = (cwd: string): void => {
     try {
       checkDirectory(workspace, cwd);

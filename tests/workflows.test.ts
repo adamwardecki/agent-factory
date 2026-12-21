@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { CALLER_INTERFACE, CREDENTIAL_STEP, FAILURE_STEPS as FS, LIMIT_STEP, STOPPED_STEP } from '../router/config.ts';
+import { RUNNER_LABELS } from '../router/environment.ts';
 import { parseRepoConfig } from '../router/repo-config.ts';
 import { PROBE_TIMEOUT_MINUTES, SETUP_STEPS } from '../router/setup-verification.ts';
 import { allowedTools } from '../router/tools.ts';
@@ -596,6 +597,78 @@ test('CI runs the environment contracts in the real sandbox, in a job that fails
   const test = read('tests/environment-integration.test.ts');
   assert.match(test, /FACTORY_SANDBOX_REQUIRED/);
   assert.match(test, /skip: problem === null \? false : `no sandbox: \$\{problem\}`/);
+});
+
+test('CI runs the environment contracts through the macOS sandbox on the factory\'s macOS label, in a job that fails when the sandbox cannot run', () => {
+  const ci = read('.github/workflows/ci.yml');
+  const job = section(ci, 'sandbox-macos');
+  assert.ok(job.includes(`runs-on: ${RUNNER_LABELS.macos}\n`), 'the label repositories get, not macos-latest');
+  assert.match(job, /FACTORY_SANDBOX_REQUIRED: '1'/);
+  assert.match(job, /timeout-minutes: \d+/);
+  assert.doesNotMatch(job, /continue-on-error|if: always\(\)|cache|secrets\./);
+  assert.match(job, /- name: Install the sandbox\n\s+timeout-minutes: 5\n\s+uses: \.\/actions\/environment\n/);
+  assert.ok(job.indexOf('uses: ./actions/environment') < job.indexOf('sudo -n -u factory-sbx /usr/bin/sandbox-exec'));
+  assert.ok(job.indexOf('sudo -n -u factory-sbx /usr/bin/sandbox-exec') < job.indexOf('tests/environment-integration.test.ts'));
+  assert.match(job, /run: node --no-warnings --test tests\/environment-integration\.test\.ts\s*$/);
+  assert.match(job, /persist-credentials: false/);
+  // It runs beside the Ubuntu jobs, not instead of them.
+  assert.match(section(ci, 'sandbox'), /runs-on: ubuntu-latest/);
+});
+
+test('the runner label is set in one place; only the verify job and setup verification\'s environment job follow it', () => {
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a workflow expression, quoted from the workflows
+  const FOLLOW = '${{ needs.prepare.outputs.runner }}';
+  const follows: string[] = [];
+  for (const f of REUSABLE) {
+    const yml = read(f);
+    for (const m of yml.matchAll(/^ {2}([a-z-]+):\n(?: {4}.*\n)*? {4}runs-on: (.*)$/gm)) {
+      const [, job, label] = m;
+      if (label === FOLLOW) follows.push(`${f.replace(/^.*\//, '')}:${job}`);
+      else assert.equal(label, 'ubuntu-latest', `${f} ${job} runs on Ubuntu`);
+    }
+  }
+  assert.deepEqual(follows.sort(), ['setup.yml:environment', 'verify.yml:verify']);
+  // The agent job is not one of them: on macOS its environment scrub contains nothing (docs/design.md, macOS runners).
+  assert.match(section(read('.github/workflows/stage.yml'), 'agent'), /\n {4}runs-on: ubuntu-latest\n/);
+  // The label comes from prepare's outputs, which prepare takes from the default branch's factory.json.
+  assert.match(read('actions/prepare/action.yml'), /runner: \{ value: '\$\{\{ steps\.prep\.outputs\.runner \}\}' \}/);
+  assert.match(section(read('.github/workflows/verify.yml'), 'prepare'), /runner: \$\{\{ steps\.prep\.outputs\.runner \}\}/);
+  assert.match(section(read('.github/workflows/setup.yml'), 'prepare'), /runner: \$\{\{ steps\.prep\.outputs\.runner \}\}/);
+  // No workflow, action or router file names a macOS label of its own: the one in router/environment.ts is the label.
+  const files = [...WORKFLOWS.filter((f) => !f.endsWith('/ci.yml')), ...ACTIONS, ...readdirSync(new URL('../router', import.meta.url)).map((f) => `router/${f}`)];
+  for (const f of files) {
+    const text = read(f);
+    if (f === 'router/environment.ts') assert.equal([...text.matchAll(/macos-\d+|macos-latest/g)].length, 1, 'one label');
+    else assert.doesNotMatch(text, /macos-\d+|macos-latest/, f);
+  }
+  // The callers do not change: no input carries the runner.
+  for (const t of ['templates/factory-stage.yml', 'templates/factory-setup.yml']) assert.doesNotMatch(read(t), /runner/, t);
+});
+
+test('the environment action provisions the macOS sandbox without a package manager, and bubblewrap only on Linux', () => {
+  const action = read('actions/environment/action.yml');
+  assert.match(action, /- if: runner\.os == 'Linux'\n\s+shell: bash\n\s+env:\n\s+SOCAT:/);
+  assert.match(action, /- if: runner\.os == 'macOS'\n\s+shell: bash\n\s+run: '"\$GITHUB_ACTION_PATH\/\.\.\/\.\.\/scripts\/sandboxed-macos\.sh" --provision'\n/);
+  assert.deepEqual(action.split('\n').filter((l) => /\bbrew\b/.test(l) && !/^\s*#/.test(l)), [], 'no Homebrew command, so never a brew update');
+  assert.match(action, /runner\.os != 'Linux' && runner\.os != 'macOS'[\s\S]*exit 1/, 'any other platform is an error, never an unsandboxed run');
+  // The trusted parent picks the platform's script, next to itself.
+  assert.match(read('scripts/run-environment.ts'), /process\.platform === 'darwin' \? 'sandboxed-macos\.sh' : 'sandboxed\.sh'/);
+});
+
+test('source-text check only: sandboxed-macos.sh runs every command as its own user, with a clean environment, and reaps it', () => {
+  const s = read('scripts/sandboxed-macos.sh');
+  assert.match(s, /^#!\/bin\/bash\n/);
+  assert.match(s, /\/usr\/bin\/env -i PATH=\/usr\/bin:\/bin \/usr\/bin\/sudo -n -u "\$SANDBOX_USER" --/);
+  assert.match(s, /\/usr\/bin\/env -i PATH="\$PATH" HOME="\$SANDBOX_HOME" TMPDIR="\$SANDBOX_HOME\/tmp\/" LANG=en_US\.UTF-8 CI=true/);
+  assert.match(s, /\/usr\/bin\/sandbox-exec -p "\$profile"/);
+  // Killed before the directory is checked, and after the command: nothing it started outlives it.
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: shell syntax, quoted from the script
+  assert.ok(s.indexOf('\nreap\n') < s.indexOf('workdir="${2-.}"'));
+  assert.match(s, /if ! reap; then/);
+  for (const rule of ['(deny process-info* (target others))', '(deny appleevent-send)', '(deny lsopen)', '(deny file-write*)']) assert.ok(s.includes(rule), rule);
+  // The runner temp directory is denied last of the file rules, over the workspace and tool cache, before the setup copy.
+  assert.ok(s.indexOf('(deny file-read* file-write* (subpath \\"$temp\\"))') > s.indexOf('(allow file-read* file-write* (subpath \\"$root\\"))'));
+  assert.ok(s.indexOf('$setup_rule\n') > s.indexOf('(deny file-read* file-write* (subpath \\"$temp\\"))'));
 });
 
 test('source-text check only: sandboxed.sh names the container sockets it masks (the behavior is the integration test\'s hostile fixture, under real bubblewrap)', () => {

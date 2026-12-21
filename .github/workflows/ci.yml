@@ -69,6 +69,31 @@ jobs:
       - name: Run a command in a namespace
         run: bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --unshare-pid --unshare-ipc --unshare-uts --die-with-parent --clearenv true
       - run: node --no-warnings --test tests/environment-integration.test.ts
+  sandbox-macos:
+    # The same contracts through the macOS sandbox (scripts/sandboxed-macos.sh: a user of its own and Seatbelt), on the runner label
+    # a repository with environment.runner "macos" gets (router/environment.ts RUNNER_LABELS). The hostile fixture looks for the
+    # planted secrets in every process it can read, writes outside the allowed directories, asks for sudo, and changes the protected
+    # setup copy; a Swift package builds and tests. FACTORY_SANDBOX_REQUIRED makes a runner where the sandbox user cannot be made a
+    # red build, never a skip.
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      FACTORY_SANDBOX_REQUIRED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install the sandbox
+        timeout-minutes: 5
+        uses: ./actions/environment
+      - name: Run a command as the sandbox user, under Seatbelt
+        run: sudo -n -u factory-sbx /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true
+      - run: node --no-warnings --test tests/environment-integration.test.ts
   test:
     strategy:
       fail-fast: false

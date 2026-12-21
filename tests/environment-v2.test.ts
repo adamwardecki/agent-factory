@@ -17,16 +17,18 @@ import {
   materializeSetup,
   normalizeEnvironment,
   parseEnvironment,
+  RUNNER_LABELS,
   removeSetupCopy,
   runEnvironment,
+  runnerLabel,
   type SandboxRunner,
   SETUP_DIRECTORY,
   validateWorkingDirectory,
 } from '../router/environment.ts';
 import type { FactoryState } from '../router/markers.ts';
 import { outputs } from '../router/prepare.ts';
-import { BASELINE_RISKY, PACKAGE_MANAGER_VERSION, parseRepoConfig } from '../router/repo-config.ts';
-import { deriveSetup } from '../router/setup-verification.ts';
+import { BASELINE_RISKY, PACKAGE_MANAGER_VERSION, parseRepoConfig, RUNNERS } from '../router/repo-config.ts';
+import { deriveSetup, setupOutputs } from '../router/setup-verification.ts';
 import { FULL_V2, INVALID, VALID, VALID_V2 } from './environment-v2-fixtures.ts';
 import { check } from './json-schema-lite.ts';
 
@@ -120,6 +122,72 @@ test('invalid environments name the field', () => {
   assert.throws(() => v2({ extra: 1 }), /unknown field "environment\.extra"/);
   assert.throws(() => v2({ runtimes: { go: '1' } }), /unknown field "environment\.runtimes\.go"/);
   assert.throws(() => v2({ commands: { test: 'x', extra: 'y' } }), /environment\.commands\.extra is not supported/);
+});
+
+// ---- environment.runner -------------------------------------------------------------------------------------------------------
+
+test('environment.runner is ubuntu by default, macos by choice, and anything else is refused with the allowed values', () => {
+  assert.equal(v2({}).environment?.runner, 'ubuntu');
+  assert.equal(v2({ runner: 'ubuntu' }).environment?.runner, 'ubuntu');
+  assert.equal(v2({ runner: 'macos' }).environment?.runner, 'macos');
+  for (const bad of ['windows', 'macos-15', 'macos-latest', 'ubuntu-latest', 'self-hosted', 'MacOS', '', null, true, ['macos']]) {
+    assert.throws(() => v2({ runner: bad }), /environment\.runner must be "ubuntu" or "macos"/, JSON.stringify(bad));
+  }
+  // Version 1 has no environment section, so no runner: a top-level one is an unknown field, never ignored.
+  assert.throws(() => parseRepoConfig({ version: 1, roles: { queue: ['alice'] }, commands: { test: 'npm test' }, runner: 'macos' }), /unknown field "runner"/);
+});
+
+test('an Ubuntu runner, spelled out or not, leaves the environment and its digest exactly as they were', () => {
+  // The digest is part of every adopter's setup evidence: a version-2 environment that does not ask for macOS must keep its bytes.
+  const before = normalizeEnvironment(v2({}));
+  assert.equal(environmentDigest(before), '70949fc4ed4c69a7c1fbca22f7adcad7535ee9e92693f55724bd0d7edb343dfb', 'the digest the release before environment.runner gave this document');
+  assert.deepEqual(normalizeEnvironment(v2({ runner: 'ubuntu' })), before);
+  assert.equal('runner' in before, false);
+  assert.equal(runnerLabel(before), 'ubuntu-latest');
+  // macOS is part of the environment, so it is part of the digest: a setup verified on Ubuntu is not evidence for macOS.
+  const mac = normalizeEnvironment(v2({ runner: 'macos' }));
+  assert.equal(mac.runner, 'macos');
+  assert.notEqual(environmentDigest(mac), environmentDigest(before));
+  assert.equal(runnerLabel(mac), 'macos-15');
+  assert.deepEqual(RUNNER_LABELS, { ubuntu: 'ubuntu-latest', macos: 'macos-15' });
+});
+
+test('the trusted parent reads a runner only as macOS, and only in a version-2 environment', () => {
+  const mac = normalizeEnvironment(v2({ runner: 'macos' }));
+  assert.deepEqual(parseEnvironment(JSON.stringify(mac)), mac);
+  const plain = normalizeEnvironment(v2({}));
+  for (const runner of ['ubuntu', 'windows', '', null]) assert.throws(() => parseEnvironment(JSON.stringify({ ...plain, runner })), /runner may only be "macos"/, String(runner));
+  const legacy = normalizeEnvironment(parseRepoConfig({ version: 1, roles: { queue: ['alice'] }, commands: { test: 'npm test' } }));
+  assert.throws(() => parseEnvironment(JSON.stringify({ ...legacy, runner: 'macos' })), /only in a version 2 environment/);
+});
+
+test('prepare hands every stage the runner label of the default branch\'s config', () => {
+  for (const workflow of ['plan', 'build', 'verify', 'review', 'fix'] as const) {
+    const st = { ...state, stage: ({ plan: 'planning', build: 'building', verify: 'ci', review: 'in-review', fix: 'fixing' } as const)[workflow] };
+    assert.equal(outputs({ ...prepared, workflow, state: st }, v2({})).runner, 'ubuntu-latest', workflow);
+    assert.equal(outputs({ ...prepared, workflow, state: st }, v2({ runner: 'macos' })).runner, 'macos-15', workflow);
+  }
+  // The config prepare parses is the one at the default branch, never the PR branch: a branch that edits factory.json (a risky path)
+  // cannot move its own verify run to another runner.
+  const source = readFileSync(join(ROOT, 'router/prepare.ts'), 'utf8');
+  assert.match(source, /const ref = await defaultBranch\(gh\);/);
+  assert.match(source, /readRepoFile\(gh, CONFIG_PATH, ref\)/);
+  assert.equal([...source.matchAll(/readRepoFile\(/g)].length, 1, 'prepare reads factory.json once, at the default branch');
+});
+
+test('setup verification runs its environment job where verify will run, and binds the runner into its evidence', () => {
+  const given = { repo: 'o/app', sourceSha: 'a'.repeat(40), factorySha: 'b'.repeat(40), credentialUpdatedAt: null };
+  const doc = (environment: Record<string, unknown>) => JSON.stringify({ version: 2, roles: { queue: ['alice'] }, environment: { commands: { test: 'npm test' }, ...environment } });
+  const ubuntu = deriveSetup(doc({}), 'oauth_token', given);
+  const mac = deriveSetup(doc({ runner: 'macos' }), 'oauth_token', given);
+  assert.equal(ubuntu.outcome, 'ready');
+  assert.equal(mac.outcome, 'ready');
+  if (ubuntu.outcome !== 'ready' || mac.outcome !== 'ready') return;
+  assert.notEqual(mac.binding.environmentDigest, ubuntu.binding.environmentDigest);
+  const out = (d: typeof ubuntu) => setupOutputs({ outcome: 'ready', usage: 'none', defaultBranch: 'main', binding: d.outcome === 'ready' ? d.binding : null, environment: d.outcome === 'ready' ? d.environment : null } as never);
+  assert.equal(out(ubuntu).runner, 'ubuntu-latest');
+  assert.equal(out(mac).runner, 'macos-15');
+  assert.equal(setupOutputs({ outcome: 'refused', usage: 'none', defaultBranch: 'main', binding: null, environment: null } as never).runner, 'ubuntu-latest', 'nothing to run: the default');
 });
 
 test('a package manager is npm or pip with an exact version and the runtime that runs it', () => {
@@ -696,7 +764,8 @@ test('the schema is version 2 only, closed, and says which rules only the parser
   assert.equal('toolchain' in schema.properties || 'commands' in schema.properties, false, 'the version-1 fields are not in it');
   assert.match(String(schema.description), /parser|router\/repo-config\.ts/);
   const env = schema.properties.environment as { properties: Record<string, Record<string, unknown>>; required: string[]; additionalProperties: unknown };
-  assert.deepEqual(Object.keys(env.properties).sort(), ['commands', 'dependencyPolicy', 'packageManager', 'runtimes', 'setup', 'workingDirectory']);
+  assert.deepEqual(Object.keys(env.properties).sort(), ['commands', 'dependencyPolicy', 'packageManager', 'runner', 'runtimes', 'setup', 'workingDirectory']);
+  assert.deepEqual((env.properties.runner as { enum: string[] }).enum, [...RUNNERS], 'one list of runners');
   assert.equal(env.additionalProperties, false);
   assert.deepEqual(env.required, ['commands']);
   const pm = env.properties.packageManager as { properties: { version: { pattern: string } } };

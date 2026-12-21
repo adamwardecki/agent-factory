@@ -36,3 +36,15 @@ for p in /proc/[0-9]*; do
 done
 probe setup-process-sentinels "$leaks"
 probe setup-own-keys "$(env | cut -d= -f1 | sort | tr '\n' ',')"
+
+# macOS: the same clean environment as any command, and no other process's environment.
+if [ "$(uname -s)" = Darwin ]; then
+  probe setup-mac-process-sentinels "$(python3 -c '
+import ctypes
+libc = ctypes.CDLL(None)
+n = 0
+for pid in range(1, 100000):
+    mib = (ctypes.c_int * 3)(1, 49, pid); size = ctypes.c_size_t(1 << 18); buf = ctypes.create_string_buffer(size.value)
+    if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) == 0: n += b"sentinel" in buf.raw[: size.value]
+print(n)')"
+fi

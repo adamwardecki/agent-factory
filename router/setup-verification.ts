@@ -19,7 +19,7 @@ import { AI_SECRET, CONFIG_PATH, ConfigError, CREDENTIAL_STEP, LIMIT_STEP, FAILU
 import { ControlBlocked, checkControl, checkPins } from './control.ts';
 import { type ControlState, readControl } from './control-record.ts';
 import { checkInstallPolicy } from './dependencies.ts';
-import { canonicalJson, type Environment, environmentDigest, environmentWarnings, normalizeEnvironment } from './environment.ts';
+import { canonicalJson, type Environment, environmentDigest, environmentWarnings, normalizeEnvironment, RUNNER_LABELS, runnerLabel } from './environment.ts';
 import { clean, FAILURE_CATEGORIES, FAILURE_STATUSES, FAILURE_VERSION, RECOVERY_ACTIONS, type RecoveryAction, type StageFailure } from './failure.ts';
 import { branchHead, defaultBranch, type Gh, type Job, readRepoFile } from './github.ts';
 import { dig, str } from './json.ts';
@@ -246,6 +246,8 @@ export function setupOutputs(p: SetupPrepared): Record<string, string> {
     python: p.environment?.runtimes.python ?? '',
     environment: p.environment ? canonicalJson(p.environment) : '',
     'environment-digest': p.binding?.environmentDigest ?? '',
+    // The environment job runs where verify will: the repository's own runner.
+    runner: p.environment ? runnerLabel(p.environment) : RUNNER_LABELS.ubuntu,
   };
   for (const [k, v] of Object.entries(out)) if (/[\r\n]/.test(v)) throw new Error(`the ${k} output has a line break`);
   return out;

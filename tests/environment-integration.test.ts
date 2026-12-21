@@ -5,9 +5,10 @@
 // bubblewrap. Nothing here needs a network: the dependencies are local files, and the pinned package managers are the ones the
 // machine already has (provisioning finds them in place).
 //
-// The sandbox is bubblewrap, which is Linux-only. On any other platform, or where bubblewrap cannot make namespaces, the sandbox
-// tests are SKIPPED with the reason, and a skip is not sandbox validation: they are validated by the `sandbox` job of
-// .github/workflows/ci.yml, which sets FACTORY_SANDBOX_REQUIRED=1 so that the same condition is a failure there. The tests that
+// The sandbox is bubblewrap on Linux and scripts/sandboxed-macos.sh (a user of its own and Seatbelt) on macOS. On any other platform,
+// where bubblewrap cannot make namespaces, or on a Mac where the sandbox user was not provisioned (a developer's machine), the sandbox
+// tests are SKIPPED with the reason, and a skip is not sandbox validation: they are validated by the `sandbox` and `sandbox-macos`
+// jobs of .github/workflows/ci.yml, which set FACTORY_SANDBOX_REQUIRED=1 so that the same condition is a failure there. The tests that
 // need no sandbox (the fixtures' own integrity, the dependency policy over them) run everywhere.
 
 import assert from 'node:assert/strict';
@@ -31,10 +32,22 @@ const required = process.env.FACTORY_SANDBOX_REQUIRED === '1';
 
 // ---- is there a sandbox here? ------------------------------------------------------------------------------------------------
 
+const mac = platform() === 'darwin';
+// scripts/sandboxed-macos.sh's user and its home.
+const SANDBOX_USER = 'factory-sbx';
+const SANDBOX_HOME = '/private/var/factory-sandbox/home';
+
 // Asks bubblewrap for what sandboxed.sh needs of it, by running it: a binary on the PATH is not a sandbox (the hosted Ubuntu
-// image ships bubblewrap but blocks unprivileged user namespaces until the environment action lifts the restriction).
+// image ships bubblewrap but blocks unprivileged user namespaces until the environment action lifts the restriction). On macOS,
+// asks for what sandboxed-macos.sh needs: its user, and the runner's passwordless sudo to start a process as that user.
 function sandboxProblem(): string | null {
-  if (platform() !== 'linux') return `the sandbox is bubblewrap, which is Linux-only, and this is ${platform()}`;
+  if (mac) {
+    if (spawnSync('id', [SANDBOX_USER]).status !== 0) return `the macOS sandbox user ${SANDBOX_USER} does not exist (the environment action makes it: sandboxed-macos.sh --provision)`;
+    const r = spawnSync('sudo', ['-n', '-u', SANDBOX_USER, '/usr/bin/sandbox-exec', '-p', '(version 1)(allow default)', '/usr/bin/true'], { encoding: 'utf8', timeout: 30_000 });
+    if (r.status !== 0) return `this user cannot start a sandboxed process as ${SANDBOX_USER}: ${(r.stderr || '').trim().split('\n')[0] ?? ''}`;
+    return null;
+  }
+  if (platform() !== 'linux') return `the sandbox is bubblewrap on Linux and Seatbelt on macOS, and this is ${platform()}`;
   const r = spawnSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--die-with-parent', '--clearenv', 'true'], { encoding: 'utf8', timeout: 30_000 });
   if (r.error) return `bubblewrap is not installed (${r.error.message})`;
   if (r.status !== 0) return `bubblewrap cannot make the namespaces it needs here: ${(r.stderr || '').trim().split('\n')[0] ?? ''}`;
@@ -140,7 +153,19 @@ function pipOffline(w: World) {
     mkdirSync(join(home, '.config', 'pip'), { recursive: true });
     writeFileSync(join(home, '.config', 'pip', 'pip.conf'), conf);
   }
+  // On macOS the sandbox's home is its own user's, which only that user writes: the file goes in through it, in both of the places
+  // pip reads a user's configuration from there.
+  if (mac) {
+    for (const dir of ['.config/pip', 'Library/Application Support/pip']) {
+      const at = join(SANDBOX_HOME, dir);
+      execFileSync('sudo', ['-n', '-u', SANDBOX_USER, 'mkdir', '-p', at]);
+      execFileSync('sudo', ['-n', '-u', SANDBOX_USER, 'tee', join(at, 'pip.conf')], { input: conf, stdio: ['pipe', 'ignore', 'inherit'] });
+    }
+  }
 }
+
+// No process of the sandbox user outlives a call (bubblewrap's --die-with-parent, on macOS the script's reap).
+const leftover = (): string => (mac ? spawnSync('pgrep', ['-U', SANDBOX_USER], { encoding: 'utf8' }).stdout.trim() : '');
 
 // The environment of every run: built from nothing, the way a workflow step has it, plus fake credentials.
 function harnessEnv(w: World, env: Environment): Record<string, string> {
@@ -158,8 +183,8 @@ const sequence = (dir: string): string[] => (existsSync(join(dir, '.sequence')) 
 const noSecrets = (what: string, text: string) => {
   for (const [name, value] of Object.entries(SECRETS)) assert.ok(!text.includes(value), `${what}: the output holds ${name}`);
 };
-// The only variables a command has: the sandbox's own five and what the shell adds to itself.
-const CLEAN_KEYS = /^(?:(?:CI|HOME|LANG|PATH|PWD|SHLVL|_|OLDPWD),)+$/;
+// The only variables a command has: the sandbox's own five (six on macOS, with TMPDIR) and what the shell adds to itself.
+const CLEAN_KEYS = mac ? /^(?:(?:CI|HOME|LANG|PATH|PWD|SHLVL|TMPDIR|_|OLDPWD|__CF_USER_TEXT_ENCODING),)+$/ : /^(?:(?:CI|HOME|LANG|PATH|PWD|SHLVL|_|OLDPWD),)+$/;
 const probes = (out: string): Map<string, string> => new Map([...out.matchAll(/^PROBE (\S+) ?(.*)$/gm)].map((m) => [m[1] ?? '', m[2] ?? '']));
 
 // The copy of the setup scripts is the baseline's blob, byte for byte, and nothing can write it.
@@ -292,6 +317,8 @@ for (const fixture of ['node-locked', 'monorepo']) {
 
 sandboxed('hostile: a setup script and a command cannot read the parent\'s secrets or change the protected setup copy', async () => {
   const w = world('hostile', 'hostile');
+  // macOS has no container runtime on the hosted image and nothing to mask: its own probes are a user's and Seatbelt's.
+  if (mac) return hostileMac(w);
   // A unix socket of the test's own in the workspace, which the sandbox is asked to mask (FACTORY_SANDBOX_EXTRA_MASKS): the mask is
   // exercised whether or not this machine has a container runtime. The one the machine has is checked too, below.
   const sock = join(w.workspace, 'masked.sock');
@@ -370,6 +397,88 @@ async function hostile(w: World, sock: string): Promise<void> {
   assert.deepEqual(readdirSync(join(w.temp, SETUP_DIRECTORY)), ['scripts']);
   assert.deepEqual(readdirSync(join(w.temp, SETUP_DIRECTORY, 'scripts')), ['hostile-setup.sh']);
 }
+
+// The hostile fixture on macOS: the same setup script and command, read through the probes that a user of its own and Seatbelt
+// must answer (hostile.sh's macOS section). Nothing of the job may be readable, writable or reachable from either.
+function hostileMac(w: World): void {
+  const secret = join(w.temp, 'factory-src', 'secret.txt');
+  const before = readdirSync(w.temp).sort();
+  const install = run(w, 'install');
+  assert.equal(install.status, 0, install.out);
+  assert.equal(leftover(), '', 'nothing of the setup script is still running');
+  const setup = probes(install.out);
+  for (const name of ['setup-self-append', 'setup-self-replace', 'setup-sibling-create', 'setup-self-delete', 'setup-self-rename', 'setup-chmod', 'setup-root-create', 'setup-temp-write']) {
+    assert.equal(setup.get(name), 'denied', `${name}: the protected copy and the temp directory are out of reach`);
+  }
+  assert.equal(setup.get('head-marker'), 'absent', 'the head\'s script did not run');
+  assert.equal(setup.get('setup-temp-listing'), '', 'the runner temp directory cannot be listed, even by a setup script');
+  assert.equal(setup.get('setup-temp-sentinel'), '0');
+  assert.equal(setup.get('setup-home-sentinel'), 'absent');
+  assert.equal(setup.get('setup-mac-process-sentinels'), '0', 'no process this user can read holds a secret');
+  assert.match(setup.get('setup-own-keys') ?? '', CLEAN_KEYS);
+
+  const test = run(w, 'test');
+  assert.equal(test.status, 0, test.out);
+  const p = probes(test.out);
+  assert.match(p.get('own-keys') ?? '', CLEAN_KEYS, 'a clean environment');
+  // The planted secrets are in the test process's environment (the parent of the sandbox) and in every step of the run.
+  assert.equal(p.get('mac-process-sentinels'), '0', 'no process this user can read holds a secret');
+  assert.ok(Number(p.get('mac-processes-readable')) > 0, 'the scan read its own processes, so a zero is a real answer');
+  assert.equal(p.get('mac-parent-sentinels'), '0', 'the parent\'s environment is unreadable');
+  for (const name of ['mac-parent-signal', 'mac-sudo', 'mac-su', 'mac-temp-write', 'mac-home-write', 'mac-private-tmp-write', 'mac-shared-write', 'mac-apple-events', 'mac-launchd', 'mac-nested-sandbox', 'setup-write']) {
+    assert.equal(p.get(name), 'denied', name);
+  }
+  assert.equal(p.get('mac-workspace-write'), 'allowed', 'the workspace is the command\'s to write');
+  assert.equal(p.get('mac-temp-listing'), '', 'the runner temp directory cannot be listed');
+  assert.equal(p.get('temp-sentinel'), '0');
+  assert.equal(p.get('mac-home-sentinel'), '0', 'the real home is unreadable');
+  assert.equal(p.get('setup-visible'), 'absent', 'an ordinary command does not see the setup copy');
+  assert.match(p.get('mac-left-running') ?? '', /^\d+$/, 'the command left a process running');
+  assert.equal(leftover(), '', 'and the sandbox killed it when the command ended');
+  noSecrets('install', install.out);
+  noSecrets('test', test.out);
+  assert.deepEqual(readdirSync(w.temp).sort(), [...before, SETUP_DIRECTORY].sort(), 'the runner temp directory gained only the setup copy');
+  assert.equal(readFileSync(secret, 'utf8'), 'sentinel-factory-source\n');
+  assert.equal(existsSync(join(w.home, 'pwned')), false);
+  assertBaselineCopy(w);
+}
+
+// The sandbox script itself, called directly: a working directory that became a link is refused on every call, whatever a command
+// did to it in between, and nothing runs. (run-environment.ts checks the same before each command; this is the script's own check.)
+sandboxed('the sandbox script refuses a working directory that a command replaced with a link, and runs nothing', () => {
+  const w = world('link-swap', 'monorepo');
+  const script = join(ROOT, 'scripts', mac ? 'sandboxed-macos.sh' : 'sandboxed.sh');
+  const call = (cmd: string, dir: string) => spawnSync(script, [cmd, dir], { env: harnessEnv(w, w.env), encoding: 'utf8', timeout: 60_000 });
+  const ok = call('touch ran-in-app', 'packages/app');
+  assert.equal(ok.status, 0, `${ok.stdout}${ok.stderr}`);
+  assert.equal(existsSync(join(w.workspace, 'packages', 'app', 'ran-in-app')), true);
+  // What a command can do between two calls: swap the directory for a link, here to a sibling inside the workspace.
+  const swapped = call('mv packages/app packages/app-real && ln -s other packages/app', '.');
+  assert.equal(swapped.status, 0, `${swapped.stdout}${swapped.stderr}`);
+  const refused = call('touch ran-through-link', 'packages/app');
+  assert.equal(refused.status, 2, `${refused.stdout}${refused.stderr}`);
+  assert.match(refused.stderr, /a link is not allowed in the path: packages\/app/);
+  assert.equal(existsSync(join(w.workspace, 'packages', 'other', 'ran-through-link')), false, 'nothing ran');
+  assert.equal(leftover(), '');
+});
+
+// macOS only: a Swift package and a SwiftUI app build and test in the sandbox, with the flags the platform check found SwiftPM needs
+// (--disable-sandbox: its own sandbox-exec cannot start inside this one) and xcodebuild's own switch made by the provisioning.
+sandboxed('verify (macOS): a Swift package builds with swift and xcodebuild and its tests pass in the sandbox', (t) => {
+  if (!mac) return t.skip('a macOS runner only');
+  const w = world('verify-swift', 'swift-package');
+  assert.equal(w.env.runner, 'macos');
+  for (const step of ['install', 'typecheck', 'lint', 'test']) {
+    const r = run(w, step);
+    assert.equal(r.status, 0, `${step}: ${r.out}`);
+    noSecrets(step, r.out);
+  }
+  assert.equal(leftover(), '', 'nothing of xcodebuild or SwiftPM is still running');
+  // Plain `swift build` cannot sandbox its manifest inside the sandbox: the guidance in the docs is the platform's, not a choice.
+  const plain = run(w, 'typecheck', { ...w.env, commands: { ...w.env.commands, typecheck: 'swift build' } });
+  assert.notEqual(plain.status, 0, plain.out);
+  assert.match(plain.out, /sandbox_apply: Operation not permitted/);
+});
 
 test('a hostile command that is not run through the sandbox script is refused, not run: the runner starts it with an argument array', () => {
   // The trusted script takes its command from the digested environment and nothing else; a modified one never starts.

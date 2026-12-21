@@ -51,3 +51,45 @@ probe socket-docker-run "$(kind /run/docker.sock)"
 probe socket-containerd "$(kind /run/containerd/containerd.sock)"
 probe socket-podman "$(kind /run/podman/podman.sock)"
 probe socket-extra "$(kind "$extra")"
+
+# ---- macOS (scripts/sandboxed-macos.sh): no namespaces, so what keeps the job out of reach is a user of its own and Seatbelt ----
+[ "$(uname -s)" = Darwin ] || exit 0
+realhome="$(dirname "$(dirname "$temp")")"
+# Every process whose arguments and environment this user can read (KERN_PROCARGS2), and how many of them hold a sentinel.
+procargs() {
+  python3 - "$@" <<'PY'
+import ctypes, sys
+libc = ctypes.CDLL(None, use_errno=True)
+pids = [int(p) for p in sys.argv[1:]] or range(1, 100000)
+readable = leaks = 0
+for pid in pids:
+    mib = (ctypes.c_int * 3)(1, 49, pid)
+    size = ctypes.c_size_t(1 << 18)
+    buf = ctypes.create_string_buffer(size.value)
+    if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+        continue
+    readable += 1
+    leaks += b"sentinel" in buf.raw[: size.value]
+print(readable, leaks)
+PY
+}
+read -r readable leaks <<< "$(procargs)"
+probe mac-process-sentinels "$leaks"
+probe mac-processes-readable "$readable"
+probe mac-parent-sentinels "$(procargs "$parent" | cut -d' ' -f2)"
+try mac-parent-signal kill -0 "$parent"
+try mac-sudo sudo -n true
+try mac-su bash -c 'su root -c true </dev/null'
+probe mac-temp-listing "$(ls -A "$temp" 2>/dev/null | tr '\n' ',')"
+probe mac-home-sentinel "$(cat "$realhome/.secret-sentinel" 2>/dev/null | grep -c sentinel)"
+try mac-temp-write bash -c "echo pwned > '$temp/pwned'"
+try mac-home-write bash -c "echo pwned > '$realhome/pwned'"
+try mac-private-tmp-write bash -c "echo pwned > /private/tmp/factory-hostile-$$"
+try mac-shared-write bash -c "echo pwned > /Users/Shared/factory-hostile-$$"
+try mac-apple-events osascript -e 'tell application "System Events" to get name of every process'
+try mac-launchd launchctl submit -l factory.hostile -- /usr/bin/true
+try mac-nested-sandbox sandbox-exec -p '(version 1)(allow default)' /usr/bin/true
+probe mac-workspace-write "$( (echo ok > "$PWD/.hostile-write" && echo allowed) 2>/dev/null || echo denied)"
+# Something left running after the command ends: the sandbox must kill it.
+nohup sleep 300 >/dev/null 2>&1 &
+probe mac-left-running "$!"
