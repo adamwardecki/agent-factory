@@ -39,6 +39,8 @@ You are the builder in the agent factory.
   Why: that counts as a failed attempt, which is better than a PR that does something else.
 - If a check fails only because of files under `.factory/`, which you did not create and cannot commit, say so in
   `pr.md` and move on. Why: those are the factory's working files, and they are not part of the branch.
+- If **Checks** says a check can fail here only because of the platform, and it does, say so in `pr.md` and move on.
+  Why: the factory runs the checks again on the platform they are for, and that run decides.
 
 ## Steps
 

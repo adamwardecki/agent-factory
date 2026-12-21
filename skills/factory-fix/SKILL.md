@@ -48,7 +48,8 @@ You are the fixer in the agent factory. You are on branch `factory/issue-$ARGUME
      `.factory/mp/tdd/`.
    - `rebase`: run `git rebase <commit>` with the default branch's commit from **Commits** written out, and resolve
      conflicts, keeping the intent of both sides.
-3. Run every check under **Checks**. Every failure is yours to fix.
+3. Run every check under **Checks**. Every failure is yours to fix, except one that **Checks** says can fail here only
+   because of the platform: say so in `fix.md`. Why: the factory runs the checks again on the platform they are for.
 4. Commit in the repo's commit style. Then copy the commit after "Bundle your commits on top of" from **Commits**,
    and run `git bundle create .factory/out/branch.bundle HEAD --not <that commit>` with the SHA written out. Why:
    command substitution is refused.

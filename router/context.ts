@@ -31,6 +31,8 @@ export type ContextInput = {
   // Where the configured commands run (configuration version 2 environment.workingDirectory): '.' is the repository root. Its
   // components are plain names (repo-config.ts validWorkingDirectory), so it is safe to show inside a command.
   workingDirectory?: string;
+  // Set when verify runs the checks on another platform than the agent's (environment.runner "macos": the agent stays on Linux).
+  checksPlatform?: 'macOS';
   commits: Commits;
   prSkill: string | null;
 };
@@ -40,7 +42,7 @@ export function noteCandidates(i: Pick<ContextInput, 'reviews' | 'prComments' | 
   return [...said(i.reviews), ...said(i.prComments), ...said(i.prConversation).filter((c) => parseCommand(c.body) === null)];
 }
 
-function checks(c: Commands, stage: ContextInput['stage'], dir = '.'): string {
+function checks(c: Commands, stage: ContextInput['stage'], dir = '.', platform?: 'macOS'): string {
   if (stage === 'review') return 'You run no commands. The factory ran the checks below on this commit before you started, and they passed.';
   // The factory runs them in the configured directory, so the agent does too: one `cd` into it, in the same command.
   const at = (cmd: string) => (dir === '.' ? cmd : `cd ${dir} && ${cmd}`);
@@ -51,7 +53,12 @@ function checks(c: Commands, stage: ContextInput['stage'], dir = '.'): string {
     ...(c.testFile ? [`- One test file: \`${at(`${c.testFile} <file>`)}\`${dir === '.' ? '' : ` (the file path relative to \`${dir}\`)`}`] : []),
   ];
   const where = dir === '.' ? '' : ` They run in \`${dir}\`, as the factory runs them; keep the \`cd\` in the same command, and run git from the repository root.`;
-  return `Run these exactly as written. They are the only commands you may run besides git, and the factory runs the same ones on your commits afterwards.${where}\n\n${lines.join('\n')}`;
+  // The agent job runs on Linux whatever the repository's runner is: a check written for macOS can fail here for the platform alone.
+  const elsewhere =
+    platform === undefined
+      ? ''
+      : `\n\nThe factory runs these checks on ${platform}, and this job runs on Linux. A check can fail here only because something it needs exists on ${platform} alone (a framework or module such as SwiftUI or AppKit, Xcode, xcodebuild): such a failure is not yours to fix, and is no reason to change code that builds on ${platform}. A failure in what you changed that would also fail on ${platform} is yours. Say in your output which checks failed only because of the platform; the factory's ${platform} run decides.`;
+  return `Run these exactly as written. They are the only commands you may run besides git, and the factory runs the same ones on your commits afterwards.${where}\n\n${lines.join('\n')}${elsewhere}`;
 }
 
 function commits(c: Commits): string {
@@ -68,7 +75,7 @@ export function buildContext(i: ContextInput): string {
   const parts = [`# Factory context: issue #${i.issue}`, `Branch: \`${branchFor(i.issue)}\``];
   if (i.state.pr) parts.push(`PR: #${i.state.pr}`);
   parts.push('## Brief', canonical(brief.body));
-  parts.push('## Checks', checks(i.commands, i.stage, i.workingDirectory));
+  parts.push('## Checks', checks(i.commands, i.stage, i.workingDirectory, i.checksPlatform));
   parts.push('## Commits', commits(i.commits));
   if (i.stage === 'build' && i.prSkill) {
     parts.push('## PR conventions', `Read the skill at \`${i.prSkill}\` and follow its conventions for the PR title and body. Skip any step that installs tools, pushes, opens the PR or watches CI: the factory does those.`);

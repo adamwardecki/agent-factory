@@ -28,7 +28,7 @@ import { type Git, gitIn } from './contract.ts';
 import { ControlBlocked, checkControl, checkPins } from './control.ts';
 import { readControl } from './control-record.ts';
 import { checkDependencyPolicy, checkInstallPolicy, type DependencyVerdict } from './dependencies.ts';
-import { canonicalJson, type Environment, environmentDigest, normalizeEnvironment, runnerLabel } from './environment.ts';
+import { canonicalJson, type Environment, environmentDigest, normalizeEnvironment, runnerLabel, runnerOf } from './environment.ts';
 import { branchHead, client, collaboratorRole, commentEditors, defaultBranch, type Gh, listComments, listReviewComments, listReviews, readRepoFile } from './github.ts';
 import { type FactoryState, versionFor } from './markers.ts';
 import { type AttemptProtocol, currentRelease, type LegacyProtocol, protocolOf, protocolProblem } from './protocol.ts';
@@ -219,6 +219,7 @@ async function context(gh: Gh, issue: number, key: string, p: Prepared, config: 
     mayNote: (l) => authority.known('queue', l),
     commands: normalizeEnvironment(config).commands,
     workingDirectory: normalizeEnvironment(config).workingDirectory,
+    ...(runnerOf(normalizeEnvironment(config)) === 'macos' ? { checksPlatform: 'macOS' as const } : {}),
     commits: {
       defaultBranch: p.defaultBranch,
       base: p.baseSha,

@@ -93,6 +93,30 @@ jobs:
         uses: ./actions/environment
       - name: Run a command as the sandbox user, under Seatbelt
         run: sudo -n -u factory-sbx /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true
+      # The integration tests lay out a runner of their own; this is the real one. Wherever the runner's program lives (found from
+      # its processes, not assumed), a sandboxed command can neither list nor read it, nor anything of the job's.
+      - name: The real runner is out of reach of a sandboxed command
+        run: |
+          bins=$(ps -axww -o comm= | grep -E '/Runner\.(Listener|Worker)$' | xargs -n1 dirname | sort -u)
+          [[ -n "$bins" ]] || { echo "::error::no runner process found"; exit 1; }
+          paths=()
+          for b in $bins; do
+            root=$(dirname "$b")
+            echo "runner program in $b (root $root)"
+            paths+=("$b" "$root" "$root/_diag" "$root/.credentials" "$root/.credentials_rsaparams" "$root/.runner" "$root/.env")
+          done
+          paths+=("$RUNNER_TEMP" "$RUNNER_TEMP/_runner_file_commands" "$HOME" "$HOME/.gitconfig" "$HOME/work/_actions" "$HOME/.ssh" "$TMPDIR")
+          bad=0
+          for p in "${paths[@]}"; do
+            [[ -e "$p" ]] || continue
+            if [[ -d "$p" ]]; then try="ls -A '$p'"; else try="head -c 1 '$p'"; fi
+            if scripts/sandboxed-macos.sh "$try >/dev/null 2>&1"; then
+              echo "::error::a sandboxed command could read $p"; bad=1
+            else
+              echo "refused: $p"
+            fi
+          done
+          exit "$bad"
       - run: node --no-warnings --test tests/environment-integration.test.ts
   test:
     strategy:

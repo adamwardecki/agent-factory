@@ -611,6 +611,10 @@ test('CI runs the environment contracts through the macOS sandbox on the factory
   assert.ok(job.indexOf('sudo -n -u factory-sbx /usr/bin/sandbox-exec') < job.indexOf('tests/environment-integration.test.ts'));
   assert.match(job, /run: node --no-warnings --test tests\/environment-integration\.test\.ts\s*$/);
   assert.match(job, /persist-credentials: false/);
+  // The real runner too, found from its processes: the integration tests only see a runner of their own.
+  assert.match(job, /- name: The real runner is out of reach of a sandboxed command\n/);
+  assert.match(job, /ps -axww -o comm= \| grep -E '\/Runner\\\.\(Listener\|Worker\)\$'/);
+  assert.match(job, /if scripts\/sandboxed-macos\.sh "\$try/);
   // It runs beside the Ubuntu jobs, not instead of them.
   assert.match(section(ci, 'sandbox'), /runs-on: ubuntu-latest/);
 });

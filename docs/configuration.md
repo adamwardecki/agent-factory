@@ -128,7 +128,10 @@ Swift packages, SwiftUI or AppKit apps, Xcode projects.
 }
 ```
 
-- It is version 2 only, and read from the default branch: a branch cannot change the runner of its own verify run.
+- **It needs version 2, which this release does not advertise yet** (see the section above: `release.json` lists
+  `configVersions: [1]`, so `upgrade` refuses and `doctor` warns for a version-2 repository). Until version 2 is advertised, a
+  repository can use `runner` only with callers pinned by hand, as the trial in the design did.
+- It is read from the default branch: a branch cannot change the runner of its own verify run.
 - **The agent stages stay on Ubuntu.** On macOS the agent's environment scrub contains nothing, so plan, build, review and fix
   run on `ubuntu-latest`: the builder can't compile macOS-only code, and verify is what catches its mistakes (the fixer gets the
   log). `commands.install`, which the build and fix stages run before the agent starts, has to work on Ubuntu too.

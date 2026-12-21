@@ -139,7 +139,8 @@ Read these before a first trial.
   ([configuration](docs/configuration.md#version-2-and-monorepos-parsed-not-advertised)).
 - Runners are GitHub-hosted. Everything runs on `ubuntu-latest` unless a version-2 `factory.json` sets
   `environment.runner` to `"macos"`. Then only verification moves to `macos-15`, for Swift and Xcode projects; the agents stay
-  on Ubuntu ([configuration](docs/configuration.md#environmentrunner-verify-on-macos)). Self-hosted runners are not supported.
+  on Ubuntu. It needs configuration version 2, so it waits with it
+  ([configuration](docs/configuration.md#environmentrunner-verify-on-macos)). Self-hosted runners are not supported.
 
 **Security**
 

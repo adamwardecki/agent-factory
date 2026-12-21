@@ -944,7 +944,8 @@ Claude token is the maintainer's step.
 
 A repository can run its verification on macOS, so that code that only builds on a Mac (Swift packages, SwiftUI and AppKit apps,
 Xcode projects) is compiled and tested before review. It is an opt-in, written by hand into a version-2 `factory.json`
-(`init` never asks):
+(`init` never asks). Version 2 is parsed but not advertised yet (`configVersions: [1]`), so until it is, only a repository with
+hand-pinned callers can use it:
 
 ```json
 { "version": 2, "environment": { "runner": "macos", "commands": { "typecheck": "swift build --disable-sandbox", "test": "swift test --disable-sandbox" } } }
@@ -959,7 +960,9 @@ Xcode projects) is compiled and tested before review. It is an opt-in, written b
   repository code), the router, and **the agent job**: the platform check below found that on macOS the agent's environment scrub
   keeps nothing out of reach, so a builder on macOS could read the Claude credential. Until a mitigation is added and tested
   there, the builder and fixer run on Ubuntu and cannot compile macOS-only code; verify catches what they get wrong, and the fixer
-  gets its log. Their install (`commands.install`, run before the agent starts) also runs on Ubuntu, so it must work there.
+  gets its log. The build and fix context says so (`router/context.ts`): a check that fails on Linux only because something it
+  needs exists on macOS alone is not the agent's to fix, and the macOS verify run decides. Their install (`commands.install`, run
+  before the agent starts) also runs on Ubuntu, so it must work there.
 - **The digest.** `runner` is in the normalized environment only when it is `"macos"`, so every environment that runs on Ubuntu
   (version 1, and version 2 without it or with `"ubuntu"`) keeps the exact value and digest it had, and setup evidence already
   recorded stays valid. A switch to macOS changes the digest, so setup must be verified again, on macOS.
